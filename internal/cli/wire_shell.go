@@ -214,8 +214,8 @@ func newDeps() *deps {
 				llm.WithLogRedactor(redact.New().Redact),
 			)
 		},
-		newHTTPRequestTool:   tools.NewHTTPRequestTool,
-		newCodeExecutionTool: tools.NewCodeExecutionTool,
+		newHTTPRequestTool:   tools.NewHTTPRequestToolFor,
+		newCodeExecutionTool: tools.NewCodeExecutionToolFor,
 		newAuditSink:         newAuditSinkShell,
 		openAgentCatalog:     openAgentCatalogShell,
 		newAgent:             agent.New,

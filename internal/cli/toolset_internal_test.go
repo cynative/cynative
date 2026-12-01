@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
@@ -15,7 +16,30 @@ import (
 func TestToolSet_SharedFactories(t *testing.T) {
 	t.Parallel()
 
+	type factoryCall struct {
+		surface  tools.Surface
+		redactor *redact.Redactor
+	}
+	var httpCalls, codeCalls []factoryCall
 	d := testDeps()
+	d.newHTTPRequestTool = func(
+		providers []auth.Provider, egress *auth.Egress, surface tools.Surface, r *redact.Redactor,
+	) schema.InvokableTool {
+		httpCalls = append(httpCalls, factoryCall{surface: surface, redactor: r})
+
+		return tools.NewHTTPRequestToolFor(providers, egress, surface, r)
+	}
+	d.newCodeExecutionTool = func(
+		inner []schema.InvokableTool, verbose io.Writer, maxConcurrency int, sink audit.Sink,
+		surface tools.Surface, r *redact.Redactor,
+	) (schema.InvokableTool, error) {
+		codeCalls = append(codeCalls, factoryCall{surface: surface, redactor: r})
+		if len(inner) != 1 || inner[0].Info().Name != "http_request" {
+			t.Fatalf("surface %v: code_execution inner tools = %v, want only http_request", surface, inner)
+		}
+
+		return tools.NewCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, surface, r)
+	}
 	cli, err := d.buildToolSet(nil, nil, validCfg(), researchFlags{}, io.Discard, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +49,15 @@ func TestToolSet_SharedFactories(t *testing.T) {
 	raw, err := d.buildRawToolSet(nil, nil, validCfg(), io.Discard, nil, tools.SurfaceMCP, r)
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantCalls := []factoryCall{{surface: tools.SurfaceCLI, redactor: nil}, {surface: tools.SurfaceMCP, redactor: r}}
+	if !slices.Equal(httpCalls, wantCalls) || !slices.Equal(codeCalls, wantCalls) {
+		t.Fatalf(
+			"http_request calls = %v, code_execution calls = %v, want %v for both",
+			httpCalls,
+			codeCalls,
+			wantCalls,
+		)
 	}
 	names := func(set []schema.InvokableTool) []string {
 		out := make([]string, 0, len(set))

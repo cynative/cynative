@@ -23,21 +23,8 @@ func (d *deps) buildRawToolSet(
 	surface tools.Surface,
 	r *redact.Redactor,
 ) ([]schema.InvokableTool, error) {
-	newHTTP := func() schema.InvokableTool {
-		return tools.NewHTTPRequestToolFor(providers, egress, surface, r)
-	}
-	newCode := func(primitives []schema.InvokableTool) (schema.InvokableTool, error) {
-		return tools.NewCodeExecutionToolFor(primitives, verbose, cfg.SandboxMaxConcurrency, sink, surface, r)
-	}
-	if surface == tools.SurfaceCLI {
-		newHTTP = func() schema.InvokableTool { return d.newHTTPRequestTool(providers, egress) }
-		newCode = func(primitives []schema.InvokableTool) (schema.InvokableTool, error) {
-			return d.newCodeExecutionTool(primitives, verbose, cfg.SandboxMaxConcurrency, sink)
-		}
-	}
-
-	primitives := []schema.InvokableTool{newHTTP()}
-	code, err := newCode(primitives)
+	primitives := []schema.InvokableTool{d.newHTTPRequestTool(providers, egress, surface, r)}
+	code, err := d.newCodeExecutionTool(primitives, verbose, cfg.SandboxMaxConcurrency, sink, surface, r)
 	if err != nil {
 		return nil, fmt.Errorf("build code_execution tool: %w", err)
 	}

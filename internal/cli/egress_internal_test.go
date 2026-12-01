@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/tools"
 )
@@ -124,10 +125,12 @@ func TestBuildToolSet_ForwardsTheEgressToTheHTTPTool(t *testing.T) {
 	// stale value here would only show up as a request leaving direct.
 	d := testDeps()
 	var got *auth.Egress
-	d.newHTTPRequestTool = func(providers []auth.Provider, e *auth.Egress) schema.InvokableTool {
+	d.newHTTPRequestTool = func(
+		providers []auth.Provider, e *auth.Egress, surface tools.Surface, r *redact.Redactor,
+	) schema.InvokableTool {
 		got = e
 
-		return tools.NewHTTPRequestTool(providers, e)
+		return tools.NewHTTPRequestToolFor(providers, e, surface, r)
 	}
 	e := proxiedEgress(t)
 	if _, err := d.buildToolSet(nil, e, validCfg(), researchFlags{}, io.Discard, nil); err != nil {

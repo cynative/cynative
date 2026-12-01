@@ -162,18 +162,23 @@ type deps struct {
 	// newEgress builds the operator's outbound routing policy from the
 	// environment. Production reads the real variables in the shell; tests
 	// inject a policy or an error.
-	newEgress            func() (*auth.Egress, error)
-	newChatModel         func(ctx context.Context, cfg config.Config, recordUsage func(schema.Usage)) (chatModel, error)
-	newHTTPRequestTool   func(providers []auth.Provider, egress *auth.Egress) schema.InvokableTool
-	newCodeExecutionTool func(primitives []schema.InvokableTool, verbose io.Writer, maxConcurrency int, sink audit.Sink) (schema.InvokableTool, error)
-	newAuditSink         func(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error)
-	newAgent             func(ctx context.Context, cfg agent.Config, opts ...agent.Option) *agent.Agent
-	ui                   researchUI
-	out                  io.Writer
-	errOut               io.Writer
-	cfg                  config.Config
-	stdinIsTTY           bool
-	hasTerminal          bool
+	newEgress          func() (*auth.Egress, error)
+	newChatModel       func(ctx context.Context, cfg config.Config, recordUsage func(schema.Usage)) (chatModel, error)
+	newHTTPRequestTool func(
+		providers []auth.Provider, egress *auth.Egress, surface tools.Surface, r *redact.Redactor,
+	) schema.InvokableTool
+	newCodeExecutionTool func(
+		inner []schema.InvokableTool, verbose io.Writer, maxConcurrency int, sink audit.Sink,
+		surface tools.Surface, r *redact.Redactor,
+	) (schema.InvokableTool, error)
+	newAuditSink func(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error)
+	newAgent     func(ctx context.Context, cfg agent.Config, opts ...agent.Option) *agent.Agent
+	ui           researchUI
+	out          io.Writer
+	errOut       io.Writer
+	cfg          config.Config
+	stdinIsTTY   bool
+	hasTerminal  bool
 	// agentName is the --agent flag value; agentFlagChanged reports whether the
 	// flag was passed at all. They are separate because `--agent=` must be an
 	// error rather than reading as "no agent selected".
