@@ -5,6 +5,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,11 +41,11 @@ type Record struct {
 	SessionID string    `json:"session_id"`
 	RunID     string    `json:"run_id"`
 	CallID    string    `json:"call_id"`
-	// ParentCallID is the call ID of the tool call a child record belongs to: a lookup_read is one credentialed
-	// read an api_reference call made. Empty on every other record.
+	// ParentCallID links a script call or metadata lookup child to its outer call.
 	ParentCallID string `json:"parent_call_id,omitempty"`
 	Depth        int    `json:"depth"`
 	Actor        string `json:"actor"`
+	Origin       string `json:"origin,omitempty"`
 	// Agent is the agent file that framed this run, when one was selected. Set
 	// by the Logger, never by the caller.
 	Agent     *AgentProvenance `json:"agent,omitempty"`
@@ -61,10 +62,12 @@ type Record struct {
 	Route string `json:"route,omitempty"`
 	// RedactArgs requests redaction of Arguments before logging. It is set for
 	// calls whose arguments were never shown at an approval prompt (inner
-	// code_execution calls, ungated orchestration tools, unknown tools), so a
+	// MCP calls, inner code_execution calls, ungated orchestration tools, unknown tools), so a
 	// secret-shaped value a script or the model copied from earlier output is not
 	// persisted verbatim. Not serialized.
 	RedactArgs bool `json:"-"`
+	// AdmissionContext carries the caller's context for a delegated outer attempt.
+	AdmissionContext context.Context `json:"-"`
 }
 
 // Phase, Decision, Outcome and Via field values. The Route values live in
@@ -77,13 +80,16 @@ const (
 	DecisionDenied          = "denied"
 	DecisionUngated         = "ungated"
 	DecisionApprovedSession = "approved_session"
+	// DecisionDelegated records that an MCP client sent the call.
+	DecisionDelegated = "delegated"
 	// DecisionUnprompted labels a call that ran without a prompt by design and could use a connector's credentials
 	// for metadata reads at host-built paths: a targeted api_reference lookup and each read it made.
 	DecisionUnprompted = "unprompted"
 
-	OutcomeOK     = "ok"
-	OutcomeDenied = "denied"
-	OutcomeError  = "error"
+	OutcomeOK        = "ok"
+	OutcomeDenied    = "denied"
+	OutcomeError     = "error"
+	OutcomeCancelled = "cancelled"
 
 	ViaCodeExecution = "code_execution"
 	ViaAPIReference  = "api_reference"

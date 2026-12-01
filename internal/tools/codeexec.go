@@ -149,6 +149,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 		return "", ferr
 	}
 	if err != nil {
+		audit.MarkScriptIncomplete(ctx)
 		// A script failure (syntax/runtime/timeout/rejection) is signaled as
 		// sandbox.ErrScript with the full diagnostic already in out; hand that to the
 		// model. Mark the audit outcome failed — but only when no inner call already
@@ -192,9 +193,11 @@ func buildToolFuncs(
 }
 
 // innerResultDecision returns the audit decision to stamp on an inner result
-// record: approved_session when the outer code_execution was approved via a
-// standing session grant, and approved otherwise.
+// record: delegated for MCP, approved_session for a standing session grant, or approved.
 func innerResultDecision(ctx context.Context) string {
+	if audit.Delegated(ctx) {
+		return audit.DecisionDelegated
+	}
 	if audit.SessionApproved(ctx) {
 		return audit.DecisionApprovedSession
 	}
@@ -224,7 +227,8 @@ func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newI
 		callID := newID()
 		attempt := audit.Record{ //nolint:exhaustruct // attempt carries no decision/outcome/result.
 			SessionID: scope.SessionID, RunID: scope.RunID, CallID: callID, Depth: scope.Depth,
-			Phase: audit.PhaseAttempt, Via: audit.ViaCodeExecution, Tool: name,
+			ParentCallID: scope.CallID, Origin: scope.Origin, Phase: audit.PhaseAttempt,
+			Via: audit.ViaCodeExecution, Tool: name,
 			Arguments: audit.RawArgs(argsJSON), RedactArgs: true,
 		}
 		if err := sink.Log(attempt); err != nil {
@@ -237,12 +241,9 @@ func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newI
 
 		inner := runInnerCall(ctx, base, argsJSON)
 
-		result := audit.Record{ //nolint:exhaustruct // remaining fields irrelevant for a result.
-			SessionID: scope.SessionID, RunID: scope.RunID, CallID: callID, Depth: scope.Depth,
-			Phase: audit.PhaseResult, Via: audit.ViaCodeExecution, Tool: name,
-			Arguments: audit.RawArgs(argsJSON), Decision: innerResultDecision(ctx), RedactArgs: true,
-			Outcome: inner.outcome, Result: inner.result, Route: inner.route,
-		}
+		result := attempt
+		result.Phase, result.Decision = audit.PhaseResult, innerResultDecision(ctx)
+		result.Outcome, result.Result, result.Route = inner.outcome, inner.result, inner.route
 		if err := sink.Log(result); err != nil {
 			if hasFatal {
 				fatal.Set(err)

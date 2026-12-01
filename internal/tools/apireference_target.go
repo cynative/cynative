@@ -113,7 +113,8 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 	scope, _ := audit.ScopeFrom(ctx)
 	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
 		SessionID: scope.SessionID, RunID: scope.RunID, CallID: m.tool.newID(), ParentCallID: scope.CallID,
-		Depth: scope.Depth, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference, Tool: audit.ToolLookupRead,
+		Depth: scope.Depth, Origin: scope.Origin, Phase: audit.PhaseAttempt,
+		Via: audit.ViaAPIReference, Tool: audit.ToolLookupRead,
 		Arguments: audit.RawArgs(args), RedactArgs: true,
 	}
 	if err := m.log(rec); err != nil {
@@ -229,7 +230,7 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 	args, _ := json.Marshal(bootstrapArgs{Connector: connector, Call: call, Target: target})
 	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
 		SessionID: b.scope.SessionID, RunID: b.scope.RunID, CallID: b.tool.newID(), ParentCallID: b.scope.CallID,
-		Depth: b.scope.Depth, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference,
+		Depth: b.scope.Depth, Origin: b.scope.Origin, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference,
 		Tool: audit.ToolLookupBootstrap, Arguments: args, RedactArgs: true,
 	}
 	if err = b.tool.logChild(b.fatal, rec); err != nil {

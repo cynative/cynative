@@ -286,30 +286,6 @@ func TestDispatch_OrchestrationRedactsArgs(t *testing.T) {
 	}
 }
 
-func TestDecisionLabel_AllStates(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name string
-		dec  audit.Decision
-		want string
-	}{
-		{"denied", audit.Decision{Decided: true, Approved: false, Session: false}, audit.DecisionDenied},
-		{"approved", audit.Decision{Decided: true, Approved: true, Session: false}, audit.DecisionApproved},
-		{"session", audit.Decision{Decided: true, Approved: true, Session: true}, audit.DecisionApprovedSession},
-		{"undecided-defaults-approved", audit.Decision{Decided: false, Approved: false, Session: false}, audit.DecisionApproved},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			d := tc.dec
-			if got := decisionLabel(&d); got != tc.want {
-				t.Errorf("decisionLabel(%+v) = %q, want %q", d, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestDispatch_SessionGrant_PersistsAndLabelsApprovedSession(t *testing.T) {
 	t.Parallel()
 

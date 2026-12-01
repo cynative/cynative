@@ -51,6 +51,22 @@ func TestDecision_RecordAndNoRecorder(t *testing.T) {
 	audit.RecordDecision(context.Background(), false)
 }
 
+func TestDecision_Delegated(t *testing.T) {
+	t.Parallel()
+
+	if audit.Delegated(t.Context()) {
+		t.Fatal("a context without a decision recorder reported delegation")
+	}
+	ctx, dec := audit.WithDecision(t.Context())
+	if audit.Delegated(ctx) {
+		t.Fatal("a new decision recorder reported delegation")
+	}
+	dec.Delegated = true
+	if !audit.Delegated(ctx) || audit.SessionApproved(ctx) {
+		t.Fatalf("delegated call has the wrong approval state: %+v", dec)
+	}
+}
+
 func TestFatal_FirstWriteWinsAndMiss(t *testing.T) {
 	t.Parallel()
 
@@ -150,6 +166,23 @@ func TestFailure_CountsProgress(t *testing.T) {
 
 	// No recorder installed: MarkProgress is a safe no-op.
 	audit.MarkProgress(context.Background())
+}
+
+func TestFailure_ScriptIncompletePreservesTallies(t *testing.T) {
+	t.Parallel()
+
+	audit.MarkScriptIncomplete(t.Context())
+	ctx, f := audit.WithFailure(t.Context())
+	audit.MarkProgress(ctx)
+	audit.MarkFailed(ctx)
+	if f.ScriptIncomplete() {
+		t.Fatal("inner outcomes marked the script incomplete")
+	}
+	audit.MarkScriptIncomplete(ctx)
+	audit.MarkScriptIncomplete(ctx)
+	if !f.ScriptIncomplete() || f.Progress() != 1 || f.Count() != 1 {
+		t.Fatalf("incomplete = %t, progress = %d, failures = %d", f.ScriptIncomplete(), f.Progress(), f.Count())
+	}
 }
 
 func TestFailureFrom(t *testing.T) {

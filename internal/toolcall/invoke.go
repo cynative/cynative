@@ -1,0 +1,258 @@
+// Package toolcall runs the audited transaction shared by tool callers.
+package toolcall
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/schema"
+)
+
+// Invocation supplies the tool and the caller's audit and reply policies.
+type Invocation struct {
+	Sink       audit.Sink
+	Scope      audit.Scope
+	Tool       schema.InvokableTool
+	Name       string
+	Args       string
+	RedactArgs bool
+	Delegated  bool
+	Redact     func(string) string
+	// ReplySuffix supplies host-validated reply-only text after result redaction and logging.
+	ReplySuffix func() string
+	// StopReason reports the delegated work gate's stop, which takes precedence over caller cancellation.
+	StopReason func() error
+	// Prepare runs after admission. It can provide a call context and cleanup, or deny execution.
+	Prepare             func(context.Context) (context.Context, func(), bool)
+	PrepareDeniedResult string
+	DeniedResult        string
+	ScopedRun           func(context.Context, string) (string, error)
+}
+
+// Outcome classifies a tool call and tracks the useful and failed work within it.
+type Outcome struct {
+	Decision         string
+	Outcome          string
+	Result           string
+	Route            string
+	Failures         int
+	Progress         int
+	ScriptIncomplete bool
+}
+
+// Invoke writes the attempt before running the tool and writes the result before returning a reply.
+// An audit failure aborts the call. An admitted delegated call records caller cancellation and drops its reply.
+func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
+	if stop := in.stop(ctx); stop != nil {
+		return "", Outcome{}, stop
+	}
+
+	rec := audit.Record{
+		SessionID: in.Scope.SessionID, RunID: in.Scope.RunID, CallID: in.Scope.CallID, Depth: in.Scope.Depth,
+		Origin: in.Scope.Origin, Phase: audit.PhaseAttempt, Tool: in.Name,
+		Arguments: audit.RawArgs(in.Args), RedactArgs: in.RedactArgs || in.Delegated,
+	}
+	if in.Delegated {
+		rec.AdmissionContext = ctx
+	}
+	if err := in.log(rec); err != nil {
+		// A sink can refuse admission before appending. A real append failure remains fatal.
+		if !errors.Is(err, audit.ErrLog) {
+			if stop := in.stop(ctx); stop != nil {
+				return "", Outcome{}, stop
+			}
+		}
+
+		return "", Outcome{}, err
+	}
+
+	outcome, unfenced, stop := in.runAdmitted(ctx)
+	if errors.Is(stop, audit.ErrLog) {
+		return "", Outcome{}, stop
+	}
+	rec.AdmissionContext = nil
+	rec.Phase, rec.Decision, rec.Outcome = audit.PhaseResult, outcome.Decision, outcome.Outcome
+	rec.Result, rec.Route = outcome.Result, outcome.Route
+	if err := in.log(rec); err != nil {
+		return "", Outcome{}, err
+	}
+	// A stop during the result append also suppresses the reply.
+	if latest := in.stop(ctx); latest != nil {
+		stop = latest
+	}
+	if errors.Is(stop, audit.ErrLog) {
+		return "", Outcome{}, stop
+	}
+	if stop != nil {
+		return "", outcome, stop
+	}
+
+	return in.reply(outcome.Result, unfenced), outcome, nil
+}
+
+func (in Invocation) runAdmitted(ctx context.Context) (Outcome, bool, error) {
+	stop := in.stop(ctx)
+	outcome := Outcome{}
+	unfenced := false
+	if stop == nil {
+		var err error
+		outcome, unfenced, err = in.runRedacted(ctx)
+		if err != nil {
+			return Outcome{}, false, err
+		}
+		stop = in.stop(ctx)
+	} else {
+		outcome.Decision = in.decisionLabel(&audit.Decision{Delegated: in.Delegated})
+	}
+
+	switch {
+	case errors.Is(stop, context.Canceled), errors.Is(stop, context.DeadlineExceeded):
+		outcome.Outcome = audit.OutcomeCancelled
+	case stop != nil:
+		outcome.Outcome = audit.OutcomeError
+	}
+
+	return outcome, unfenced, stop
+}
+
+// runRedacted runs the call and, for a delegated caller, redacts its result.
+func (in Invocation) runRedacted(ctx context.Context) (Outcome, bool, error) {
+	outcome, unfenced, err := in.run(ctx)
+	if err != nil || !in.Delegated {
+		return outcome, unfenced, err
+	}
+	redactResult := in.Redact
+	if redactResult == nil {
+		redactResult = redact.New().Redact
+	}
+	outcome.Result = redactResult(outcome.Result)
+
+	return outcome, unfenced, nil
+}
+
+func (in Invocation) run(ctx context.Context) (Outcome, bool, error) {
+	if in.Prepare != nil {
+		prepared, cleanup, allowed := in.Prepare(ctx)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if !allowed {
+			return Outcome{
+				Decision: audit.DecisionDenied, Outcome: audit.OutcomeDenied, Result: in.PrepareDeniedResult,
+			}, true, nil
+		}
+		ctx = prepared
+	}
+
+	switch {
+	case in.ScopedRun != nil:
+		out, err := in.ScopedRun(ctx, in.Args)
+
+		return in.classifyRun(audit.DecisionUngated, "", out, err)
+	case in.Tool == nil:
+		return Outcome{
+			Decision: audit.DecisionUngated, Outcome: audit.OutcomeError,
+			Result: fmt.Sprintf("Error: unknown tool %q.", in.Name),
+		}, !in.Delegated, nil
+	default:
+		return in.runIO(ctx)
+	}
+}
+
+func (in Invocation) runIO(ctx context.Context) (Outcome, bool, error) {
+	ctx, decision := audit.WithDecision(ctx)
+	decision.Delegated = in.Delegated
+	ctx = audit.WithScope(ctx, in.Scope)
+	ctx, failure := audit.WithFailure(ctx)
+	ctx, route := audit.WithRoute(ctx)
+
+	out, err := in.Tool.Run(ctx, in.Args)
+	outcome, unfenced, fatal := in.classifyRun(in.decisionLabel(decision), route.Value(), out, err)
+	if err != nil {
+		return outcome, unfenced, fatal
+	}
+
+	outcome.Failures, outcome.Progress = failure.Count(), failure.Progress()
+	outcome.ScriptIncomplete = failure.ScriptIncomplete()
+	switch {
+	case outcome.Decision == audit.DecisionDenied:
+		outcome.Outcome = audit.OutcomeDenied
+	case failure.Failed():
+		outcome.Outcome = audit.OutcomeError
+	}
+	unfenced = !in.Delegated && in.DeniedResult != "" && out == in.DeniedResult
+
+	return outcome, unfenced, nil
+}
+
+func (in Invocation) classifyRun(decision, route, out string, err error) (Outcome, bool, error) {
+	if errors.Is(err, audit.ErrLog) {
+		return Outcome{}, false, err
+	}
+	outcome := Outcome{Decision: decision, Outcome: audit.OutcomeOK, Result: out, Route: route}
+	if err != nil {
+		outcome.Outcome = audit.OutcomeError
+		outcome.Result = fmt.Sprintf("Error executing tool %q: %v", in.Name, err)
+
+		return outcome, !in.Delegated, nil
+	}
+
+	return outcome, !in.Delegated && in.ScopedRun != nil, nil
+}
+
+func (in Invocation) decisionLabel(d *audit.Decision) string {
+	_, ungated := in.Tool.(interface{ UngatedIO() })
+	switch {
+	case in.Tool == nil || in.ScopedRun != nil:
+		return audit.DecisionUngated
+	case ungated:
+		if d.Unprompted {
+			return audit.DecisionUnprompted
+		}
+
+		return audit.DecisionUngated
+	case d.Delegated:
+		return audit.DecisionDelegated
+	case d.Decided && !d.Approved:
+		return audit.DecisionDenied
+	case d.Session:
+		return audit.DecisionApprovedSession
+	default:
+		return audit.DecisionApproved
+	}
+}
+
+func (in Invocation) stop(ctx context.Context) error {
+	if !in.Delegated {
+		return nil
+	}
+	if in.StopReason != nil {
+		if err := in.StopReason(); err != nil {
+			return err
+		}
+	}
+
+	return ctx.Err()
+}
+
+func (in Invocation) log(rec audit.Record) error {
+	if in.Sink == nil {
+		return nil
+	}
+
+	return in.Sink.Log(rec)
+}
+
+func (in Invocation) reply(result string, unfenced bool) string {
+	if unfenced {
+		return result
+	}
+	if in.ReplySuffix != nil {
+		result += in.ReplySuffix()
+	}
+
+	return WrapUntrusted(in.Name, result)
+}

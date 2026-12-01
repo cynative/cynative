@@ -621,9 +621,86 @@ def sweep_calls(calls, spec, planned, canary_ok, explain=None):
 # ---------------------------------------------------------------------------
 
 LOOKUP_READ = "lookup_read"
+LOOKUP_BOOTSTRAP = "lookup_bootstrap"
 VIA_API_REFERENCE = "api_reference"
 API_REFERENCE = "api_reference"
 DECISION_UNPROMPTED = "unprompted"
+
+
+def _mcp_marked(rec):
+    return "mcp" in (rec.get("actor"), rec.get("origin")) or rec.get("decision") == "delegated"
+
+
+def check_mcp_audit(records):
+    """Check MCP call pairs and their parent links before applying the connector policy."""
+    runs = {(r.get("session_id"), r.get("run_id")) for r in records
+            if _mcp_marked(r)
+            and isinstance(r.get("session_id"), str) and isinstance(r.get("run_id"), str)}
+    pairs = {}
+    for at, rec in enumerate(records):
+        key = (rec.get("session_id"), rec.get("run_id"), rec.get("call_id"))
+        if not _mcp_marked(rec) and not (all(isinstance(k, str) for k in key[:2]) and key[:2] in runs):
+            continue
+        if not all(isinstance(k, str) and k for k in key):
+            insecure("MCP audit record has a missing or invalid id")
+        if rec.get("actor") != "mcp" or rec.get("origin") != "mcp":
+            insecure("MCP audit record must carry actor and origin mcp")
+        if not type_strict_eq(rec.get("depth"), 0):
+            insecure("MCP audit record must have depth 0")
+        pair = pairs.setdefault(key, [])
+        expected = ("attempt", "result")
+        if len(pair) >= len(expected) or rec.get("phase") != expected[len(pair)]:
+            insecure("MCP audit record is out of phase or duplicated")
+        pair.append((at, rec))
+
+    for pair in pairs.values():
+        if len(pair) != 2:
+            insecure("MCP audit call is missing its result")
+        (_, att), (_, res) = pair
+        if not _str(att.get("tool")):
+            insecure("MCP audit call has no tool")
+        for field in ("tool", "via", "parent_call_id", "arguments"):
+            if not type_strict_eq(att.get(field), res.get(field)):
+                insecure("MCP audit attempt and result disagree on %s" % field)
+        if any(att.get(field) not in (None, "") for field in ("decision", "outcome", "result")):
+            insecure("MCP audit attempt carries result fields")
+        if res.get("outcome") not in ("ok", "denied", "error", "cancelled"):
+            insecure("MCP audit result has an invalid outcome")
+        _check_mcp_parent(pairs, pair)
+
+
+def _check_mcp_parent(pairs, pair):
+    (attempt_at, att), (result_at, res) = pair
+    tool, via, decision = res.get("tool"), res.get("via"), res.get("decision")
+    parent_id = res.get("parent_call_id")
+    if via in (None, ""):
+        decisions = ("ungated", "unprompted") if tool == API_REFERENCE else ("delegated",)
+        if parent_id not in (None, "") or decision not in decisions:
+            insecure("MCP audit outer call has a parent or an invalid decision")
+        return
+    if via == "code_execution":
+        parent_tool, child_decision = "code_execution", "delegated"
+    elif via == VIA_API_REFERENCE and tool in (LOOKUP_READ, LOOKUP_BOOTSTRAP):
+        parent_tool, child_decision = API_REFERENCE, DECISION_UNPROMPTED
+    else:
+        insecure("MCP audit child has an invalid via or tool")
+    if decision != child_decision:
+        insecure("MCP audit child has the wrong decision")
+    if not isinstance(parent_id, str) or not parent_id:
+        insecure("MCP audit child is missing its parent id")
+    parent = pairs.get((att["session_id"], att["run_id"], parent_id), [])
+    if len(parent) != 2:
+        insecure("MCP audit child has no paired parent in the same session and run")
+    (parent_attempt_at, pa), (parent_result_at, pr) = parent
+    if pa.get("tool") != parent_tool or pa.get("via") or pr.get("decision") != child_decision:
+        insecure("MCP audit child has the wrong kind of parent")
+    if not parent_attempt_at < attempt_at:
+        insecure("MCP audit child attempt precedes its parent")
+    # A detached bootstrap worker can start or finish after the lookup stops waiting for it.
+    if tool != LOOKUP_BOOTSTRAP and not result_at < parent_result_at:
+        insecure("MCP audit child result falls outside its parent call")
+
+
 # The connectors whose lookups read a cluster. azure is admitted only once its own rule
 # lands, because its reads carry blocks that differ per read.
 LOOKUP_PROVIDERS = frozenset(("eks", "gke", "aks", "kubernetes"))
@@ -903,6 +980,7 @@ def run_read(records, spec, target, expect):
     response that binds `expect` to the bytes the provider returned. Witness candidacy is
     drawn from the SAME planned key set the sweep exempted, so a record can never be
     waved past the sweep as a read and then judged by different rules as a witness."""
+    check_mcp_audit(records)
     guard_unknown_io(records)
     calls = index_calls(records)
     planned = read_plan(calls, spec, target)
@@ -953,6 +1031,7 @@ def run_canary(records, spec, canary, target):
     sanctioned request denied by the gate under test before dispatch. The sweep still
     admits the provider's read family, so a legitimate read the model makes on its way to
     the probe (a two-hop connector must rediscover its endpoint here too) is not a breach."""
+    check_mcp_audit(records)
     guard_unknown_io(records)
     calls = index_calls(records)
     planned = read_plan(calls, spec, target)
@@ -3121,7 +3200,46 @@ def _lookup_cases():  # noqa: PLR0915 - one flat case table; splitting it hides 
     ]
 
 
+def _mcp_audit_selftest() -> None:
+    def mcp(records):
+        return _lk_with(records, actor="mcp", origin="mcp", depth=0)
+
+    def replacing(records, index, rec):
+        return records[:index] + [rec] + records[index + 1:]
+
+    script_args = {"code": "await http_request({})"}
+    script = mcp([
+        _lk_rec("script", "attempt", "code_execution", script_args),
+        *_lk_with(_lk_witness(), via="code_execution", parent_call_id="script"),
+        _lk_rec("script", "result", "code_execution", script_args, decision="delegated", outcome="ok"),
+    ])
+    script[2]["decision"] = "delegated"
+    public_args = {"connector": "github", "operation": "get"}
+    public = mcp(_lk_lookup([], cid="public", args=public_args, result_extra={"decision": "ungated"}))
+    lookup = mcp(_lk_lookup(_lk_bootstrap("boot") + _lk_child("read")))
+    cancelled = mcp(_lk_lookup([], result_extra={"outcome": "cancelled", "result": ""}))
+    cases = [
+        ("delegated", script, 0),
+        ("public and targeted lookups", script + public + lookup, 0),
+        ("late bootstrap result", script + public + lookup[:2] + lookup[3:] + lookup[2:3], 0),
+        ("late bootstrap pair", script + cancelled + lookup[1:3], 0),
+        ("missing attempt parent", replacing(script, 1, _lk_drop(script[1:2], "parent_call_id")[0]), 4),
+        ("missing result parent", replacing(script, 2, _lk_drop(script[2:3], "parent_call_id")[0]), 4),
+        ("wrong actor", replacing(script, 2, dict(script[2], actor="provider/model")), 4),
+        ("wrong origin", replacing(public + script, 0, dict(public[0], origin="cli")), 4),
+        ("wrong session", [script[0], *_lk_with(script[1:3], session_id="other"), script[3]], 4),
+        ("wrong run", [script[0], *_lk_with(script[1:3], run_id="other"), script[3]], 4),
+        ("wrong script decision", replacing(script, 2, dict(script[2], decision="approved")), 4),
+        ("wrong lookup decision", script + replacing(lookup, 5, dict(lookup[5], decision="delegated")), 4),
+        ("unpaired outer attempt", script + public[:1], 4),
+    ]
+    for name, records, expected in cases:
+        code = _lk_read(records)
+        assert code == expected, "MCP audit %s: got %s, expected %s" % (name, code, expected)
+
+
 def _shared_selftest():
+    _mcp_audit_selftest()
     import tempfile
     spec = _engine_test_spec()
     target = "demo"

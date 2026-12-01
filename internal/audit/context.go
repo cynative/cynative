@@ -26,6 +26,8 @@ type Scope struct {
 	Depth     int
 	// CallID is the dispatch loop's call ID for the tool call, so a tool's child records can name their parent.
 	CallID string
+	// Origin identifies the invoking surface on both outer and child records.
+	Origin string
 }
 
 // WithScope attaches s to ctx.
@@ -52,6 +54,8 @@ type Decision struct {
 	// Unprompted is set by an ungated tool whose call could use a connector's
 	// credentials for metadata reads (a targeted api_reference lookup).
 	Unprompted bool
+	// Delegated is set when the MCP client sent the outer call.
+	Delegated bool
 }
 
 // WithDecision installs a fresh Decision recorder on ctx and returns it.
@@ -94,6 +98,13 @@ func SessionApproved(ctx context.Context) bool {
 	d, ok := ctx.Value(decisionKey).(*Decision)
 
 	return ok && d.Session
+}
+
+// Delegated reports whether the decision recorder marks a call sent by an MCP client.
+func Delegated(ctx context.Context) bool {
+	d, ok := ctx.Value(decisionKey).(*Decision)
+
+	return ok && d.Delegated
 }
 
 // Fatal latches the first fatal inner audit-write error so code_execution.Run
@@ -142,8 +153,9 @@ func (f *Fatal) Err() error {
 // safely (the count is atomic) and the dispatch loop can credit each one to the
 // consecutive-failure halt instead of collapsing them into a single increment.
 type Failure struct {
-	count    atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
-	progress atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
+	count      atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
+	progress   atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
+	incomplete atomic.Bool
 }
 
 // WithFailure installs a fresh Failure recorder on ctx and returns it.
@@ -175,6 +187,16 @@ func MarkProgress(ctx context.Context) {
 		f.progress.Add(1)
 	}
 }
+
+// MarkScriptIncomplete records that a script ended before completing, even if it made progress.
+func MarkScriptIncomplete(ctx context.Context) {
+	if f, ok := ctx.Value(failureKey).(*Failure); ok {
+		f.incomplete.Store(true)
+	}
+}
+
+// ScriptIncomplete reports whether the script ended before completing.
+func (f *Failure) ScriptIncomplete() bool { return f.incomplete.Load() }
 
 // Failed reports whether the call was marked failed at least once.
 func (f *Failure) Failed() bool { return f.count.Load() > 0 }
