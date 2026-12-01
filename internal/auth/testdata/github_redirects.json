@@ -1,0 +1,73 @@
+[
+  {
+    "family": "repo-tarball",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/tarball/{ref}",
+    "request_path": "/repos/sample-orbit/example-parcel/tarball",
+    "location": "https://codeload.github.com/sample-orbit/example-parcel-bundle/bundle.tar.gz/versions/streams/stable?token=TEST42DUMMY73ARCHIVE01TOKEN99",
+    "vendor_source": "https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-tar",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  },
+  {
+    "family": "repo-zipball",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/zipball/{ref}",
+    "request_path": "/repos/sample-orbit/example-parcel/zipball",
+    "location": "https://codeload.github.com/sample-orbit/example-parcel-bundle/bundle.zip/versions/streams/stable?token=TEST42DUMMY73ARCHIVE01TOKEN99",
+    "vendor_source": "https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-tar",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  },
+  {
+    "family": "release-asset",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/releases/assets/{asset_id}",
+    "request_path": "/repos/sample-orbit/example-parcel/releases/assets/41827",
+    "location": "https://release-assets.githubusercontent.com/sample-release-inventory-object/7412589630/abc01234-0051-4242-8a10-01b234cd5678?sv=2018-11-09&sr=b&sp=r&spr=https&se=2041-02-03T01%3A02%3A03Z&sig=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF%2BWiM%3D&skoid=12345678-abcd-4def-8123-abcdef012345&sktid=deadbeef-1042-45ab-8000-123456fedcba&skt=2041-02-02T01%3A02%3A03Z&ske=2041-02-04T01%3A02%3A03Z&sks=b&skv=2040-08-17&jwt=ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ.QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW&rscd=attachment%3B+filename%3Dfreightbx.dat&rsct=application%2Foctet-stream&response-content-disposition=attachment%3B%20filename%3Dfreightbx.dat&response-content-type=application%2Foctet-stream",
+    "vendor_source": "https://docs.github.com/en/rest/releases/assets#get-a-release-asset",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  },
+  {
+    "family": "actions-artifact",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/{archive_format}",
+    "request_path": "/repos/sample-orbit/example-parcel/actions/artifacts/56781/zip",
+    "location": "https://fixtureaccount7.blob.core.windows.net/actions-results/12345678-abcd-4def-8123-abcdef012345/deadbeef-1042-45ab-8000-123456fedcba-batch-731-mockup/sample-bundles/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zip?sv=2025-11-05&sr=b&sp=r&spr=https&se=2041-02-03T01%3A02%3A03Z&sig=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAWiM%3D&skoid=12345678-abcd-4def-8123-abcdef012345&sktid=deadbeef-1042-45ab-8000-123456fedcba&skt=2041-02-02T01%3A02%3A03Z&ske=2041-02-04T01%3A02%3A03Z&sks=b&skv=2040-08-17&st=2041-02-02T02%3A02%3A03Z&rscd=attachment%3B+filename%3Dmock-parcel%2Dartifacts-bundle.zip&rsct=application%2Fzip",
+    "vendor_source": "https://docs.github.com/en/rest/actions/artifacts#download-an-artifact",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  },
+  {
+    "family": "run-logs",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/actions/runs/{run_id}/logs",
+    "request_path": "/repos/sample-orbit/example-parcel/actions/runs/14372/logs",
+    "location": "https://results-receiver.actions.githubusercontent.com/api/executions/7afe4321-71bf-465a-8567-138aceab1234/archive?filename=run_7321_snapshot.zip&signature=2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e.sample1234",
+    "vendor_source": "https://docs.github.com/en/rest/actions/workflow-runs#download-workflow-run-logs",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized",
+    "signing_provenance": "Signing shape observed in the sanitized capture. GitHub publishes the route and destination host, but does not publish this signing format."
+  },
+  {
+    "family": "job-logs",
+    "method": "GET",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+    "request_path": "/repos/sample-orbit/example-parcel/actions/jobs/97654/logs",
+    "location": "https://fixtureaccount9.blob.core.windows.net/actions-results/87654321-dcba-4fed-8321-fedcba012345/aa012345-1042-45ab-8000-123456fedcba-sample-912-model/traces/executions/example.txt?sv=2025-11-05&sr=b&sp=r&spr=https&se=2041-02-03T01%3A02%3A03Z&sig=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF%2BWiM%3D&skoid=12345678-abcd-4def-8123-abcdef012345&sktid=deadbeef-1042-45ab-8000-123456fedcba&skt=2041-02-02T01%3A02%3A03Z&ske=2041-02-04T01%3A02%3A03Z&sks=b&skv=2040-08-17&st=2041-02-02T02%3A02%3A03Z&rsct=text%2Fplain",
+    "vendor_source": "https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  },
+  {
+    "family": "release-asset-HEAD",
+    "method": "HEAD",
+    "status": 302,
+    "template": "/repos/{owner}/{repo}/releases/assets/{asset_id}",
+    "request_path": "/repos/sample-orbit/example-parcel/releases/assets/41827",
+    "location": "https://release-assets.githubusercontent.com/sample-release-inventory-object/7412589630/abc01234-0051-4242-8a10-01b234cd5678?sv=2018-11-09&sr=b&sp=r&spr=https&se=2041-02-03T01%3A02%3A03Z&sig=%2FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF%2F%2B%2Fl%3D&skoid=12345678-abcd-4def-8123-abcdef012345&sktid=deadbeef-1042-45ab-8000-123456fedcba&skt=2041-02-02T01%3A02%3A03Z&ske=2041-02-04T01%3A02%3A03Z&sks=b&skv=2040-08-17&jwt=ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ-.QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ.WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW&rscd=attachment%3B+filename%3Dfreightbx.dat&rsct=application%2Foctet-stream&response-content-disposition=attachment%3B%20filename%3Dfreightbx.dat&response-content-type=application%2Foctet-stream",
+    "vendor_source": "https://docs.github.com/en/rest/releases/assets#get-a-release-asset",
+    "capture_provenance": "first-hop capture 2026-12-01, operator-owned fixture, sanitized"
+  }
+]

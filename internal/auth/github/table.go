@@ -192,33 +192,44 @@ func isParam(seg string) bool {
 // is sorted by category then subcategory and has no duplicates, whatever order
 // the templates are stored in.
 func (t *Table) Lookup(method, path string) []Route {
+	routes, _ := t.LookupWithTemplates(method, path)
+	return routes
+}
+
+// LookupWithTemplates also returns every winning template from the same path
+// readings as Lookup, sorted and deduplicated independently of the routes.
+func (t *Table) LookupWithTemplates(method, path string) ([]Route, []string) {
 	tmpls := t.byMethod[strings.ToUpper(method)]
 	// Count the separators first: splitting allocates every segment, and a path with more separators than the cap
 	// has more segments than the cap.
 	if strings.Count(path, "/") > maxPathSegments {
-		return nil
+		return nil, nil
 	}
 	segs := splitPath(path)
-	routes := t.best(tmpls, segs)
+	routes, templates := t.bestWithTemplates(tmpls, segs)
 	if routes == nil {
-		return nil
+		return nil, nil
 	}
 	if trimmed, ok := dropOneTrailingSlash(segs); ok {
-		routes = append(routes, t.best(tmpls, trimmed)...)
+		extraRoutes, extraTemplates := t.bestWithTemplates(tmpls, trimmed)
+		routes = append(routes, extraRoutes...)
+		templates = append(templates, extraTemplates...)
 	}
 	slices.SortFunc(routes, func(a, b Route) int {
 		return cmp.Or(strings.Compare(a.Category, b.Category), strings.Compare(a.Subcategory, b.Subcategory))
 	})
 
-	return slices.Compact(routes)
+	slices.Sort(templates)
+	return slices.Compact(routes), slices.Compact(templates)
 }
 
-// best returns the routes of the matching templates with the most literal
+// bestWithTemplates returns the matching templates with the most literal
 // segments, or nil when none matches. For two fixed-length templates matching
 // one request, literals plus params equal the request length, so more literals
 // means fewer params.
-func (t *Table) best(tmpls []Templ, segs []string) []Route {
-	var out []Route
+func (t *Table) bestWithTemplates(tmpls []Templ, segs []string) ([]Route, []string) {
+	var routes []Route
+	var templates []string
 	top := -1
 	for i := range tmpls {
 		if !t.matchTemplate(tmpls[i].Segments, segs) {
@@ -226,13 +237,16 @@ func (t *Table) best(tmpls []Templ, segs []string) []Route {
 		}
 		switch lit := literals(tmpls[i].Segments); {
 		case lit > top:
-			top, out = lit, []Route{tmpls[i].Route}
+			top = lit
+			routes = append(routes[:0], tmpls[i].Route)
+			templates = append(templates[:0], "/"+strings.Join(tmpls[i].Segments, "/"))
 		case lit == top:
-			out = append(out, tmpls[i].Route)
+			routes = append(routes, tmpls[i].Route)
+			templates = append(templates, "/"+strings.Join(tmpls[i].Segments, "/"))
 		}
 	}
 
-	return out
+	return routes, templates
 }
 
 // isMultiSegment reports whether a template segment is a param whose name is

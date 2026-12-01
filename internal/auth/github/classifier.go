@@ -21,10 +21,12 @@ var readOnlyPOSTPaths = map[string]bool{ //nolint:gochecknoglobals // immutable 
 }
 
 // Access is the classification of a request: every GitHub category/subcategory
-// it may run as (at least one) and the access level it requires.
+// it may run as (at least one), the winning path templates and the access
+// level it requires.
 type Access struct {
-	Routes []Route
-	Level  exposure.Level
+	Routes    []Route
+	Templates []string
+	Level     exposure.Level
 }
 
 // IsGraphQLEndpoint reports whether path targets GitHub's GraphQL endpoint,
@@ -66,11 +68,11 @@ func ClassifyRequest(t *Table, method, path string) (Access, error) {
 	if method == http.MethodHead || method == http.MethodOptions {
 		lookupMethod = http.MethodGet
 	}
-	routes := t.Lookup(lookupMethod, path)
+	routes, templates := t.LookupWithTemplates(lookupMethod, path)
 	if routes == nil {
 		return Access{}, &authreq.UnmatchedRequestError{Err: fmt.Errorf("%w: %s %s", ErrUnclassifiable, method, path)}
 	}
-	return Access{Routes: routes, Level: lvl}, nil
+	return Access{Routes: routes, Templates: templates, Level: lvl}, nil
 }
 
 // methodLevel maps an HTTP method to its required level, honoring the read-only
