@@ -6,6 +6,20 @@ import (
 	"time"
 )
 
+// BindAuditLifecycle shares the supervisor's clock and adds its failure notification.
+// Call it during construction, before the gate is used. The notification runs
+// after the gate unlocks and may still run under the audit logger mutex.
+func (g *Gate) BindAuditLifecycle(clock Clock, notify func()) {
+	g.clock = clock
+	previous := g.cfg.OnAuditFailure
+	g.cfg.OnAuditFailure = func() {
+		notify()
+		if previous != nil {
+			previous()
+		}
+	}
+}
+
 // StartAppend checks admission for an outer attempt and blocks new downstream
 // commits until the append settles. A nil admission denotes already-admitted
 // work, which can still log during orderly shutdown.

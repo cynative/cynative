@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"time"
 )
 
 // FixedRPCMessageForTest exposes the code mapping to contract tests.
@@ -48,4 +50,20 @@ func CheckWireFrameForTest(frame []byte) bool {
 		}
 	}
 	return true
+}
+
+// WithSupervisorTimeouts supplies fixture timing bounds before the supervisor is used.
+func WithSupervisorTimeouts(s *Supervisor, shutdown, open, grace, diagnostics time.Duration) {
+	s.shutdownTimeout = shutdown
+	s.openTimeout = open
+	s.writerGrace = grace
+	s.diagnosticFlush = diagnostics
+}
+
+// AdmitForTest holds the actual tool slot until its release is called.
+func AdmitForTest(ctx context.Context, s *Server) (func(), error) {
+	if err := s.admit(ctx); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(s.releaseSlot), nil
 }

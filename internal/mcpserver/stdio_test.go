@@ -1028,3 +1028,54 @@ func TestMCP_StdioDefaultRateAndLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestMCP_StdioDrainAfterCleanStop(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "short write"},
+		{name: "failed write", err: errors.New("private stdout error")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				checkStdioDrainAfterCleanStop(t, tc.err)
+			})
+		})
+	}
+}
+
+func checkStdioDrainAfterCleanStop(t *testing.T, writeErr error) {
+	t.Helper()
+
+	in, peer := io.Pipe()
+	started, release := make(chan struct{}), make(chan struct{})
+	stopped := make(chan error, 2)
+	stdio := mcpserver.NewStdio(in, writeFunc(func([]byte) (int, error) {
+		close(started)
+		<-release
+		return 0, writeErr
+	}), mcpserver.StdioConfig{
+		OnStop: func(err error) { stopped <- err },
+		Redact: func(s string) string { return "redacted: " + s },
+	})
+	stdio.Start()
+	if _, err := io.WriteString(stdio, notice+"\n"); err != nil {
+		t.Error(err)
+	}
+	<-started
+	if err := peer.Close(); err != nil {
+		t.Error(err)
+	}
+	first := <-stopped
+	close(release)
+	drain := stdio.Drain(t.Context())
+	synctest.Wait()
+	const want = "redacted: cynative mcp: stdout write failed"
+	if first != nil || drain == nil || drain.Error() != want || len(stopped) != 0 {
+		t.Fatalf("EOF notification = %v, Drain = %v, later stop notifications = %d", first, drain, len(stopped))
+	}
+}

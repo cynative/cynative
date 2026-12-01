@@ -207,7 +207,7 @@ func settlementGate(t *testing.T) (*workgate.Gate, *clock, *int) {
 		}
 	}})
 	c := newClock()
-	workgate.WithClock(g, c)
+	g.BindAuditLifecycle(c, func() {})
 
 	return g, c, &failures
 }

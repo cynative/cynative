@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,8 +79,9 @@ type Stdio struct {
 	start     sync.Once
 	writerEnd chan struct{}
 
-	stopped bool
-	stopErr error
+	stopped   bool
+	stopErr   error
+	stdoutErr error
 
 	incoming []*stdioInput
 	inBytes  int
@@ -255,13 +257,13 @@ func (s *Stdio) RequestContext(ctx context.Context, id jsonrpc.ID) (context.Cont
 func (s *Stdio) Drain(ctx context.Context) error {
 	select {
 	case <-s.writerEnd:
-		return nil
+		return s.stdoutErr
 	case <-ctx.Done():
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.stopLocked("")
 		s.dropOutput()
-		return ctx.Err()
+		return cmp.Or(s.stdoutErr, ctx.Err())
 	}
 }
 
@@ -676,7 +678,12 @@ func (s *Stdio) writeOutput() {
 		n, err := s.out.Write(frame.bytes)
 		s.mu.Lock()
 		if err != nil || n != len(frame.bytes) {
-			s.stopLocked(stdoutFailedText)
+			if s.stopped {
+				s.stdoutErr = errors.New(s.cfg.Redact(stdoutFailedText))
+			} else {
+				s.stopLocked(stdoutFailedText)
+				s.stdoutErr = s.stopErr
+			}
 			s.dropOutput()
 			s.mu.Unlock()
 			return
