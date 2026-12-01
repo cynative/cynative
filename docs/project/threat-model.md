@@ -2,14 +2,14 @@
 
 ## Design intent
 
-Cynative is designed so that it does not modify the infrastructure it
-inspects and cannot widen its own access, whatever the model does. The
-controls below are how that is enforced.
+Cynative is read-only under default connector policy. Each guarded request
+must satisfy the configured ceiling before the connector attaches credentials.
+Operators can configure ceilings that permit writes.
 
 ## Adversary
 
-The model is untrusted. Prompts, tool results and API responses are all
-attacker-influenceable. The adversary's goals: induce a write, reach a
+The model and the MCP client are untrusted. Prompts, tool arguments, tool
+results and API responses are all attacker-influenceable. The adversary's goals: induce a write, reach a
 host outside the target infrastructure, exfiltrate credentials, escape
 the sandbox.
 
@@ -26,8 +26,12 @@ credentials the operator supplies.
    configures a proxy, the connection goes only to that proxy and the
    resolved IP is verified by the proxy, not by cynative; see
    [docs/proxy.md](../proxy.md).
-The model never holds credentials and never chooses the policy, so it
-cannot move any of these lines.
+4. **MCP client to server.** The client chooses which calls to send and
+   supplies arguments. The server owns the policy, credentials, redaction,
+   and audit. The process is the credential boundary for all chats using it.
+   Every chat shares the connector identities and ceilings, including any
+   configured write ceilings, and can receive returned data and signed URLs.
+   The client can use those URLs outside Cynative's audit.
 
 ## Controls
 
@@ -111,6 +115,16 @@ cannot move any of these lines.
   logs it itself; an SDK warning or upstream error message that echoes it is
   redacted for secrets like any other line, but its ordinary text can still
   print.
+- **MCP stop and audit.** Discovery can use credentials before calls are
+  admitted. Per-call audit covers admitted calls and their recorded children
+  and attributes them to the server process. Startup probes, credential
+  refresh, and other bootstrap have no per-call records. Use a distinct file
+  for each concurrent audit writer to avoid destructive rotation races.
+  A shutdown or audit latch stops new work commits. Work already committed
+  can still finish remotely. SDK refresh can continue through its independent
+  HTTP deadline, and opaque helper calls can continue inside their own
+  processes. MCP discards runtime crash output and routes normal diagnostics
+  through a bounded, redacted stderr path. [MCP operator guide](../mcp.md)
 - **Memory and concurrency bugs** - pure Go, no cgo; the full test suite
   runs under Go's race detector.
 - **Untested paths** - 100% statement coverage enforced in CI.

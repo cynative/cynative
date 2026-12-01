@@ -121,7 +121,8 @@ func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStat
 // registrars concurrently. Each registrar's visible ConnectorStatus is emitted
 // to onStatus (nil-safe) inline as it completes — so fast connectors stream
 // their status before slow ones finish. onStatus is never called concurrently:
-// a single consumer goroutine drains the outcomes channel.
+// a single consumer goroutine drains the outcomes channel. The registrars use
+// ctx for their probes and cfg.Diagnostics for warnings when supplied.
 //
 // It lives in the imperative shell (_shell.go) because it probes the real
 // environment and calls the real cloud-SDK entry points. It is integration-

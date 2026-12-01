@@ -21,7 +21,7 @@ cynative "what in my cloud is publicly exposed that shouldn't be?"
 
 One question fans out across your whole stack: Cynative writes and runs code in an ephemeral sandbox, querying your APIs in parallel. Every finding is cross-checked and traced back to its origin.
 
-Unlike coding agents and MCP servers, it's **read-only by construction**: every call is gated and authorized *before* a credential is attached - point it at production with confidence.
+Cynative is **read-only under default connector policy**. The connector gate authorizes each guarded request before attaching credentials.
 <!-- END agent-about -->
 
 <p align="center">
@@ -119,18 +119,18 @@ cynative --agent aws-public-datastores                       # seeds an interact
 
 Agents are read from `~/.cynative/agents/` and from the set built into the binary; a user file wins over a built-in of the same name. `cynative agents list` shows every agent with its source and marks the shadowed copies, and `cynative agents show <name>` prints the exact file that would run.
 
-## Can't a coding agent with MCPs do this?
+## Research CLI comparison
 
-| | Coding agent + MCPs | Cynative |
+| | Coding agent + MCPs | Cynative research CLI |
 |---|---|---|
 | Throughput | One action per call | Writes sandboxed code that fans out calls concurrently - fewer tokens, faster answers |
 | Findings | Unverified output | Verifier cross-checks every finding against live evidence |
-| Read-only | Opt-in read filter | On by default, fails closed - required IAM actions checked against a security-audit policy. `secretsmanager:GetSecretValue` is an IAM *Read*: a filter allows it, `SecurityAudit` blocks it |
-| Credentials | Ambient, unchanged | STS session scoped to read-only - AWS enforces the boundary too |
+| Read-only | Opt-in read filter | Read-only under default connector policy. IAM classifies `secretsmanager:GetSecretValue` as a read, and the default AWS `SecurityAudit` policy denies it |
+| Credentials | Ambient, unchanged | Eligible AWS identities use an STS session scoped to the configured policy |
 | Blast radius | Your shell, any network | Research code runs in a sandbox with no host access, network pinned to your mapped services |
 | Secrets | Sent to the model as-is | Redacted from tool output before it's sent to the model |
 | Supply chain | Third-party MCPs and skills running with your creds | One open-source binary, connectors built in |
-| Audit trail | Scattered session logs, best effort | Fail-closed JSONL log of every tool call - if it can't record, it aborts |
+| Audit trail | Scattered session logs, best effort | Fail-closed JSONL records for admitted calls when audit is enabled and each writer has its own file |
 
 One binary, your model endpoint, your account. Run it on an instance in the cloud it audits, through that cloud's managed inference, and nothing leaves your environment: security on your infrastructure, from within your infrastructure.
 
@@ -251,13 +251,17 @@ configuration reference.
 
 </details>
 
+## MCP server
+
+Run `cynative mcp` to connect a local MCP client to the guarded connector tools. The client controls approvals and Cynative uses its own connector configuration and credentials. See the [MCP setup guide](docs/mcp.md).
+
 ## Sessions and approvals
 
 `cynative` opens an interactive session (full line editing and history with arrow keys); `cynative "task"` runs the task then stays interactive; `-p` / `--print` runs a single task non-interactively and exits - for scripts and pipes (e.g. `cat main.tf | cynative -p "review this Terraform for misconfigurations"`). The exit code carries the verdict for scripts: 0 when a report was produced, 2 when the run completed without an answer (the notice names the reason - iteration or token budget, an empty or filtered model response), 130 on interrupt, 143 on SIGTERM, and 1 for any other failure.
 
 Cynative calls your stack using the credentials already in your shell - it keeps no separate credential store. **Always provide the least-privileged credentials needed; the action gate is not a substitute for them**.
 
-**Approvals:** each tool call waits for a single keystroke: `y` runs it once, `a` clears every later call to *that tool* for the session (scripts still print before running), any other key denies. With no controlling terminal, use `--auto-approve`.
+**Research CLI approvals** use a single keystroke for each guarded call. `y` runs it once, `a` clears every later call to *that tool* for the session (scripts still print before running), any other key denies. With no controlling terminal, use `--auto-approve`.
 
 **Stopping mid-task:** while a task is running, press **Esc** or **Ctrl-C** once to gracefully stop it (the agent finishes any already-running call, then stops and prints `⏸ Stopped`). When the agent hits repeated tool errors or rejections it stops automatically, summarizes what it is blocked on, and asks for the missing information.
 
@@ -358,11 +362,11 @@ console.log(JSON.stringify(all.filter((x) => x.clusters.length > 0), null, 2));
   APIs or read it directly for XML.
 - **Sandboxed**: a script can only call the tools Cynative exposes - it has no
   network or host access of its own.
-- **You see the whole script**: each `code_execution` call is shown in full for
-  approval before it runs (skip with `--auto-approve`; stream each inner call
-  with `-v`).
-- **Stateful within a session**: values saved on `globalThis` persist across
-  calls during an interactive session, as long as the call runs to completion
+- **Script approval.** Each `code_execution` call is shown in full for
+  approval in the research CLI. Use `--auto-approve` to skip the prompt or
+  `-v` to stream inner calls.
+- **Research CLI session state.** Values saved on `globalThis` persist across
+  calls during an interactive research session, as long as the call runs to completion
   (one that times out or is left suspended resets them); top-level
   `let`/`const`/`var`/`function` are scoped to a single call.
 - **Bounded**: scripts run under a timeout (default 120s) and a capped output
@@ -370,9 +374,9 @@ console.log(JSON.stringify(all.filter((x) => x.clusters.length > 0), null, 2));
 
 ## Audit Log
 
-Every tool call is recorded to a persistent JSONL audit log (`~/.cynative/audit.log`, on by default). The log is fail-closed: if a call can't be recorded, the run aborts. Every entry from an agent run also records the agent's name, source and file digest, so a finding can be traced back to the exact prompt that produced it.
+Admitted tool calls are recorded in a persistent JSONL audit log (`~/.cynative/audit.log`, on by default). An audit write failure aborts the run. Give each concurrent writer its own `CYNATIVE_AUDIT_PATH`. Entries from a named agent run also record the agent's name, source and file digest.
 
-Tool results are redacted before they're written but approval-prompt arguments are stored verbatim - the log can hold sensitive values. It's readable only by the user who ran Cynative. Rotation and retention are configurable.
+Tool results are redacted before writing. The research CLI stores approval-prompt arguments verbatim, so the log can hold sensitive values. MCP records have redacted arguments and identify the server process. The file is readable only by the user who ran Cynative. Rotation and retention are configurable. See [MCP audit records](docs/mcp.md#audit-and-shutdown).
 
 Configure under `audit:` in `~/.cynative/config.yaml`, or via env:
 

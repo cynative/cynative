@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -72,16 +73,41 @@ func New(cfg ServerConfig) *Server {
 	return s
 }
 
+// Connect returns once the SDK has bound the transport to its session.
+func (s *Server) Connect(ctx context.Context, tr mcp.Transport) (*mcp.ServerSession, error) {
+	session, err := s.sdk.Connect(ctx, tr, nil)
+	if err != nil {
+		return nil, sessionError(ctx, err)
+	}
+	return session, nil
+}
+
 // Run serves the transport on a lifecycle context owned by the caller.
 func (s *Server) Run(ctx context.Context, tr mcp.Transport) error {
-	if err := s.sdk.Run(ctx, tr); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// An SDK transport error can include raw fields from an inbound frame.
-		return errors.New("cynative mcp: session failed")
+	session, err := s.Connect(ctx, tr)
+	if err != nil {
+		return err
 	}
-	return nil
+	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+	defer stop()
+	return sessionError(ctx, session.Wait())
+}
+
+func sessionError(ctx context.Context, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return io.EOF
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, workgate.ErrShutdown):
+		return workgate.ErrShutdown
+	}
+	// An SDK transport error can include raw fields from an inbound frame.
+	return errLifecycleFailure
 }
 
 // StopAdmission prevents future tool calls from taking the active slot.

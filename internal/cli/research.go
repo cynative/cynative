@@ -156,9 +156,13 @@ type researchFlags struct {
 // production implementations from the real environment; tests build a deps with
 // fakes. cfg is populated by the root command's PersistentPreRunE before run.
 type deps struct {
-	loadConfig   func(cfgFile string) (config.Config, error)
-	run          func(ctx context.Context, req runRequest, cfg config.Config, flags researchFlags) error
-	getProviders getProvidersFunc
+	loadConfig          func(cfgFile string) (config.Config, error)
+	run                 func(ctx context.Context, req runRequest, cfg config.Config, flags researchFlags) error
+	getProviders        getProvidersFunc
+	getProvidersContext func(context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus)) []auth.Provider
+	mcpPorts            mcpPorts
+	mcp                 *mcpProcess
+	mcpVerbose          bool
 	// newEgress builds the operator's outbound routing policy from the
 	// environment. Production reads the real variables in the shell; tests
 	// inject a policy or an error.
@@ -344,17 +348,12 @@ func (d *deps) runResearch(ctx context.Context, req runRequest, cfg config.Confi
 
 	var llmShown bool
 
-	managedClusterRoles := map[string]string{
-		"eks": cfg.Connectors.EKS.ClusterRole,
-		"gke": cfg.Connectors.GKE.ClusterRole,
-		"aks": cfg.Connectors.AKS.ClusterRole,
-	}
 	a := d.newAgent(ctx, agent.Config{
 		Model:            llm.NewRedactingChatModel(cm, redact.New()),
 		Cfg:              cfg,
 		Tools:            toolSet,
 		Providers:        providers,
-		Connectors:       connectorMeta(views, managedClusterRoles),
+		Connectors:       connectorMeta(views, managedClusterRoles(cfg)),
 		About:            cynative.About(),
 		Renderer:         d.ui.RenderMessage,
 		VerboseWriter:    verboseWriter,
@@ -585,7 +584,33 @@ func (d *deps) buildProviders(
 	verbose bool,
 	egress *auth.Egress,
 ) ([]auth.Provider, []ui.ConnectorView) {
-	hc := auth.HardeningConfig{
+	return d.renderProviders(func(onStatus func(auth.ConnectorStatus)) []auth.Provider {
+		return d.getProviders(connectorHardening(cfg, egress, nil), verbose, onStatus)
+	})
+}
+
+func (d *deps) renderProviders(
+	discover func(func(auth.ConnectorStatus)) []auth.Provider,
+) ([]auth.Provider, []ui.ConnectorView) {
+	var views []ui.ConnectorView
+	providers := discover(func(s auth.ConnectorStatus) {
+		v := statusToView(s)
+		views = append(views, v)
+		d.ui.RenderConnector(d.errOut, v)
+	})
+	return providers, views
+}
+
+func managedClusterRoles(cfg config.Config) map[string]string {
+	return map[string]string{
+		"eks": cfg.Connectors.EKS.ClusterRole,
+		"gke": cfg.Connectors.GKE.ClusterRole,
+		"aks": cfg.Connectors.AKS.ClusterRole,
+	}
+}
+
+func connectorHardening(cfg config.Config, egress *auth.Egress, diagnostics io.Writer) auth.HardeningConfig {
+	return auth.HardeningConfig{
 		Github: auth.GithubHardeningConfig{
 			Permissions: cfg.Connectors.Github.Permissions,
 			Config: cache.Config{
@@ -625,19 +650,11 @@ func (d *deps) buildProviders(
 				Clock: time.Now,
 			},
 		},
-		AKS:        auth.AKSHardeningConfig{ClusterRole: cfg.Connectors.AKS.ClusterRole},
-		Kubernetes: auth.KubernetesHardeningConfig{ClusterRole: cfg.Connectors.Kubernetes.ClusterRole},
-		Egress:     egress,
+		AKS:         auth.AKSHardeningConfig{ClusterRole: cfg.Connectors.AKS.ClusterRole},
+		Kubernetes:  auth.KubernetesHardeningConfig{ClusterRole: cfg.Connectors.Kubernetes.ClusterRole},
+		Egress:      egress,
+		Diagnostics: diagnostics,
 	}
-
-	var views []ui.ConnectorView
-	providers := d.getProviders(hc, verbose, func(s auth.ConnectorStatus) {
-		v := statusToView(s)
-		views = append(views, v)
-		d.ui.RenderConnector(d.errOut, v)
-	})
-
-	return providers, views
 }
 
 // interactiveLoop runs the follow-up prompt loop until the user exits or EOF.

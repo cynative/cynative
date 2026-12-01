@@ -588,3 +588,38 @@ func TestMCP_SubscriptionsListen(t *testing.T) {
 	}
 	_ = decodeResult[mcp.SubscriptionsListenResult](t, p.response(t, "listen"))
 }
+
+func TestMCP_ConnectBoundary(t *testing.T) {
+	t.Parallel()
+	srv := mcpserver.New(configFor(t))
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	session, err := srv.Connect(t.Context(), serverTransport)
+	if err != nil || session == nil {
+		t.Fatalf("Connect = %v, %v", session, err)
+	}
+	client, err := clientTransport.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if closeErr := session.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if waitErr := session.Wait(); waitErr != nil {
+		t.Fatal(waitErr)
+	}
+}
+
+func TestMCP_ConnectCleanStops(t *testing.T) {
+	t.Parallel()
+	for _, want := range []error{io.EOF, context.Canceled, workgate.ErrShutdown} {
+		t.Run(want.Error(), func(t *testing.T) {
+			t.Parallel()
+			srv := mcpserver.New(configFor(t))
+			tr := connectFunc(func(context.Context) (mcp.Connection, error) { return nil, want })
+			if session, err := srv.Connect(t.Context(), tr); session != nil || !errors.Is(err, want) {
+				t.Fatalf("Connect = %v, %v, want %v", session, err, want)
+			}
+		})
+	}
+}
