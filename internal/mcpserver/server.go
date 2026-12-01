@@ -1,0 +1,262 @@
+// Package mcpserver serves the guarded tools through the MCP SDK.
+package mcpserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"sync"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
+	"github.com/cynative/cynative/internal/transport"
+	"github.com/cynative/cynative/internal/workgate"
+)
+
+// ServerConfig supplies the tools and process-wide policies for an MCP server.
+type ServerConfig struct {
+	Root         context.Context
+	Tools        []schema.InvokableTool
+	Instructions string
+	Sink         audit.Sink
+	SessionID    string
+	RunID        string
+	NewID        func() string
+	Redact       func(string) string
+	// StopReason reports the work gate's latched shutdown or audit failure.
+	StopReason func() error
+	// RequestContext links a pending request to the SDK context. A nil port keeps SDK cancellation.
+	RequestContext func(context.Context, jsonrpc.ID) (context.Context, func())
+	// AllowRequest is used when the transport has no request limiter.
+	AllowRequest func() bool
+}
+
+// Server owns one active tool slot shared by all SDK sessions.
+type Server struct {
+	cfg       ServerConfig
+	sdk       *mcp.Server
+	newNonce  func() string
+	redirects func(context.Context, string) (context.Context, func() string)
+
+	mu          sync.Mutex
+	stopping    bool
+	active      chan struct{}
+	auditFailed bool
+}
+
+// New registers the tools with the SDK's raw argument handlers.
+func New(cfg ServerConfig) *Server {
+	s := &Server{
+		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects,
+		sdk: mcp.NewServer(&mcp.Implementation{Name: "cynative"}, &mcp.ServerOptions{
+			Instructions: cfg.Instructions,
+			Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		}),
+	}
+	s.sdk.AddReceivingMiddleware(s.receive)
+	for _, tool := range cfg.Tools {
+		info := tool.Info()
+		s.sdk.AddTool(&mcp.Tool{
+			Name: info.Name, Description: info.Desc, InputSchema: info.Params,
+			Annotations: &mcp.ToolAnnotations{OpenWorldHint: new(true)},
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return s.call(ctx, tool, info.Name, string(req.Params.Arguments))
+		})
+	}
+
+	return s
+}
+
+// Run serves the transport on a lifecycle context owned by the caller.
+func (s *Server) Run(ctx context.Context, tr mcp.Transport) error {
+	if err := s.sdk.Run(ctx, tr); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// An SDK transport error can include raw fields from an inbound frame.
+		return errors.New("cynative mcp: session failed")
+	}
+	return nil
+}
+
+// StopAdmission prevents future tool calls from taking the active slot.
+func (s *Server) StopAdmission() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopping = true
+}
+
+// Wait waits for the active tool call to settle. StopAdmission prevents new calls.
+func (s *Server) Wait(ctx context.Context) error {
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	if active == nil {
+		return nil
+	}
+	select {
+	case <-active:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) receive(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		id := req.GetID()
+		if !id.IsValid() {
+			return next(ctx, method, req)
+		}
+		if s.cfg.RequestContext != nil {
+			requestCtx, release := s.cfg.RequestContext(ctx, id)
+			ctx = requestCtx
+			defer release()
+		}
+		if s.cfg.AllowRequest != nil && !s.cfg.AllowRequest() {
+			if method == "tools/call" {
+				return busyResult(s.cfg.Redact), nil
+			}
+			return nil, s.rpcError(CodeWireRate)
+		}
+		return next(ctx, method, req)
+	}
+}
+
+func (s *Server) call(
+	ctx context.Context, tool schema.InvokableTool, name, args string,
+) (*mcp.CallToolResult, error) {
+	err := s.admit(ctx)
+	switch {
+	case errors.Is(err, errBusy):
+		return busyResult(s.cfg.Redact), nil
+	case err != nil:
+		return nil, s.replyError(err)
+	}
+	defer s.releaseSlot()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopLink := context.AfterFunc(s.cfg.Root, cancel)
+	defer stopLink()
+
+	reply, outcome, err := s.invoke(ctx, tool, name, args)
+	s.latchAuditFailure(err)
+	if stop := s.stopReason(); stop != nil {
+		return nil, s.replyError(stop)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, s.replyError(err)
+	}
+
+	return toolResult(reply, outcome), nil
+}
+
+var errBusy = errors.New(BusyText)
+
+func (s *Server) admit(ctx context.Context) error {
+	reason := s.gateReason()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if stop := s.checkStopLocked(reason); stop != nil {
+		return stop
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.active != nil {
+		return errBusy
+	}
+	s.active = make(chan struct{})
+	return nil
+}
+
+func (s *Server) releaseSlot() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.active)
+	s.active = nil
+}
+
+func (s *Server) invoke(
+	ctx context.Context, tool schema.InvokableTool, name, args string,
+) (string, toolcall.Outcome, error) {
+	// Prepare the state before the attempt so admitted calls that cancel during
+	// the append also have their own state.
+	ctx, suffix := s.redirects(ctx, s.newNonce())
+	in := toolcall.Invocation{
+		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true, RedactArgs: true,
+		Scope:  audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"},
+		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
+	}
+	return toolcall.Invoke(ctx, in)
+}
+
+func (s *Server) stopReason() error {
+	reason := s.gateReason()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checkStopLocked(reason)
+}
+
+func (s *Server) gateReason() error {
+	if s.cfg.StopReason != nil {
+		return s.cfg.StopReason()
+	}
+	return nil
+}
+
+func (s *Server) checkStopLocked(reason error) error {
+	if s.auditFailed || errors.Is(reason, workgate.ErrAuditFailure) || errors.Is(reason, audit.ErrLog) {
+		return audit.ErrLog
+	}
+	if s.stopping || errors.Is(reason, workgate.ErrShutdown) || s.cfg.Root.Err() != nil {
+		return workgate.ErrShutdown
+	}
+	return nil
+}
+
+func (s *Server) replyError(err error) error {
+	switch {
+	case errors.Is(err, workgate.ErrShutdown):
+		return s.rpcError(CodeShutdown)
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	default:
+		return s.rpcError(CodeAuditFailure)
+	}
+}
+
+func (s *Server) latchAuditFailure(err error) {
+	switch {
+	case err == nil:
+		return
+	case !errors.Is(err, audit.ErrLog) && !errors.Is(err, workgate.ErrAuditFailure):
+		if errors.Is(err, workgate.ErrShutdown) || errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+	}
+	// Any other error escaping Invoke represents a sink or child audit failure.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.auditFailed = true
+}
+
+func randomNonce() string {
+	const nonceBytes = 16
+	var value [nonceBytes]byte
+	// Go's crypto/rand.Read fills the buffer or terminates the process.
+	_, _ = rand.Read(value[:])
+	return hex.EncodeToString(value[:])
+}
