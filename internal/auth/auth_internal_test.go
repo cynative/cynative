@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -33,6 +34,7 @@ import (
 	"github.com/cynative/cynative/internal/auth/exposure"
 	githubhardening "github.com/cynative/cynative/internal/auth/github"
 	k8sauthz "github.com/cynative/cynative/internal/auth/k8s"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 func fakeAWSCreds(_ context.Context) (aws.Credentials, error) {
@@ -68,7 +70,7 @@ func TestTokenWithContext_ReturnsToken(t *testing.T) {
 
 	ts := mockTokenSource(&oauth2.Token{AccessToken: "abc"}, nil) //nolint:exhaustruct // only AccessToken.
 
-	tok, err := tokenWithContext(context.Background(), ts)
+	tok, err := tokenWithContext(t.Context(), context.Background(), ts, nil)
 	if err != nil {
 		t.Fatalf("tokenWithContext: %v", err)
 	}
@@ -94,7 +96,7 @@ func TestTokenWithContext_ReturnsWhenContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	tok, err := tokenWithContext(ctx, ts)
+	tok, err := tokenWithContext(ctx, context.Background(), ts, nil)
 	if err == nil {
 		t.Fatal("expected a context error from the stalled token refresh, got nil")
 	}
@@ -104,6 +106,40 @@ func TestTokenWithContext_ReturnsWhenContextCancelled(t *testing.T) {
 	if tok != nil {
 		t.Fatalf("want nil token on cancellation, got %+v", tok)
 	}
+}
+
+func TestTokenWithContext_WorkerOutlivesTheWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		root, cancelRoot := context.WithCancel(t.Context())
+		defer cancelRoot()
+		gate := workgate.New(root, workgate.Config{DetachedSlots: 1})
+		started, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		ts := &tokenSourceMock{TokenFunc: func() (*oauth2.Token, error) {
+			close(started)
+			<-release
+
+			return &oauth2.Token{}, nil
+		}}
+		result := make(chan error, 1)
+		go func() {
+			_, err := tokenWithContext(t.Context(), root, ts, gate)
+			result <- err
+		}()
+		<-started
+		if _, err := tokenWithContext(t.Context(), root, ts, gate); !errors.Is(err, workgate.ErrDetachedBusy) {
+			t.Fatalf("token refresh at capacity = %v", err)
+		}
+		cancelRoot()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("token refresh after root cancellation = %v", err)
+		}
+		if err := gate.Wait(root); !errors.Is(err, context.Canceled) {
+			t.Fatalf("token worker released its slot before returning: %v", err)
+		}
+	})
 }
 
 func TestGitHubProvider_NameAndDescription(t *testing.T) {
@@ -3812,6 +3848,65 @@ func TestLazyInit_ensureReady_decouplesBootstrapFromCallerContext(t *testing.T) 
 			deadline,
 			hasDeadline,
 		)
+	}
+}
+
+func TestLazyInit_DetachedOwnerCleanup(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		want error
+	}{
+		{"success", nil},
+		{"timeout", context.DeadlineExceeded},
+		{"root cancellation", context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) { testLazyInitOwnerCleanup(t, tt.want) })
+		})
+	}
+}
+
+func testLazyInitOwnerCleanup(t *testing.T, want error) {
+	t.Helper()
+
+	rootCtx, cancelRoot := context.WithCancel(t.Context())
+	defer cancelRoot()
+	root := &TestBootstrapRoot{Context: rootCtx}
+	type valueKey struct{}
+	caller, cancelCaller := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancelCaller()
+	caller = context.WithValue(caller, valueKey{}, "request")
+	cancelCaller()
+
+	child := make(chan context.Context, 1)
+	l := &lazyInit{
+		root: root, bootstrapTimeout: time.Second,
+		doLazyResolve: func(ctx context.Context) error {
+			child <- ctx
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) != time.Second ||
+				ctx.Err() != nil || ctx.Value(valueKey{}) != "request" || root.Callbacks.Load() != 1 {
+				t.Error("lazy initialization lost caller values or inherited the caller deadline")
+			}
+			if errors.Is(want, context.Canceled) {
+				cancelRoot()
+			}
+			if want != nil {
+				<-ctx.Done()
+			}
+
+			return ctx.Err()
+		},
+	}
+	if err := l.ensureReady(caller); !errors.Is(err, want) {
+		t.Fatalf("lazy initialization = %v, want %v", err, want)
+	}
+	if root.Callbacks.Load() != 0 || (<-child).Err() == nil {
+		t.Fatal("lazy initialization retained its cancellation link")
 	}
 }
 

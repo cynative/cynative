@@ -13,6 +13,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const gkeProviderName = "gke"
@@ -49,7 +50,7 @@ var (
 // newGKEProvider constructs a GKE provider backed by the given token source,
 // defaulting the GKE-API seams to real implementations. The CA-cert fetch seam
 // is a closure over the container-service factory so both remain injectable.
-func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
+func newGKEProvider(tokenSource oauth2.TokenSource, policies ...*Egress) *gkeProvider {
 	p := &gkeProvider{
 		tokenSource:         tokenSource,
 		newContainerService: defaultGKENewContainerService,
@@ -68,7 +69,8 @@ func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
 	}
 	p.validate = (*GKEAuthArgs).validate
 	p.clusterRole = defaultClusterRole
-	p.egress = NoProxy()
+	p.bindEgress(bootstrapEgress(policies))
+	p.cluster.bind(p.egress.WorkGate())
 	p.expectedPort = httpsPort // the endpoint this connector resolves is reached on the https default.
 	p.connector = gkeProviderName
 	p.refs = &kubeRefCache{}
@@ -83,21 +85,27 @@ func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
 // uncancellable and could wedge the preflight; the goroutine + select makes the
 // wait honor ctx (the abandoned refresh drains into the buffered channel and the
 // goroutine exits when it finally returns).
-func tokenWithContext(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
+func tokenWithContext(
+	ctx, root context.Context, ts oauth2.TokenSource, gate *workgate.Gate,
+) (*oauth2.Token, error) {
 	type result struct {
 		tok *oauth2.Token
 		err error
 	}
 
 	ch := make(chan result, 1)
-	go func() {
+	if err := gate.Spawn(ctx, func() {
 		tok, err := ts.Token()
 		ch <- result{tok: tok, err: err}
-	}()
+	}); err != nil {
+		return nil, err
+	}
 
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("gke: token refresh cancelled: %w", ctx.Err())
+	case <-root.Done():
+		return nil, fmt.Errorf("gke: token refresh cancelled: %w", root.Err())
 	case r := <-ch:
 		return r.tok, r.err
 	}

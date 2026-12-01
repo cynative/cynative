@@ -89,6 +89,7 @@ func newAWSProvider(cfg aws.Config, doLazyResolve func(ctx context.Context) erro
 		signHTTP:         defaultAWSSignHTTP,
 		prefix:           "aws_hardening",
 		bootstrapTimeout: hardeningBootstrapTimeout,
+		root:             context.Background(),
 		doLazyResolve:    doLazyResolve,
 	}
 }

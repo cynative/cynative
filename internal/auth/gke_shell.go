@@ -16,7 +16,8 @@ func (p *gkeProvider) defaultFetchView(ctx context.Context, args *GKEAuthArgs) (
 		return nil, err
 	}
 
-	token, err := tokenWithContext(ctx, p.tokenSource)
+	gate := p.egress.WorkGate()
+	token, err := tokenWithContext(ctx, gate.Root(), p.tokenSource, gate)
 	if err != nil {
 		return nil, err
 	}

@@ -59,13 +59,14 @@ type Gate struct {
 	clock        Clock
 	beforeCommit func()
 
-	mu      sync.Mutex
-	reason  error
-	closed  chan struct{}
-	active  int // Committed work and pending settlements.
-	drained chan struct{}
-	pending int
-	settled chan struct{}
+	mu       sync.Mutex
+	detached int
+	reason   error
+	closed   chan struct{}
+	active   int // Committed work, detached workers and pending settlements.
+	drained  chan struct{}
+	pending  int
+	settled  chan struct{}
 }
 
 // New builds the work gate for one process under root.
@@ -250,7 +251,7 @@ func (g *Gate) Reason() error {
 	return g.reason
 }
 
-// Wait waits for committed work and pending audit settlement, even after the gate closes.
+// Wait waits for committed work, detached workers and pending audit settlement, even after the gate closes.
 func (g *Gate) Wait(ctx context.Context) error {
 	if g == nil {
 		return nil

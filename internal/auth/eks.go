@@ -54,7 +54,7 @@ var (
 
 // newEKSProvider constructs an EKS provider backed by the given config,
 // defaulting the STS-presign and DescribeCluster seams to real implementations.
-func newEKSProvider(cfg aws.Config) *eksProvider {
+func newEKSProvider(cfg aws.Config, policies ...*Egress) *eksProvider {
 	p := &eksProvider{
 		cfg:             cfg,
 		presign:         defaultEKSPresign,
@@ -66,7 +66,8 @@ func newEKSProvider(cfg aws.Config) *eksProvider {
 	}
 	p.validate = p.validateArgs
 	p.clusterRole = defaultClusterRole
-	p.egress = NoProxy()
+	p.bindEgress(bootstrapEgress(policies))
+	p.cluster.bind(p.egress.WorkGate())
 	p.expectedPort = httpsPort // the endpoint this connector resolves is reached on the https default.
 	p.resolver = defaultResolveAddrs
 	p.connector = eksProviderName

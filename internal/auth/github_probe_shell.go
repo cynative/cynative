@@ -8,36 +8,22 @@ import (
 	"net/netip"
 
 	ghAuth "github.com/cli/go-gh/v2/pkg/auth"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
-// resolveGithubToken resolves the gh token, bounding go-gh's keyring `gh`
-// subprocess via ctx (a canceled parent or the registration timeout aborts the
-// wait). The result channel is buffered so the spawned goroutine never blocks on
-// send and exits when TokenForHost returns; a hung `gh` therefore abandons exactly
-// one goroutine, bounded by the subprocess's own lifetime. Returns (_, false, nil)
-// for a genuinely absent token and (_, false, err) when ctx fires first. NOTE:
-// go-gh's TokenForHost(host) returns (token, source) — NOT an error — so the `_`
-// discards the SOURCE; the resolver's only err source is ctx.Done() (a hung-keyring
-// resolution timeout). The hung goroutine is abandoned, not cancelled (go-gh has no
-// ctx-aware API) — accepted. Shell I/O.
-func resolveGithubToken(ctx context.Context) (string, bool, error) {
-	type res struct {
-		token   string
-		present bool
-	}
-
-	ch := make(chan res, 1)
-	go func() {
+// resolveGithubToken bounds the wait for go-gh's contextless keyring lookup.
+func resolveGithubToken(ctx context.Context, gate *workgate.Gate) (string, bool, error) {
+	token, err := awaitStartupProbe(ctx, gate, func(context.Context) string {
 		token, _ := ghAuth.TokenForHost("github.com")
-		ch <- res{token, token != ""}
-	}()
 
-	select {
-	case r := <-ch:
-		return r.token, r.present, nil
-	case <-ctx.Done():
-		return "", false, fmt.Errorf("github_hardening: token resolution: %w", ctx.Err())
+		return token
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("github_hardening: token resolution: %w", err)
 	}
+
+	return token, token != "", nil
 }
 
 // guardedGithubClient builds the bootstrap transport for the github bearer-token

@@ -1,18 +1,22 @@
 package tools_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cynative/cynative/internal/apiref"
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // bootstrapStep is one control-plane call a fake resolution reports: its names and how it ends.
@@ -427,5 +431,87 @@ func TestAPIReferenceTargeted_NoBootstrapCallStartsOnceTheLogIsClosing(t *testin
 	r := runTargeted(t.Context(), t, []auth.Provider{p}, l, &fakeExec{}, eksLookup)
 	if !slices.Equal(sent, []bool{false}) || !errors.Is(r.err, audit.ErrLog) {
 		t.Errorf("sent %v, Run = %v; want the call refused and the run aborted", sent, r.err)
+	}
+}
+
+func TestAPIReference_DetachedBootstrapParent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, testDetachedBootstrapParent)
+}
+
+func testDetachedBootstrapParent(t *testing.T) {
+	t.Helper()
+
+	root, cancelRoot := context.WithCancel(t.Context())
+	defer cancelRoot()
+	caller, cancelCaller := context.WithCancel(t.Context())
+	defer cancelCaller()
+	gate := workgate.New(root, workgate.Config{DetachedSlots: 1})
+	p := newTarget("eks", readsAndAnswers(nil, nil))
+	started := make(chan error, 1)
+	p.lookup.resolve = func(ctx context.Context) error {
+		worker, cleanup := workgate.DetachedContext(ctx, gate.Root(), time.Minute)
+		err := gate.Spawn(ctx, func() {
+			defer cleanup()
+			o, ok := auth.BootstrapObserverFrom(worker)
+			if !ok {
+				started <- errors.New("detached worker lost the lookup observer")
+
+				return
+			}
+			end, err := o.Begin("eks", "DescribeCluster", "eks/us-east-1/c")
+			started <- err
+			if err == nil {
+				<-worker.Done()
+				end(worker.Err())
+			}
+		})
+		if err != nil {
+			cleanup()
+
+			return err
+		}
+		if err = <-started; err != nil {
+			return err
+		}
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+	var records bytes.Buffer
+	log := audit.New(&records, audit.WithDrain(time.Minute))
+	done := make(chan refRun, 1)
+	go func() { done <- runTargeted(caller, t, []auth.Provider{p}, log, &fakeExec{}, eksLookup) }()
+	synctest.Wait()
+	cancelCaller()
+	<-done
+
+	closed := make(chan error, 1)
+	go func() { closed <- log.Closer(func() error { return nil })() }()
+	synctest.Wait()
+	select {
+	case err := <-closed:
+		t.Fatalf("caller cancellation released the audit hold: %v", err)
+	default:
+	}
+
+	cancelRoot()
+	if err := gate.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+
+	decoder := json.NewDecoder(&records)
+	for _, phase := range []string{audit.PhaseAttempt, audit.PhaseResult} {
+		var rec audit.Record
+		if err := decoder.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Tool != audit.ToolLookupBootstrap || rec.ParentCallID != "PARENT" || rec.Phase != phase {
+			t.Errorf("bootstrap %s record = %+v", phase, rec)
+		}
 	}
 }

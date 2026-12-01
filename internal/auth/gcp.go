@@ -58,6 +58,7 @@ func newGCPProvider(
 		catalog:          catalog,
 		prefix:           "gcp_hardening",
 		bootstrapTimeout: hardeningBootstrapTimeout,
+		root:             context.Background(),
 		doLazyResolve:    doLazyResolve,
 	}
 }

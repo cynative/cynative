@@ -63,6 +63,20 @@ type k8sGate[A any] struct {
 	now  func() time.Time
 }
 
+// bindEgress configures routing and bootstrap ownership before publication.
+func (g *k8sGate[A]) bindEgress(e *Egress) {
+	g.egress = e
+	g.viewPolicy.bind(e.WorkGate())
+}
+
+func bootstrapEgress(policies []*Egress) *Egress {
+	if len(policies) == 0 {
+		return NoProxy()
+	}
+
+	return policies[0]
+}
+
 // authorizeAction enforces the configured read-only ClusterRole posture for a
 // Kubernetes API request: it validates the args, binds the request to the
 // cluster's API-server port, resolves (and caches) the cluster's configured

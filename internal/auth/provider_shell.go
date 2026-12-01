@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"io"
 	"os"
 	"time"
 
@@ -112,7 +113,12 @@ const (
 	policyCacheSize   = 2048
 )
 
-// GetProviders discovers available auth providers by fanning out the five
+// GetProviders discovers available auth providers with the CLI's background lifetime.
+func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus)) []Provider {
+	return GetProvidersContext(context.Background(), cfg, verbose, onStatus)
+}
+
+// GetProvidersContext discovers available auth providers by fanning out the
 // registrars concurrently. Each registrar's visible ConnectorStatus is emitted
 // to onStatus (nil-safe) inline as it completes — so fast connectors stream
 // their status before slow ones finish. onStatus is never called concurrently:
@@ -121,9 +127,10 @@ const (
 // It lives in the imperative shell (_shell.go) because it probes the real
 // environment and calls the real cloud-SDK entry points. It is integration-
 // tested and excluded from the unit-coverage gate.
-func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus)) []Provider {
+func GetProvidersContext(
+	ctx context.Context, cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus),
+) []Provider {
 	deps := buildRegistrationDeps(cfg)
-	ctx := context.Background()
 
 	return driveConcurrent([]func() connectorOutcome{
 		func() connectorOutcome { return deps.githubOutcome(ctx, cfg.Github, verbose) },
@@ -131,7 +138,7 @@ func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStat
 		func() connectorOutcome { return deps.registerAWS(ctx, verbose) },
 		func() connectorOutcome { return deps.registerGCP(ctx, verbose) },
 		func() connectorOutcome { return deps.registerAzure(ctx, verbose) },
-		func() connectorOutcome { return deps.registerKube(verbose) },
+		func() connectorOutcome { return deps.registerKube(ctx, verbose) },
 	}, scrubStatus(deps.egress, onStatus))
 }
 
@@ -145,6 +152,7 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		egress = NoProxy()
 	}
 
+	diagnostics := registrationDiagnostics(cfg.Diagnostics)
 	// Resolve the Azure target cloud once (config override → AZURE_AUTHORITY_HOST →
 	// az CLI config → public) and thread it to the credential chain, the probe
 	// scope, and both the azure/aks providers — matching tryRegisterAzure.
@@ -155,10 +163,12 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		fileExists:             fileExists,
 		homeDir:                homeDirOrEmpty(),
 		awsDefaultProfileCreds: awsDefaultProfileFileHasCreds(),
-		scopeNotifyOut:         os.Stderr,
+		diagnostics:            diagnostics,
 		egress:                 egress,
 
-		tokenForHost: resolveGithubToken,
+		tokenForHost: func(ctx context.Context) (string, bool, error) {
+			return resolveGithubToken(ctx, egress.WorkGate())
+		},
 		validateGithub: func(ctx context.Context, token string) (string, error) {
 			return validateGithubToken(ctx, token, egress)
 		},
@@ -178,13 +188,13 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		},
 		validateAWS: validateAWSIdentity,
 		resolveScopeAWS: func(ctx context.Context, account, rawARN string, c aws.Config) (awshardening.ScopeResult, aws.CredentialsProvider) {
-			return resolveScopeAWS(ctx, account, rawARN, cfg.AWS.PolicyARN, c)
+			return resolveScopeAWS(ctx, account, rawARN, cfg.AWS.PolicyARN, c, diagnostics)
 		},
 		buildAWS: func(c aws.Config, scoped aws.CredentialsProvider) (*awsProvider, *eksProvider) {
 			hardened := buildHardenedAWSProvider(c, cfg.AWS, scoped, egress)
-			eks := newEKSProvider(c)
+			hardened.root = egress.WorkGate().Root()
+			eks := newEKSProvider(c, egress)
 			eks.clusterRole = cfg.EKS.ClusterRole
-			eks.egress = egress
 
 			return hardened, eks
 		},
@@ -203,11 +213,12 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 			return gcpRegistrationIdentity(ctx, creds, egress)
 		},
 		buildGCP: func(creds *google.Credentials) (*gcpProvider, *gkeProvider) {
-			gke := newGKEProvider(creds.TokenSource)
+			hardened := buildHardenedGCPProvider(creds.TokenSource, cfg.GCP, egress)
+			hardened.root = egress.WorkGate().Root()
+			gke := newGKEProvider(creds.TokenSource, egress)
 			gke.clusterRole = cfg.GKE.ClusterRole
-			gke.egress = egress
 
-			return buildHardenedGCPProvider(creds.TokenSource, cfg.GCP, egress), gke
+			return hardened, gke
 		},
 		gcpRole:         cfg.GCP.Role,
 		validateGCPRole: func(ctx context.Context, role string) error { return validateGCPRole(ctx, role, egress) },
@@ -222,9 +233,8 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 			return azureRegistrationIdentity(ctx, cred, azureCloud.Scope)
 		},
 		buildAzure: func(cred azcore.TokenCredential) (*azureProvider, *aksProvider) {
-			aks := newAKSProvider(cred, azurehardening.ToSDKCloud(azureCloud))
+			aks := newAKSProvider(cred, azurehardening.ToSDKCloud(azureCloud), egress)
 			aks.clusterRole = cfg.AKS.ClusterRole
-			aks.egress = egress
 
 			return buildHardenedAzureProvider(cred, cfg.Azure, azureCloud, egress), aks
 		},
@@ -235,9 +245,8 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 
 		loadKube: loadSelectedCluster,
 		buildKube: func(rc resolvedCluster) *kubernetesProvider {
-			p := newKubernetesProvider(rc)
+			p := newKubernetesProvider(rc, egress)
 			p.clusterRole = cfg.Kubernetes.ClusterRole
-			p.egress = egress
 
 			return p
 		},
@@ -246,6 +255,14 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		},
 		k8sClusterRole: cfg.Kubernetes.ClusterRole,
 	}
+}
+
+func registrationDiagnostics(out io.Writer) io.Writer {
+	if out == nil {
+		return os.Stderr
+	}
+
+	return out
 }
 
 // loadAWSDefaultConfig loads the AWS SDK's default configuration with the
@@ -279,12 +296,12 @@ func validateAWSIdentity(ctx context.Context, c aws.Config) (string, string, str
 // The chain is always valid (wraps a ScopedProvider that resolves the true scope at
 // request time).
 func resolveScopeAWS(
-	ctx context.Context, account, rawARN, policyARN string, cfg aws.Config,
+	ctx context.Context, account, rawARN, policyARN string, cfg aws.Config, diagnostics io.Writer,
 ) (awshardening.ScopeResult, aws.CredentialsProvider) {
 	_ = account // available for future use (e.g. partition-aware policy selection).
 	cfg.Region = resolveRegion(cfg.Region)
 	decision := awshardening.DetectCredScope(rawARN)
-	result := awshardening.ResolveScope(ctx, decision, sts.NewFromConfig(cfg), policyARN, cfg.Credentials, os.Stderr)
+	result := awshardening.ResolveScope(ctx, decision, sts.NewFromConfig(cfg), policyARN, cfg.Credentials, diagnostics)
 
 	return result, result.Credentials
 }
