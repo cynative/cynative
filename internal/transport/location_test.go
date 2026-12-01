@@ -476,7 +476,7 @@ func testLocationRequestError(t *testing.T) {
 	const badPath = "https://" + locationHost + "/bad%zz"
 	args := requestArgsForLocation(t, badPath+"?unknown=fixture-request#fixture-fragment", 0)
 	_, err := executeLocation(t.Context(), c, args, new(locationProvider), false)
-	const want = `failed to create http request: parse "` + badPath + locationHidden
+	const want = `failed to create http request: parse "` + badPath + locationHidden + `": invalid URL escape "%zz"`
 	if sends != 0 || err == nil || err.Error() != want || errors.Unwrap(err) != nil {
 		t.Fatalf("request error = %v, want %q without raw cause, sends = %d", err, want, sends)
 	}
@@ -734,17 +734,15 @@ func testLocationLaterAudit(t *testing.T) {
 	}, nil)
 	const want = locationBase + locationHidden
 	const wantReply = "<tool_output tool=\"http_request\">\n" + want + "\n</tool_output>"
-	const wantArguments = `{"method":"GET","url":"` + want
+	const wantArguments = `{"method":"GET","url":"` + want + `","auth_provider":"loopback"}`
 	if err != nil || reply != wantReply {
 		t.Fatalf("later-call reply = %q, want %q, err = %v", reply, wantReply, err)
 	}
 	dec := json.NewDecoder(strings.NewReader(log))
 	for _, phase := range []string{audit.PhaseAttempt, audit.PhaseResult} {
-		var rec struct {
-			Phase     string `json:"phase"`
-			Arguments string `json:"arguments"`
-		}
-		if decodeErr := dec.Decode(&rec); decodeErr != nil || rec.Phase != phase || rec.Arguments != wantArguments {
+		var rec audit.Record
+		decodeErr := dec.Decode(&rec)
+		if decodeErr != nil || rec.Phase != phase || string(rec.Arguments) != wantArguments {
 			t.Fatalf("audit %s = (%q, %q), want (%q, %q), decode error = %v",
 				phase, rec.Phase, rec.Arguments, phase, wantArguments, decodeErr)
 		}

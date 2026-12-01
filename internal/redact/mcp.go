@@ -18,29 +18,63 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 }
 
 func redactSignedLocation(s string, isSignedHost func(string) bool) string {
+	if !strings.ContainsAny(s, "%?#") {
+		return s
+	}
+
+	var out strings.Builder
+	start, kept := 0, 0
+	for end := range len(s) + 1 {
+		if end < len(s) && !signedLocationStop(s[end]) {
+			continue
+		}
+		if cut := signedLocationCut(s[start:end], isSignedHost); cut >= 0 {
+			out.WriteString(s[kept : start+cut])
+			out.WriteString(" [redacted Location data]")
+			kept = end
+		}
+		start = end + 1
+	}
+	if kept == 0 {
+		return s
+	}
+	out.WriteString(s[kept:])
+
+	return out.String()
+}
+
+// signedLocationStop bounds a URL in the original bytes, before percent
+// decoding. Each boundary starts a fresh host search.
+func signedLocationStop(c byte) bool {
+	return c <= ' ' || c == '"' || c == '<' || c == '>' || c == '\x7f'
+}
+
+// signedLocationCut returns the source offset of the first decoded query or
+// fragment delimiter after a signed host, or -1 when there is no match.
+func signedLocationCut(s string, isSignedHost func(string) bool) int {
 	normalized := s
 	var starts []int
 	if strings.Contains(s, "%") {
 		normalized, starts = normalizePercentEscapes(s)
 	} else if !strings.ContainsAny(s, "?#") {
 		// Without escapes or a literal delimiter, there is nothing to cut.
-		return s
+		return -1
 	}
 
 	hostEnd := signedHostEnd(normalized, isSignedHost)
 	if hostEnd < 0 {
-		return s
+		return -1
 	}
 	suffix := strings.IndexAny(normalized[hostEnd:], "?#")
 	if suffix < 0 {
-		return s
+		return -1
 	}
 	cut := hostEnd + suffix
 	if starts != nil {
-		cut = starts[cut]
+		return starts[cut]
 	}
 
-	return s[:cut] + " [redacted Location data]"
+	return cut
 }
 
 // normalizePercentEscapes reduces each %HH at the top of the stack as soon as it

@@ -27,14 +27,14 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 	const jsonPrefix = `{"url":"`
 	const jsonSuffix = `","other":"unchanged"}`
 	inner := jsonPrefix + raw + jsonSuffix
-	wantInner := jsonPrefix + safe
+	wantInner := jsonPrefix + safe + jsonSuffix
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
 
 	cases := map[string][2]string{
 		"arguments": {inner, wantInner},
 		"encoded ampersand": {
 			jsonPrefix + base + `?unknown=fixture-value\u0026another=fixture-tail` + jsonSuffix,
-			wantInner + jsonSuffix,
+			wantInner,
 		},
 		"nested JSON": {jsonString(inner), jsonString(wantInner)},
 		"encoded URL": {
@@ -43,11 +43,11 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		},
 		"percent encoded URL": {
 			"next=" + percentURL + "%3Fzzq%3Dfixture-single trailing text",
-			"next=" + percentURL + hidden,
+			"next=" + percentURL + hidden + " trailing text",
 		},
 		"double percent encoded URL": {
 			`{"url":"` + doubleURL + `%253Fzzq%253Dfixture-double%2523fixture-fragment"}`,
-			`{"url":"` + doubleURL + hidden,
+			`{"url":"` + doubleURL + hidden + `"}`,
 		},
 		"mixed percent escapes": {
 			mixedURL + "%2523fixture-fragment%3fzzq%3Dfixture-tail",
@@ -68,13 +68,13 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		},
 		"prose error": {
 			`Get "` + raw + `": upstream rejected it`,
-			`Get "` + safe,
+			`Get "` + safe + `": upstream rejected it`,
 		},
 		"nested URL": {
 			`https://other.example/?next=` + raw,
 			`https://other.example/?next=` + safe,
 		},
-		"multiple":        {raw + " then " + raw, safe},
+		"multiple":        {raw + " then " + raw, safe + " then " + safe},
 		"raw punctuation": {base + "?unknown=abc(def)'ghi#fixture-fragment", safe},
 		"scheme relative": {
 			"//abc.blob.core.windows.net/path#fixture-fragment",
@@ -175,16 +175,14 @@ func TestMCP_NormalizedSignedHostRedaction(t *testing.T) {
 		"encoded suffix lookalike": {encodedSuffixLookalike, encodedSuffixLookalike},
 		"two root dots":            {twoRootDots, twoRootDots},
 		"clean signed path":        {path, path},
-		// A question mark later in the same prose unit can cost unrelated text.
-		// That over-redaction is intentional.
 		"host in prose": {
 			"Ask codeload.github.com for help? then continue",
-			"Ask codeload.github.com for help" + hidden,
+			"Ask codeload.github.com for help? then continue",
 		},
-		"caller marker": {path + "?zzq=before" + hidden + " fixture-after", path + hidden},
+		"caller marker": {path + "?zzq=before" + hidden + " fixture-after", path + hidden + hidden + " fixture-after"},
 		"delimiters on either side of a host": {
 			"?# " + path + "%23first?second https://release-assets.githubusercontent.com/?third",
-			"?# " + path + hidden,
+			"?# " + path + hidden + " https://release-assets.githubusercontent.com/" + hidden,
 		},
 		"release assets host": {
 			"https://release-assets.githubusercontent.com/o?zzq=fixture-release",
@@ -204,6 +202,53 @@ func TestMCP_NormalizedSignedHostRedaction(t *testing.T) {
 	}
 }
 
+func TestMCP_SignedLocationCutBounds(t *testing.T) {
+	t.Parallel()
+
+	const path = "https://codeload.github.com/o"
+	const release = "https://release-assets.githubusercontent.com/o"
+	const hidden = " [redacted Location data]"
+	const safe = path + hidden
+	const note = `{"headers":{"X-Note":"codeload.github.com`
+	const auditTail = `"},"method":"GET","url":"https://api.github.com/repos/o/r/contents/private",` +
+		`"auth_provider":"github"}`
+	const blob = "Content-Security-Policy: img-src https://copilotprodattachments.blob.core.windows.net/x/"
+	const headers = "\r\nLocation: cynative-location:n0nce:1:codeload.github.com\r\n" +
+		`Report-To: {"url":"https://r.example/?a=1"}` + "\r\n\r\n"
+	const page = `{"value":[{"primaryEndpoints":{"blob":"https://acct.blob.core.windows.net/"}}],` +
+		`"nextLink":"https://management.azure.com/list?api-version=2023-01-01&$skipToken=fixture-page"}`
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+
+	cases := map[string][2]string{
+		"audit arguments": {note + "?" + auditTail, note + hidden + auditTail},
+		"two signed URLs": {path + "?zzq=first " + release + "#second", safe + " " + release + hidden},
+		"CRLF headers":    {blob + "?zzq=first" + headers, blob + hidden + headers},
+		"Azure nextLink":  {page, page},
+		"encoded stops":   {path + "%3Fzzq=one%22two%20three%0Afour%3Cfive%3Esix%7Fseven tail", safe + " tail"},
+		"no stop byte":    {path + "?zzq=no-stop#fixture-fragment", safe},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertMCPRedaction(t, r.Redact, values[0], values[1])
+		})
+	}
+}
+
+func TestMCP_SignedLocationRawStopBytes(t *testing.T) {
+	t.Parallel()
+
+	const path = "https://codeload.github.com/o"
+	const hidden = " [redacted Location data]"
+	const stops = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" +
+		"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f \"<>\x7f"
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	for i := range len(stops) {
+		tail := stops[i:i+1] + "tail"
+		assertMCPRedaction(t, r.Redact, path+"?zzq=fixture"+tail, path+hidden+tail)
+	}
+}
+
 func TestMCP_LargePercentInput(t *testing.T) {
 	t.Parallel()
 
@@ -220,6 +265,13 @@ func TestMCP_LargePercentInput(t *testing.T) {
 	}
 	deepSuffix := "%" + strings.Repeat("25", halfMiB) + "3Fzzq=deep"
 	assertMCPRedaction(t, r.Redact, path+deepSuffix, path+hidden)
+
+	const cuts = 1 << 12
+	many := strings.Repeat(path+"%3Fzzq=many ", cuts)
+	want := strings.Repeat(path+hidden+" ", cuts)
+	if once := r.Redact(many); once != want || r.Redact(once) != want {
+		t.Fatal("repeated signed URLs did not all redact to stable markers")
+	}
 }
 
 func assertMCPRedaction(t *testing.T, redactText func(string) string, raw, want string) {
