@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/grafana/sobek"
 )
+
+var errRejectionIdentity = errors.New("sandbox: WeakMap methods unavailable")
 
 // buildRuntime creates the sobek runtime on s, registers the console object
 // plus one JS function per entry in funcs, and evaluates the mapConcurrent
@@ -18,6 +21,9 @@ import (
 // actually returned.
 func buildRuntime(s *Sandbox, funcs map[string]ToolFunc) error {
 	s.vm = sobek.New()
+	if err := s.installRejectionIdentity(); err != nil {
+		return err
+	}
 
 	statics := map[string]any{
 		"console":  map[string]any{"log": s.consoleLog, "error": s.consoleLog},
@@ -38,4 +44,22 @@ func buildRuntime(s *Sandbox, funcs map[string]ToolFunc) error {
 	}
 
 	return registerAll(s.vm.Set, tools)
+}
+
+// installRejectionIdentity captures the native WeakMap constructor and methods
+// on a fresh runtime, before any registered tool or script can shadow them.
+func (s *Sandbox) installRejectionIdentity() error {
+	constructor := s.vm.Get("WeakMap").ToObject(s.vm)
+	prototype := constructor.Get("prototype").ToObject(s.vm)
+	get, getOK := sobek.AssertFunction(prototype.Get("get"))
+	set, setOK := sobek.AssertFunction(prototype.Get("set"))
+	if !getOK || !setOK {
+		return errRejectionIdentity
+	}
+
+	s.weakMapConstructor = constructor
+	s.getRejection = get
+	s.setRejection = set
+
+	return nil
 }

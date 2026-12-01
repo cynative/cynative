@@ -40,7 +40,7 @@ func (s *Sandbox) loop() error {
 	for s.inFlight > 0 {
 		select {
 		case <-s.runCtx.Done():
-			return nil // Timeout/cancel; Run captures runCtx.Err() for assemble.
+			return nil // Run reports the timeout or cancellation from its deadline context.
 		case pb := <-s.pending:
 			if err := pb(); err != nil {
 				return err
@@ -131,7 +131,7 @@ func (s *Sandbox) runWorker(
 		}
 
 		if err != nil {
-			return reject(s.vm.NewGoError(err))
+			return s.rejectHost(reject, err.Error())
 		}
 
 		return resolve(toJSResult(s.vm, result))
@@ -141,6 +141,26 @@ func (s *Sandbox) runWorker(
 	case s.pending <- settle:
 	case <-s.done:
 	}
+}
+
+// rejectHost records the redacted diagnostic before JavaScript sees the error.
+func (s *Sandbox) rejectHost(reject func(any) error, message string) error {
+	obj := s.vm.NewGoError(sanitizedError{msg: message})
+	// The captured WeakMap.set receives its private map and a native object key.
+	_, _ = s.setRejection(s.rejections, obj, s.vm.ToValue(message))
+	return reject(obj)
+}
+
+// rejectionSuffix reads only the host-owned association. WeakMap.get compares
+// object identity without reading properties and returns undefined for primitives.
+func (s *Sandbox) rejectionSuffix(value sobek.Value) string {
+	// The captured WeakMap.get with its private map cannot throw.
+	stored, _ := s.getRejection(s.rejections, value)
+	if message, ok := stored.(sobek.String); ok {
+		return "\n[error] " + message.String()
+	}
+
+	return scriptErrorSuffix
 }
 
 // toJSResult resolves a tool's string result to a JS value: if it looks like a

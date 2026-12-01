@@ -307,7 +307,7 @@ func TestRun_ScriptError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `throw new Error("boom")`)
-	if !strings.Contains(got, "[error]") || !strings.Contains(got, "boom") {
+	if got != scriptFailure {
 		t.Errorf("got %q", got)
 	}
 }
@@ -316,7 +316,7 @@ func TestRun_SyntaxError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `this is not js`)
-	if !strings.Contains(got, "[error]") {
+	if !strings.Contains(got, "[error] SyntaxError: <code_execution>") {
 		t.Errorf("got %q", got)
 	}
 }
@@ -505,12 +505,8 @@ func TestRun_ConsoleOutputBeforeError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `console.log("start"); throw new Error("boom")`)
-	if !strings.Contains(got, "start") {
-		t.Errorf("expected pre-error console output, got %q", got)
-	}
-
-	if !strings.Contains(got, "boom") || !strings.Contains(got, "[error]") {
-		t.Errorf("expected error suffix, got %q", got)
+	if got != "start\n"+scriptFailure {
+		t.Errorf("expected console output followed by the diagnostic, got %q", got)
 	}
 }
 
