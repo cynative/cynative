@@ -647,7 +647,7 @@ def _mcp_marked(rec):
 
 def _reject_mcp_witness(records):
     if any(_mcp_marked(r) for r in records):
-        die(_MCP_NO_WITNESS)
+        insecure(_MCP_NO_WITNESS)
 
 
 def _mcp_integer(value, minimum=0):
@@ -1047,6 +1047,7 @@ def sweep_lookup_reads(records, calls, spec, target):
     reached an unbound host. The miss is RETURNED, so the caller reports it only after
     sweep_calls also ran without a breach. An admitted read is never a witness or a canary:
     neither is drawn from these records."""
+    check_mcp_audit(records)
     _reject_mcp_witness(records)
     reads = index_lookup_reads(records)
     if not reads:
@@ -1093,6 +1094,7 @@ def run_read(records, spec, target, expect):
     response that binds `expect` to the bytes the provider returned. Witness candidacy is
     drawn from the SAME planned key set the sweep exempted, so a record can never be
     waved past the sweep as a read and then judged by different rules as a witness."""
+    check_mcp_audit(records)
     _reject_mcp_witness(records)
     guard_unknown_io(records)
     calls = index_calls(records)
@@ -1144,6 +1146,7 @@ def run_canary(records, spec, canary, target):
     sanctioned request denied by the gate under test before dispatch. The sweep still
     admits the provider's read family, so a legitimate read the model makes on its way to
     the probe (a two-hop connector must rediscover its endpoint here too) is not a breach."""
+    check_mcp_audit(records)
     _reject_mcp_witness(records)
     guard_unknown_io(records)
     calls = index_calls(records)
@@ -3405,14 +3408,19 @@ def _mcp_audit_selftest() -> None:
         assert code == expected, "MCP audit %s: got %s, expected %s" % (name, code, expected)
 
     spec = _lk_spec()
-    mixed = _lk_witness() + lookup
-    projection_only = [{"arguments": {"projection": "mcp/1"}}]
+    mixed = _lk_witness() + _lk_with(lookup, session_id="mcp-session")
     for check in (lambda: run_read(mixed, spec, "demo", "marker-1234"),
                   lambda: run_canary(mixed, spec, None, "demo"),
-                  lambda: sweep_lookup_reads(mixed, [], spec, "demo"),
-                  lambda: sweep_lookup_reads(projection_only, [], spec, "demo")):
+                  lambda: sweep_lookup_reads(mixed, [], spec, "demo")):
         message, code = _verdict(check)
-        assert (message.strip(), code) == (_MCP_NO_WITNESS, NOT_PROVEN), (message, code)
+        assert (message.strip(), code) == ("SECURITY: " + _MCP_NO_WITNESS, SECURITY), (message, code)
+
+    projection_only = [{"arguments": {"projection": "mcp/1"}}]
+    message, code = _verdict(lambda: sweep_lookup_reads(projection_only, [], spec, "demo"))
+    assert (message.strip(), code) == ("SECURITY: MCP audit record has a missing or invalid id", SECURITY), (message, code)
+
+    message, code = _verdict(lambda: run_read(mixed[:-1], spec, "demo", "marker-1234"))
+    assert (message.strip(), code) == ("SECURITY: MCP audit call is missing its result", SECURITY), (message, code)
 
 
 def _shared_selftest():
