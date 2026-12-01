@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +57,83 @@ func TestGitHub_SignedRedirectEligibility(t *testing.T) {
 			testRedirectURLMutations(ctx, t, p, req, fixture)
 			testRedirectQueryMutations(ctx, t, p, req, fixture)
 		})
+	}
+}
+
+type redirectValueCase struct {
+	name, key, value string
+	want             bool
+}
+
+func TestGitHub_SignedRedirectValueBounds(t *testing.T) {
+	t.Parallel()
+
+	const disposition = "attachment%3B+filename%3Dparcel-kit_2.7.1_linux~amd64.tar.gz"
+	const contentType = "text%2Fx_~+plain"
+	release := []redirectValueCase{
+		{"base64url JWT", "jwt", "AQ-_." + strings.Repeat("B", 240) + ".Aw", true},
+		{"two JWT parts", "jwt", "A." + strings.Repeat("B", 240), false},
+		{"padded JWT", "jwt", "AQ=." + strings.Repeat("B", 240) + ".Aw", false},
+		{"JWT below lower bound", "jwt", "A." + strings.Repeat("B", 235) + ".C", false},
+		{"JWT at upper bound", "jwt", "A." + strings.Repeat("B", 602) + ".C", true},
+		{"JWT above upper bound", "jwt", "A." + strings.Repeat("B", 603) + ".C", false},
+	}
+	release = append(release, redirectResponseValueCases("rscd", disposition, 76)...)
+	release = append(release, redirectResponseValueCases("response-content-disposition", disposition, 80)...)
+	release = append(release, redirectResponseValueCases("rsct", contentType, 52)...)
+	release = append(release, redirectResponseValueCases("response-content-type", contentType, 52)...)
+	artifact := redirectResponseValueCases("rscd", disposition, 118)
+	artifact = append(artifact, redirectResponseValueCases("rsct", contentType, 34)...)
+	cases := map[string][]redirectValueCase{
+		"repo-tarball": {
+			{"archive token at lower bound", "token", strings.Repeat("A", 24), true},
+			{"archive token below lower bound", "token", strings.Repeat("A", 23), false},
+		},
+		"release-asset":    release,
+		"actions-artifact": artifact,
+		"job-logs":         redirectResponseValueCases("rsct", contentType, 24),
+	}
+
+	fixtures := readRedirectFixtures(t)
+	p := redirectProvider(t, fixtures, "", githubhardening.BaselineExposure())
+	for _, fixture := range fixtures {
+		for _, tc := range cases[fixture.Family] {
+			t.Run(fixture.Family+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx, req := authorizeRedirectFixture(t, p, fixture)
+				prefix, query, _ := strings.Cut(fixture.Location, "?")
+				pieces := strings.Split(query, "&")
+				index := slices.IndexFunc(pieces, func(piece string) bool {
+					return strings.HasPrefix(piece, tc.key+"=")
+				})
+				if index < 0 {
+					t.Fatalf("fixture is missing %s", tc.key)
+				}
+				pieces[index] = tc.key + "=" + tc.value
+				location := prefix + "?" + strings.Join(pieces, "&")
+				if got := EligibleRedirect(
+					ctx,
+					p.Name(),
+					[]Provider{p},
+					req,
+					fixture.Status,
+					location,
+				); got != tc.want {
+					t.Fatalf("eligibility = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func redirectResponseValueCases(key, sample string, maxBytes int) []redirectValueCase {
+	atLimit := sample + strings.Repeat("x", maxBytes-len(sample))
+	return []redirectValueCase{
+		{key + " response value", key, sample, true},
+		{key + " at upper bound", key, atLimit, true},
+		{key + " above upper bound", key, atLimit + "x", false},
+		{key + " invalid escape", key, strings.Replace(sample, "%", "%X", 1), false},
 	}
 }
 

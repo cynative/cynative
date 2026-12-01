@@ -37,7 +37,7 @@ type githubRedirectEntry struct {
 }
 
 type redirectValueRule struct {
-	pattern  *regexp.Regexp
+	matches  func(string) bool
 	optional bool
 }
 
@@ -59,20 +59,28 @@ var (
 		"/repos/{owner}/{repo}/releases/assets/{asset_id}": {
 			destination: githubReleaseRedirectHost,
 			rules: githubSASRedirectRules(githubReleaseSASVersion, map[string]redirectValueRule{
-				"jwt":                  requiredRedirectValue(`[A-Za-z0-9.]{240,606}`), // 303 bytes observed.
-				"rscd":                 optionalRedirectValue(`[A-Za-z0-9%+.]{12,76}`), // 38 bytes observed.
-				redirectSASContentType: optionalRedirectValue(`[A-Za-z0-9%\-]{5,52}`),  // 26 bytes observed.
+				"jwt": releaseAssetJWTRule(),
+				"rscd": optionalRedirectValue(
+					redirectSASResponseValue + "{12,76}",
+				), // 38 bytes observed.
+				redirectSASContentType: optionalRedirectValue(
+					redirectSASResponseValue + "{5,52}",
+				), // 26 bytes observed.
 				// The raw response overrides were 40 and 26 bytes, respectively.
-				"response-content-disposition": optionalRedirectValue(`[A-Za-z0-9%.]{12,80}`),
-				"response-content-type":        optionalRedirectValue(`[A-Za-z0-9%\-]{5,52}`),
+				"response-content-disposition": optionalRedirectValue(redirectSASResponseValue + "{12,80}"),
+				"response-content-type":        optionalRedirectValue(redirectSASResponseValue + "{5,52}"),
 			}),
 		},
 		"/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/{archive_format}": {
 			destination: githubBlobRedirectFamily,
 			rules: githubSASRedirectRules(githubActionsSASVersion, map[string]redirectValueRule{
-				"st":                   optionalRedirectValue(redirectSASTimestamp),
-				"rscd":                 optionalRedirectValue(`[A-Za-z0-9%+.\-]{12,118}`), // 59 bytes observed.
-				redirectSASContentType: optionalRedirectValue(`[A-Za-z0-9%]{5,34}`),       // 17 bytes observed.
+				"st": optionalRedirectValue(redirectSASTimestamp),
+				"rscd": optionalRedirectValue(
+					redirectSASResponseValue + "{12,118}",
+				), // 59 bytes observed.
+				redirectSASContentType: optionalRedirectValue(
+					redirectSASResponseValue + "{5,34}",
+				), // 17 bytes observed.
 			}),
 		},
 		"/repos/{owner}/{repo}/actions/runs/{run_id}/logs": {
@@ -85,8 +93,10 @@ var (
 		"/repos/{owner}/{repo}/actions/jobs/{job_id}/logs": {
 			destination: githubBlobRedirectFamily,
 			rules: githubSASRedirectRules(githubActionsSASVersion, map[string]redirectValueRule{
-				"st":                   optionalRedirectValue(redirectSASTimestamp),
-				redirectSASContentType: optionalRedirectValue(`[A-Za-z0-9%]{5,24}`), // 12 bytes observed.
+				"st": optionalRedirectValue(redirectSASTimestamp),
+				redirectSASContentType: optionalRedirectValue(
+					redirectSASResponseValue + "{5,24}",
+				), // 12 bytes observed.
 			}),
 		},
 	}
@@ -96,6 +106,10 @@ var (
 const redirectSASTimestamp = `[A-Z0-9%\-]{20,48}`
 
 const redirectSASGUID = `[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}`
+
+// Response overrides admit unreserved RFC 3986 bytes, plus and validated escapes.
+// Each bound counts raw bytes and uses twice the observed length as its maximum.
+const redirectSASResponseValue = `[A-Za-z0-9._~%+\-]`
 
 // EligibleRedirect checks a GitHub response against the table retained when the
 // request passed authorization. The lookup does no I/O.
@@ -154,7 +168,7 @@ func (e githubRedirectEntry) matchesQuery(query string) bool {
 			return false
 		}
 		rule, allowed := e.rules[key]
-		if !allowed || !rule.pattern.MatchString(value) {
+		if !allowed || !rule.matches(value) {
 			return false
 		}
 		seen[key] = true
@@ -199,11 +213,20 @@ func githubSASRedirectRules(version string, extra map[string]redirectValueRule) 
 }
 
 func requiredRedirectValue(pattern string) redirectValueRule {
-	return redirectValueRule{pattern: regexp.MustCompile("^(?:" + pattern + ")$")}
+	return redirectValueRule{matches: regexp.MustCompile("^(?:" + pattern + ")$").MatchString}
 }
 
 func optionalRedirectValue(pattern string) redirectValueRule {
 	rule := requiredRedirectValue(pattern)
 	rule.optional = true
 	return rule
+}
+
+func releaseAssetJWTRule() redirectValueRule {
+	// The capture used 303 raw bytes. The upper bound leaves room for twice that length.
+	const minBytes, maxBytes = 240, 606
+	parts := regexp.MustCompile(`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}$`)
+	return redirectValueRule{matches: func(value string) bool {
+		return len(value) >= minBytes && len(value) <= maxBytes && parts.MatchString(value)
+	}}
 }
