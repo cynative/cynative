@@ -18,6 +18,7 @@ type FileConfig struct {
 	Path          string
 	MaxSizeMB     int
 	RetentionDays int
+	MaxBackups    int
 	Compress      bool
 }
 
@@ -60,7 +61,7 @@ func buildLumberjack(cfg FileConfig) *lumberjack.Logger {
 		Filename:   cfg.Path,
 		MaxSize:    cfg.MaxSizeMB,
 		MaxAge:     cfg.RetentionDays,
-		MaxBackups: 0,
+		MaxBackups: cfg.MaxBackups,
 		LocalTime:  true,
 		Compress:   cfg.Compress,
 	}

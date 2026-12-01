@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cynative/cynative/internal/workgate"
@@ -42,12 +43,16 @@ func (c *clock) AfterFunc(delay time.Duration, fn func()) workgate.Timer {
 }
 
 func (c *clock) advance(timer *timer) {
-	c.mu.Lock()
-	c.now = c.now.Add(timer.delay)
-	c.mu.Unlock()
+	c.elapse(timer.delay)
 	if timer.Stop() {
 		timer.fire()
 	}
+}
+
+func (c *clock) elapse(delay time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(delay)
+	c.mu.Unlock()
 }
 
 func (t *timer) Stop() bool { return !t.done.Swap(true) }
@@ -82,6 +87,87 @@ func TestWorkGate_CommitOrder(t *testing.T) {
 
 			testCommitOrder(t, tc.stop, tc.want)
 		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		stop func(*workgate.Gate, context.CancelFunc, context.CancelFunc, func(error) error)
+		want error
+	}{
+		{"pending append reuses token", func(_ *workgate.Gate, _, _ context.CancelFunc, finish func(error) error) {
+			_ = finish(nil)
+		}, nil},
+		{"sibling append latches", func(_ *workgate.Gate, _, _ context.CancelFunc, finish func(error) error) {
+			_ = finish(errors.New("sibling write failed"))
+		}, workgate.ErrAuditFailure},
+		{"caller cancels during pending", func(_ *workgate.Gate, cancel, _ context.CancelFunc, _ func(error) error) {
+			cancel()
+		}, context.Canceled},
+		{"root cancels during pending", func(_ *workgate.Gate, _, cancel context.CancelFunc, _ func(error) error) {
+			cancel()
+		}, context.Canceled},
+		{"shutdown during pending", func(g *workgate.Gate, _, _ context.CancelFunc, _ func(error) error) {
+			g.Close(workgate.ErrShutdown)
+		}, workgate.ErrShutdown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) { testPendingCommit(t, tc.stop, tc.want) })
+		})
+	}
+}
+
+func testPendingCommit(
+	t *testing.T,
+	stop func(*workgate.Gate, context.CancelFunc, context.CancelFunc, func(error) error),
+	want error,
+) {
+	t.Helper()
+
+	root, cancelRoot := context.WithCancel(t.Context())
+	defer cancelRoot()
+	caller, cancelCaller := context.WithCancel(t.Context())
+	defer cancelCaller()
+	g, c := newGate(root, 1)
+	parked, resume := make(chan struct{}), make(chan struct{})
+	workgate.WithBeforeCommit(g, func() {
+		close(parked)
+		<-resume
+	})
+
+	result := make(chan error, 1)
+	sent := false
+	go func() {
+		release, err := g.Begin(caller)
+		if err == nil {
+			sent = true
+			release()
+		}
+		result <- err
+	}()
+	<-parked
+	finish, startErr := g.StartAppend(caller, settlementTimeout)
+	close(resume)
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	<-c.timers
+	defer func() { _ = finish(nil) }()
+
+	synctest.Wait()
+	if sent {
+		t.Fatal("downstream work committed during an append")
+	}
+	stop(g, cancelCaller, cancelRoot, finish)
+	synctest.Wait()
+	select {
+	case err := <-result:
+		if wantSent := want == nil; !errors.Is(err, want) || sent != wantSent {
+			t.Fatalf("sent = %t, Begin = %v, want %t and %v", sent, err, wantSent, want)
+		}
+	default:
+		t.Fatal("Begin did not resume with its original rate token")
 	}
 }
 
@@ -271,6 +357,14 @@ func TestWorkGate_NilGate(t *testing.T) {
 	release()
 	if waitErr := g.Wait(t.Context()); waitErr != nil {
 		t.Fatal(waitErr)
+	}
+	appendDone, appendErr := g.StartAppend(t.Context(), settlementTimeout)
+	if appendErr != nil || !errors.Is(appendDone(context.Canceled), context.Canceled) {
+		t.Fatalf("nil gate append start = %v", appendErr)
+	}
+	openDone, openErr := g.StartOpen(settlementTimeout)
+	if openErr != nil || openDone(nil) != nil {
+		t.Fatalf("nil gate open start = %v", openErr)
 	}
 }
 

@@ -2,6 +2,10 @@ package audit
 
 import "time"
 
+type redactor interface {
+	Redact(string) string
+}
+
 // WithClock injects a deterministic clock (test seam); nil is ignored.
 func WithClock(c func() time.Time) Option {
 	return func(l *Logger) {
@@ -15,7 +19,12 @@ func WithClock(c func() time.Time) Option {
 func WithRedactor(r redactor) Option {
 	return func(l *Logger) {
 		if r != nil {
-			l.redactor = r
+			l.redactText = r.Redact
 		}
 	}
+}
+
+// WithMarshal injects a marshaler before the logger is used by concurrent callers.
+func WithMarshal(l *Logger, marshal func(any) ([]byte, error)) {
+	l.marshal = marshal
 }

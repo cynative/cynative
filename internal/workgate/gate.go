@@ -62,8 +62,10 @@ type Gate struct {
 	mu      sync.Mutex
 	reason  error
 	closed  chan struct{}
-	active  int
+	active  int // Committed work and pending settlements.
 	drained chan struct{}
+	pending int
+	settled chan struct{}
 }
 
 // New builds the work gate for one process under root.
@@ -107,17 +109,29 @@ func (g *Gate) Begin(ctx context.Context) (func(), error) {
 
 	g.beforeCommit()
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if err := g.stopReasonLocked(ctx); err != nil {
-		return nil, err
-	}
-	if g.active == 0 {
-		g.drained = make(chan struct{})
-	}
-	g.active++
+	for {
+		g.mu.Lock()
+		if err := g.stopReasonLocked(ctx); err != nil {
+			g.mu.Unlock()
 
-	return sync.OnceFunc(g.release), nil
+			return nil, err
+		}
+		if g.pending == 0 {
+			g.acquireLocked()
+			g.mu.Unlock()
+
+			return sync.OnceFunc(g.release), nil
+		}
+		pending := g.settled
+		g.mu.Unlock()
+
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		case <-g.root.Done():
+		case <-g.closed:
+		}
+	}
 }
 
 // stopReason reads the closed reason ahead of either context's cancellation.
@@ -170,9 +184,20 @@ func (g *Gate) waitToken(ctx context.Context) bool {
 	return false
 }
 
+func (g *Gate) acquireLocked() {
+	if g.active == 0 {
+		g.drained = make(chan struct{})
+	}
+	g.active++
+}
+
 func (g *Gate) release() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.releaseLocked()
+}
+
+func (g *Gate) releaseLocked() {
 	g.active--
 	if g.active == 0 {
 		close(g.drained)
@@ -186,18 +211,28 @@ func (g *Gate) Close(reason error) {
 		return
 	}
 
-	audit := errors.Is(reason, ErrAuditFailure)
+	auditFailure := errors.Is(reason, ErrAuditFailure)
 	g.mu.Lock()
+	notify := g.closeLocked(auditFailure)
+	g.mu.Unlock()
+	g.signalAuditFailure(notify)
+}
+
+func (g *Gate) closeLocked(auditFailure bool) bool {
 	if g.reason == nil {
 		g.reason = ErrShutdown
 		close(g.closed)
 	}
-	notify := audit && !errors.Is(g.reason, ErrAuditFailure)
-	if notify {
+	if auditFailure && !errors.Is(g.reason, ErrAuditFailure) {
 		g.reason = ErrAuditFailure
-	}
-	g.mu.Unlock()
 
+		return true
+	}
+
+	return false
+}
+
+func (g *Gate) signalAuditFailure(notify bool) {
 	if notify && g.cfg.OnAuditFailure != nil {
 		g.cfg.OnAuditFailure()
 	}
@@ -215,7 +250,7 @@ func (g *Gate) Reason() error {
 	return g.reason
 }
 
-// Wait waits for committed work to finish, even after the gate closes.
+// Wait waits for committed work and pending audit settlement, even after the gate closes.
 func (g *Gate) Wait(ctx context.Context) error {
 	if g == nil {
 		return nil
