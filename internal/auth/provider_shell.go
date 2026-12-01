@@ -154,8 +154,7 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 
 	diagnostics := registrationDiagnostics(cfg.Diagnostics)
 	// Resolve the Azure target cloud once (config override → AZURE_AUTHORITY_HOST →
-	// az CLI config → public) and thread it to the credential chain, the probe
-	// scope, and both the azure/aks providers — matching tryRegisterAzure.
+	// az CLI config → public) and thread it to the credential chain, the probe scope, and both Azure providers.
 	azureCloud := azurehardening.ResolveCloudFromEnv(cfg.Azure.Cloud, os.LookupEnv)
 
 	return &registrationDeps{ //nolint:exhaustruct // identity seams set inline below.
@@ -191,7 +190,7 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 			return resolveScopeAWS(ctx, account, rawARN, cfg.AWS.PolicyARN, c, diagnostics)
 		},
 		buildAWS: func(c aws.Config, scoped aws.CredentialsProvider) (*awsProvider, *eksProvider) {
-			hardened := buildHardenedAWSProvider(c, cfg.AWS, scoped, egress)
+			hardened := buildHardenedAWSProvider(c, cfg.AWS, egress.boundAWSCredentials(scoped), egress)
 			hardened.root = egress.WorkGate().Root()
 			eks := newEKSProvider(c, egress)
 			eks.clusterRole = cfg.EKS.ClusterRole
@@ -223,9 +222,7 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		gcpRole:         cfg.GCP.Role,
 		validateGCPRole: func(ctx context.Context, role string) error { return validateGCPRole(ctx, role, egress) },
 
-		newAzure: func() (azcore.TokenCredential, error) {
-			return azurehardening.NewCredentialChain(egress.azureClientOptions(azurehardening.ToSDKCloud(azureCloud)))
-		},
+		newAzure: func() (azcore.TokenCredential, error) { return newAzureCredential(egress, azureCloud) },
 		probeAzure: func(ctx context.Context, cred azcore.TokenCredential) error {
 			return probeAzureToken(ctx, cred, azureCloud.Scope)
 		},
@@ -257,6 +254,12 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 	}
 }
 
+func newAzureCredential(e *Egress, cloud azurehardening.CloudConfig) (azcore.TokenCredential, error) {
+	options := e.azureClientOptions(azurehardening.ToSDKCloud(cloud))
+
+	return azurehardening.NewCredentialChainWithWorkGate(options, e.WorkGate())
+}
+
 func registrationDiagnostics(out io.Writer) io.Writer {
 	if out == nil {
 		return os.Stderr
@@ -268,6 +271,10 @@ func registrationDiagnostics(out io.Writer) io.Writer {
 // loadAWSDefaultConfig loads the AWS SDK's default configuration with the
 // options the policy composes. Shell: the real LoadDefaultConfig.
 func loadAWSDefaultConfig(ctx context.Context, e *Egress) (aws.Config, error) {
+	if e.WorkGate() != nil {
+		return e.loadMCPAWS(ctx, e.awsSources)
+	}
+
 	return awsconfig.LoadDefaultConfig(ctx, e.awsConfigOptions()...)
 }
 

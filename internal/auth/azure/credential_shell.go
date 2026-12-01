@@ -6,6 +6,8 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // NewCredentialChain builds the Azure credential chain cynative authenticates
@@ -39,6 +41,13 @@ import (
 //
 // Lives in the imperative shell: every line is a non-injectable SDK constructor.
 func NewCredentialChain(clientOpts azcore.ClientOptions) (azcore.TokenCredential, error) {
+	return NewCredentialChainWithWorkGate(clientOpts, nil)
+}
+
+// NewCredentialChainWithWorkGate charges developer credential acquisitions to gate.
+func NewCredentialChainWithWorkGate(
+	clientOpts azcore.ClientOptions, gate *workgate.Gate,
+) (azcore.TokenCredential, error) {
 	var (
 		sources []azcore.TokenCredential
 		skipped []string
@@ -64,13 +73,13 @@ func NewCredentialChain(clientOpts azcore.ClientOptions) (azcore.TokenCredential
 	add("WorkloadIdentityCredential", wiCred, wiErr)
 
 	cliCred, cliErr := azidentity.NewAzureCLICredential(nil)
-	add("AzureCLICredential", cliCred, cliErr)
+	add("AzureCLICredential", chargeDeveloperCredential(cliCred, gate), cliErr)
 
 	azdCred, azdErr := azidentity.NewAzureDeveloperCLICredential(nil)
-	add("AzureDeveloperCLICredential", azdCred, azdErr)
+	add("AzureDeveloperCLICredential", chargeDeveloperCredential(azdCred, gate), azdErr)
 
 	pwshCred, pwshErr := azidentity.NewAzurePowerShellCredential(nil)
-	add("AzurePowerShellCredential", pwshCred, pwshErr)
+	add("AzurePowerShellCredential", chargeDeveloperCredential(pwshCred, gate), pwshErr)
 
 	// Managed identity LAST and non-fatal: only reached when no operator
 	// credential authenticates, and never able to abort the chain (see
@@ -87,4 +96,12 @@ func NewCredentialChain(clientOpts azcore.ClientOptions) (azcore.TokenCredential
 		return nil, fmt.Errorf("azure: no usable credential source: %s", strings.Join(skipped, "; "))
 	}
 	return azidentity.NewChainedTokenCredential(sources, nil)
+}
+
+func chargeDeveloperCredential(cred azcore.TokenCredential, gate *workgate.Gate) azcore.TokenCredential {
+	if gate == nil {
+		return cred
+	}
+
+	return developerCredential{inner: cred, gate: gate}
 }

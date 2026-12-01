@@ -11,6 +11,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // glab exec bounds. The timeout covers a network refresh; WaitDelay bounds the
@@ -85,7 +86,7 @@ func glabRedact(s string) string { return redact.New().Redact(s) }
 // glab binary via credential-helper for the login host (GITLAB_HOST) and configured
 // apiHost (GITLAB_API_HOST). Loud-vs-quiet is decided by decideGlab against an [os.Stat]
 // config-presence signal.
-func discoverGitLabCred(loginHost, apiHost string) (glabCredential, error) {
+func discoverGitLabCred(ctx context.Context, loginHost, apiHost string, gate *workgate.Gate) (glabCredential, error) {
 	if envTok := gitlabEnvToken(os.LookupEnv); envTok != "" {
 		return glabCredential{AccessToken: envTok}, nil //nolint:exhaustruct // env PAT.
 	}
@@ -94,30 +95,48 @@ func discoverGitLabCred(loginHost, apiHost string) (glabCredential, error) {
 	if lookErr != nil {
 		return decideGlab(loginHost, apiHost, "", false, configExists, nil, nil, nil, glabRedact)
 	}
-	env := glabHelperEnv(os.Environ(), loginHost, apiHost)
-	stdout, stderr, execErr := runGlab(context.Background(), glabPath, glabHelperArgs(), env)
-	return decideGlab(loginHost, apiHost, glabPath, true, configExists, stdout, stderr, execErr, glabRedact)
+	return shellGlabHelper().discover(ctx, gate, glabPath, loginHost, apiHost, configExists)
+}
+
+func shellGlabHelper() *glabHelper {
+	return &glabHelper{
+		lock: make(credentialLock, 1),
+		launch: func(ctx context.Context, path, loginHost, apiHost string) glabOutput {
+			env := glabHelperEnv(os.Environ(), loginHost, apiHost)
+			stdout, stderr, err := runGlab(ctx, path, glabHelperArgs(), env)
+
+			return glabOutput{stdout: stdout, stderr: stderr, err: err}
+		},
+	}
 }
 
 // newTokenSource builds the credential source: a static source for an env/PAT token,
 // else a caching glab-helper-backed source seeded with the discovered token.
-func newTokenSource(_ *gitlabProvider, cred glabCredential) oauth2.TokenSource {
+func newTokenSource(p *gitlabProvider, cred glabCredential) oauth2.TokenSource {
 	if !cred.IsOAuth2 {
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cred.AccessToken}) //nolint:exhaustruct // access.
 	}
-	return newGlabHelperSource(glabFetch(cred), time.Now, seedToken(cred))
+	if cred.helper == nil {
+		cred.helper = shellGlabHelper()
+	}
+
+	gate := p.egress.WorkGate()
+	source := newGlabHelperSource(glabFetch(cred, gate), time.Now, seedToken(cred))
+	source.lock = cred.helper.lock
+	source.root = gate.Root()
+
+	return source
 }
 
-// glabFetch returns the refresh closure: exec the pinned glab binary and parse the
-// result into a token, validating the instance. glab performs its own OAuth-refresh
-// network I/O here (to the configured instance, using the user's own glab config), so
-// this refresh path is outside cynative's request-time transport guards (dial guard /
-// CA / no-redirect / no-proxy) by design - it is a trusted, non-model-directed
-// bootstrap operation, mirroring how the other connectors delegate to their vendor CLIs.
-func glabFetch(cred glabCredential) func() (*oauth2.Token, error) {
+// glabFetch is called with the shared helper lock held by the token source.
+// The helper performs its own OAuth refresh under the process root.
+func glabFetch(cred glabCredential, gate *workgate.Gate) func() (*oauth2.Token, error) {
 	return func() (*oauth2.Token, error) {
-		env := glabHelperEnv(os.Environ(), cred.Host, cred.APIHost)
-		stdout, _, execErr := runGlab(context.Background(), cred.GlabPath, glabHelperArgs(), env)
-		return tokenFromHelper(cred.Host, cred.APIHost, stdout, execErr, glabRedact)
+		out, err := cred.helper.run(gate.Root(), gate, cred.GlabPath, cred.Host, cred.APIHost)
+		if err != nil {
+			return nil, err
+		}
+
+		return tokenFromHelper(cred.Host, cred.APIHost, out.stdout, out.err, glabRedact)
 	}
 }

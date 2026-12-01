@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -14,16 +13,7 @@ import (
 
 // resolveGithubToken bounds the wait for go-gh's contextless keyring lookup.
 func resolveGithubToken(ctx context.Context, gate *workgate.Gate) (string, bool, error) {
-	token, err := awaitStartupProbe(ctx, gate, func(context.Context) string {
-		token, _ := ghAuth.TokenForHost("github.com")
-
-		return token
-	})
-	if err != nil {
-		return "", false, fmt.Errorf("github_hardening: token resolution: %w", err)
-	}
-
-	return token, token != "", nil
+	return githubCredential(ctx, gate, ghAuth.TokenFromEnvOrConfig, ghAuth.TokenForHost)
 }
 
 // guardedGithubClient builds the bootstrap transport for the github bearer-token

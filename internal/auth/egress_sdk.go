@@ -40,6 +40,10 @@ func (e *Egress) awsLoadOptions() []func(*awsconfig.LoadOptions) error {
 // produces (STS, IAM, EKS, assume-role and the credential providers) inherits
 // them, so the composition is core rather than shell.
 func (e *Egress) awsConfigOptions() []func(*awsconfig.LoadOptions) error {
+	if e.WorkGate() != nil {
+		return e.mcpAWSOptions()
+	}
+
 	return append(
 		[]func(*awsconfig.LoadOptions) error{awsconfig.WithLogger(logging.Nop{})},
 		e.awsLoadOptions()...,

@@ -1,0 +1,77 @@
+package auth
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/cynative/cynative/internal/workgate"
+)
+
+func beginCredentialWork(ctx context.Context, gate *workgate.Gate) (func(), error) {
+	return gate.Begin(ctx)
+}
+
+// credentialLock serializes one helper family. A waiting caller can leave
+// even while the holder is still inside a subprocess.
+type credentialLock chan struct{}
+
+func (l credentialLock) acquire(ctx context.Context) error {
+	// Let callers inspect a cached credential even after root cancellation.
+	select {
+	case l <- struct{}{}:
+		return nil
+	default:
+	}
+
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l credentialLock) release() { <-l }
+
+type githubCredentialResult struct {
+	token string
+	err   error
+}
+
+func githubCredential(
+	ctx context.Context,
+	gate *workgate.Gate,
+	static, lookup func(string) (string, string),
+) (string, bool, error) {
+	result, err := awaitStartupProbe(ctx, gate, func(ctx context.Context) githubCredentialResult {
+		return runGitHubCredential(ctx, gate, static, lookup)
+	})
+	if probeErr := cmpErr(err, result.err); probeErr != nil {
+		return "", false, fmt.Errorf("github_hardening: token resolution: %w", probeErr)
+	}
+
+	return result.token, result.token != "", nil
+}
+
+func runGitHubCredential(
+	ctx context.Context,
+	gate *workgate.Gate,
+	static, lookup func(string) (string, string),
+) githubCredentialResult {
+	const host = "github.com"
+	if gate != nil {
+		if token, _ := static(host); token != "" {
+			return githubCredentialResult{token: token}
+		}
+	}
+
+	release, err := beginCredentialWork(ctx, gate)
+	if err != nil {
+		return githubCredentialResult{err: err}
+	}
+	defer release()
+
+	token, _ := lookup(host)
+
+	return githubCredentialResult{token: token}
+}

@@ -1,15 +1,17 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // credKind classifies a credential-helper outcome.
@@ -221,12 +223,13 @@ var errGitLabHelperUnavailable = errors.New(
 // tolerates a transient helper failure by adopting a still-valid cached token
 // (adopt-on-failure), and suppresses re-exec storms with a failure cooldown. A zero
 // Expiry means non-expiring (PAT) and is cached for the session. Token() is
-// mutex-serialized and safe for concurrent use.
+// serialized and safe for concurrent use.
 type glabHelperSource struct {
 	fetch func() (*oauth2.Token, error)
 	now   func() time.Time
 
-	mu       sync.Mutex
+	lock     credentialLock
+	root     context.Context
 	cached   *oauth2.Token
 	lastFail time.Time
 }
@@ -237,14 +240,19 @@ var _ oauth2.TokenSource = (*glabHelperSource)(nil)
 func newGlabHelperSource(
 	fetch func() (*oauth2.Token, error), now func() time.Time, seed *oauth2.Token,
 ) *glabHelperSource {
-	return &glabHelperSource{fetch: fetch, now: now, cached: seed} //nolint:exhaustruct // mu/lastFail zero.
+	return &glabHelperSource{
+		fetch: fetch, now: now, cached: seed,
+		lock: make(credentialLock, 1), root: context.Background(),
+	} //nolint:exhaustruct // lastFail is zero until a failure.
 }
 
 // Token returns the current access token, re-fetching via the helper only when the
 // cached token is near expiry and no failure cooldown is active.
 func (s *glabHelperSource) Token() (*oauth2.Token, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock.acquire(s.root); err != nil {
+		return nil, err
+	}
+	defer s.lock.release()
 
 	now := s.now()
 	if s.cached != nil && !glabNeedsRefresh(s.cached, now) {
@@ -320,6 +328,50 @@ type glabCredential struct {
 	Expiry      time.Time
 	IsOAuth2    bool
 	GlabPath    string
+	helper      *glabHelper
+}
+
+// glabHelper owns the lock that startup hands to the retained token source.
+type glabHelper struct {
+	lock   credentialLock
+	launch func(context.Context, string, string, string) glabOutput
+}
+
+type glabOutput struct {
+	stdout []byte
+	stderr []byte
+	err    error
+}
+
+func (h *glabHelper) run(
+	ctx context.Context, gate *workgate.Gate, path, loginHost, apiHost string,
+) (glabOutput, error) {
+	release, err := beginCredentialWork(ctx, gate)
+	if err != nil {
+		return glabOutput{}, err
+	}
+	defer release()
+
+	return h.launch(ctx, path, loginHost, apiHost), nil
+}
+
+func (h *glabHelper) discover(
+	ctx context.Context, gate *workgate.Gate, path, loginHost, apiHost string, configExists bool,
+) (glabCredential, error) {
+	if err := h.lock.acquire(ctx); err != nil {
+		return glabCredential{}, err
+	}
+	defer h.lock.release()
+
+	out, err := h.run(ctx, gate, path, loginHost, apiHost)
+	if err != nil {
+		return glabCredential{}, err
+	}
+
+	cred, err := decideGlab(loginHost, apiHost, path, true, configExists, out.stdout, out.stderr, out.err, glabRedact)
+	cred.helper = h
+
+	return cred, err
 }
 
 // seedToken converts a discovered credential into the initial cached token, or nil.

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -37,7 +38,7 @@ type registrationDeps struct {
 	tokenForHost   func(ctx context.Context) (token string, present bool, err error)
 	validateGithub func(ctx context.Context, token string) (login string, err error)
 
-	discoverGitLab      func(loginHost, apiHost string) (cred glabCredential, err error)
+	discoverGitLab      func(context.Context, string, string, *workgate.Gate) (glabCredential, error)
 	buildGitLab         func(cfg GitLabHardeningConfig, host string, cred glabCredential) (*gitlabProvider, error)
 	validateGitLab      func(ctx context.Context, p *gitlabProvider) (username string, err error)
 	fetchGitLabMetadata func(ctx context.Context, p *gitlabProvider) metadataOutcome
@@ -146,6 +147,12 @@ func awaitStartupProbe[T any](
 // explicit/verbose: the credential is confirmed present, so it is never ambient.
 func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connectorOutcome {
 	cfg, loadErr := d.loadAWS(ctx)
+	switch {
+	case errors.Is(loadErr, ErrMCPCredentialHelper):
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+	case errors.Is(loadErr, ErrMCPAWSCA):
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPAWSCA.Error())
+	}
 
 	var (
 		credErr     error
@@ -467,7 +474,7 @@ func (d *registrationDeps) gitlabOutcome(
 	loginHost := glabLoginHost(glCfg.Host, glCfg.APIHost)
 	// Pass the served authority (api_host when set, else host, including any :port) as the
 	// glab API host so an expired OAuth token refreshes against the configured port/endpoint.
-	cred, err := d.discoverGitLab(loginHost, served)
+	cred, err := d.discoverGitLab(ctx, loginHost, served, d.egress.WorkGate())
 	if err != nil {
 		return skipOutcome(gitlabProviderName, true, verbose, emitAlways,
 			fmt.Sprintf("gitlab_hardening: skipped (token resolution failed): %v", err))

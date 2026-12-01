@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -55,11 +56,13 @@ const (
 // settings read once at the composition root, and the selector every connector
 // transport consults. It never reads the environment itself.
 type Egress struct {
-	httpsProxy *url.URL
-	httpProxy  *url.URL
-	noProxy    string
-	proxyFunc  func(*url.URL) (*url.URL, error)
-	workGate   *workgate.Gate
+	httpsProxy   *url.URL
+	httpProxy    *url.URL
+	noProxy      string
+	proxyFunc    func(*url.URL) (*url.URL, error)
+	workGate     *workgate.Gate
+	awsSources   awsConfigSources
+	awsTransport func(*http.Transport, *net.Dialer) http.RoundTripper
 	// secrets is the replacement set Scrub applies: every spelling of each
 	// proxy credential that Go or a proxy could echo back, deduplicated.
 	secrets []string
@@ -109,7 +112,11 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 		httpProxy:  httpProxy,
 		noProxy:    noProxy,
 		proxyFunc:  cfg.ProxyFunc(),
-		secrets:    scrubForms(httpsProxy, httpProxy),
+		awsSources: defaultAWSConfigSources(),
+		awsTransport: func(tr *http.Transport, _ *net.Dialer) http.RoundTripper {
+			return tr
+		},
+		secrets: scrubForms(httpsProxy, httpProxy),
 	}, nil
 }
 

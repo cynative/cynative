@@ -62,7 +62,7 @@ func stubDeps() *registrationDeps {
 		homeDir:        "/home/u",
 		tokenForHost:   func(context.Context) (string, bool, error) { return "tok", true, nil },
 		validateGithub: func(context.Context, string) (string, error) { return "@octocat", nil },
-		discoverGitLab: func(string, string) (glabCredential, error) {
+		discoverGitLab: func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 			return glabCredential{AccessToken: "glpat-x"}, nil //nolint:exhaustruct // env PAT.
 		},
 		buildGitLab: func(GitLabHardeningConfig, string, glabCredential) (*gitlabProvider, error) {
@@ -719,7 +719,7 @@ func TestGitlabOutcome_Skips(t *testing.T) {
 	t.Run("absent token → empty outcome (quiet)", func(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
-		d.discoverGitLab = func(string, string) (glabCredential, error) {
+		d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 			return glabCredential{}, nil //nolint:exhaustruct // absent.
 		}
 		got := d.gitlabOutcome(context.Background(), GitLabHardeningConfig{}, false) //nolint:exhaustruct // zero cfg.
@@ -732,7 +732,7 @@ func TestGitlabOutcome_Skips(t *testing.T) {
 	// token (non-transient) all yield a loud, visible, unavailable skip.
 	loudCases := map[string]func(*registrationDeps){
 		"discovery error": func(d *registrationDeps) {
-			d.discoverGitLab = func(string, string) (glabCredential, error) {
+			d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 				return glabCredential{}, errors.New("parse glab config") //nolint:exhaustruct // err.
 			}
 		},
@@ -822,7 +822,7 @@ func TestGitlabOutcome_HostAdmissionPrecedesDiscovery(t *testing.T) {
 			d := stubDeps()
 
 			discovered := false
-			d.discoverGitLab = func(string, string) (glabCredential, error) {
+			d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 				discovered = true
 
 				return glabCredential{AccessToken: "glpat-x"}, nil //nolint:exhaustruct // env PAT.
@@ -857,9 +857,19 @@ func TestGitlabOutcome_AdmittedHostStillDiscovers(t *testing.T) {
 	t.Parallel()
 
 	d := stubDeps()
+	ctx := t.Context()
+	gate := workgate.New(ctx, workgate.Config{})
+	d.egress = d.egress.WithWorkGate(gate)
+	d.discoverGitLab = func(caller context.Context, loginHost, apiHost string, gotGate *workgate.Gate) (glabCredential, error) {
+		if caller != ctx || gotGate != gate || loginHost != "gitlab.internal" || apiHost != "api.gitlab.internal:8443" {
+			t.Fatalf("glab discovery passed unexpected caller, gate or host: %q %q", loginHost, apiHost)
+		}
+
+		return glabCredential{AccessToken: "fixture"}, nil
+	}
 	//nolint:exhaustruct // the two hosts are the whole configuration under test.
 	cfg := GitLabHardeningConfig{Host: "gitlab.internal:8443", APIHost: "api.gitlab.internal:8443"}
-	got := d.gitlabOutcome(context.Background(), cfg, false)
+	got := d.gitlabOutcome(ctx, cfg, false)
 
 	if len(got.providers) != 1 || !got.statuses[0].Available {
 		t.Fatalf("want an available gitlab provider, got %+v", got)
