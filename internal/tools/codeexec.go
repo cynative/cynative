@@ -40,6 +40,12 @@ type codeRunner interface {
 	Run(ctx context.Context, code string, timeout time.Duration) (string, error)
 }
 
+type codeRunnerFunc func(context.Context, string, time.Duration) (string, error)
+
+func (f codeRunnerFunc) Run(ctx context.Context, code string, timeout time.Duration) (string, error) {
+	return f(ctx, code, timeout)
+}
+
 // codeArgs is the code_execution tool's argument schema.
 type codeArgs struct {
 	Code           string `json:"code"                      jsonschema_description:"JavaScript to run on the sobek engine (see this tool's description for runtime, helpers, and response shapes). console.log(...) to return output; tool functions are async — await them. State persists across calls only via globalThis, and a call that does not run to completion resets it; let/const/var/function are scoped to one call."` //nolint:lll // struct tags are indivisible
@@ -63,10 +69,11 @@ type codeExecOptions struct {
 type codeExecOption func(*codeExecOptions)
 
 // codeExecutionTool runs model-authored JavaScript that can call the other tools
-// programmatically. The backing sandbox persists across calls within a session.
+// programmatically.
 type codeExecutionTool struct {
 	info    *schema.ToolInfo
 	sandbox codeRunner
+	surface Surface
 }
 
 // NewCodeExecutionTool builds the code_execution tool, exposing each inner tool
@@ -84,6 +91,19 @@ func NewCodeExecutionTool(
 	return newCodeExecutionToolWithOpts(inner, verbose, maxConcurrency, sink)
 }
 
+// NewCodeExecutionToolFor builds code_execution for the selected surface.
+// MCP defers sandbox construction until a script passes validation.
+func NewCodeExecutionToolFor(
+	inner []schema.InvokableTool,
+	verbose io.Writer,
+	maxConcurrency int,
+	sink audit.Sink,
+	surface Surface,
+	r *redact.Redactor,
+) (schema.InvokableTool, error) {
+	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, surface, r)
+}
+
 // newCodeExecutionToolWithOpts is the real constructor, accepting an explicit
 // audit sink and optional seam overrides via functional options.
 func newCodeExecutionToolWithOpts(
@@ -93,8 +113,23 @@ func newCodeExecutionToolWithOpts(
 	sink audit.Sink,
 	opts ...codeExecOption,
 ) (schema.InvokableTool, error) {
+	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, SurfaceCLI, nil, opts...)
+}
+
+func newCodeExecutionToolFor(
+	inner []schema.InvokableTool,
+	verbose io.Writer,
+	maxConcurrency int,
+	sink audit.Sink,
+	surface Surface,
+	r *redact.Redactor,
+	opts ...codeExecOption,
+) (schema.InvokableTool, error) {
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
+			if surface == SurfaceMCP {
+				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact, sandbox.WithVerboseArgumentRedaction())
+			}
 			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
 			// responses whose signed Location URL must survive for redirect-following.
 			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactPreservingLocation)
@@ -108,19 +143,46 @@ func newCodeExecutionToolWithOpts(
 
 	funcs, descs := buildToolFuncs(inner, sink, o.newID)
 
-	sb, err := o.newSandbox(funcs, verbose, maxConcurrency)
+	build := func() (codeRunner, error) { return o.newSandbox(funcs, verbose, maxConcurrency) }
+	runner, err := sandboxRunner(surface, build)
 	if err != nil {
 		return nil, fmt.Errorf("tools: build sandbox: %w", err)
+	}
+
+	preamble := codeExecPreamble
+	params := schema.ReflectParams[codeArgs]()
+	if surface == SurfaceMCP {
+		preamble = mcpCodePreamble()
+		member, _ := params.Properties.Get("code")
+		member.Description, _, _ = strings.Cut(member.Description, " State persists")
+		// This negated class uses the same whitespace set in Go and JSON Schema clients.
+		member.Pattern = "[^\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
 	}
 
 	return &codeExecutionTool{
 		info: &schema.ToolInfo{
 			Name:   codeExecutionName,
-			Desc:   codeDescription(descs, json.Marshal),
-			Params: schema.ReflectParams[codeArgs](),
+			Desc:   codeDescription(preamble, descs, json.Marshal),
+			Params: params,
 		},
-		sandbox: sb,
+		sandbox: runner,
+		surface: surface,
 	}, nil
+}
+
+func sandboxRunner(surface Surface, build func() (codeRunner, error)) (codeRunner, error) {
+	if surface != SurfaceMCP {
+		return build()
+	}
+
+	return codeRunnerFunc(func(ctx context.Context, code string, timeout time.Duration) (string, error) {
+		runner, err := build()
+		if err != nil {
+			return "", fmt.Errorf("tools: build sandbox: %w", err)
+		}
+
+		return runner.Run(ctx, code, timeout)
+	}), nil
 }
 
 // Info returns the tool's schema.
@@ -132,8 +194,15 @@ func (t *codeExecutionTool) Info() *schema.ToolInfo {
 // Go error) so the model can self-correct. A fatal audit-write error (from an
 // inner loggingToolFunc) is surfaced as a Go error to abort the run.
 func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (string, error) {
+	if t.surface == SurfaceMCP {
+		if err := schema.ValidateArguments(argumentsInJSON, t.info.Params); err != nil {
+			audit.MarkFailed(ctx)
+
+			return "Error: " + err.Error(), nil //nolint:nilerr // report the fixed rejection as a tool result.
+		}
+	}
 	var args codeArgs
-	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
+	if err := t.decodeCodeArgs(argumentsInJSON, &args); err != nil {
 		audit.MarkFailed(ctx)
 
 		return fmt.Sprintf("Error: invalid code_execution arguments: %v", err), nil
@@ -168,8 +237,23 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	return out, nil
 }
 
+func (t *codeExecutionTool) decodeCodeArgs(raw string, args *codeArgs) error {
+	if t.surface != SurfaceMCP {
+		return json.Unmarshal([]byte(raw), args) //nolint:wrapcheck // Run supplies the tool context.
+	}
+	mcp := struct {
+		*codeArgs
+
+		Timeout schema.ArgumentInteger `json:"timeout_seconds"`
+	}{codeArgs: args}
+	err := json.Unmarshal([]byte(raw), &mcp)
+	args.TimeoutSeconds = int(mcp.Timeout)
+
+	return err //nolint:wrapcheck // Run supplies the tool context.
+}
+
 // buildToolFuncs maps each inner tool to a sandbox function and a description
-// entry, excluding code_execution itself.
+// entry, excluding code_execution and unprompted API lookups.
 func buildToolFuncs(
 	inner []schema.InvokableTool,
 	sink audit.Sink,
@@ -181,7 +265,7 @@ func buildToolFuncs(
 	for _, it := range inner {
 		info := it.Info()
 
-		if info.Name == codeExecutionName {
+		if info.Name == codeExecutionName || info.Name == "api_reference" {
 			continue
 		}
 
@@ -340,10 +424,10 @@ func clampCodeTimeout(seconds int) time.Duration {
 }
 
 // codeDescription builds the tool description from the exposed functions.
-func codeDescription(descs []toolDesc, marshal func(any) ([]byte, error)) string {
+func codeDescription(preamble string, descs []toolDesc, marshal func(any) ([]byte, error)) string {
 	var b strings.Builder
 
-	b.WriteString(codeExecPreamble)
+	b.WriteString(preamble)
 
 	for _, d := range descs {
 		fmt.Fprintf(
@@ -357,6 +441,25 @@ func codeDescription(descs []toolDesc, marshal func(any) ([]byte, error)) string
 
 	return b.String()
 }
+
+func mcpCodePreamble() string {
+	return strings.NewReplacer(
+		"the only way to execute code here",
+		"the way to execute code within Cynative",
+		cliCodeRedirect,
+		"Redirects are not followed. "+mcpLocationRule+"\n",
+		cliCodeState,
+		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n"+
+			"- "+mcpCredentialRule+" "+mcpUntrustedRule+"\n\n",
+	).Replace(codeExecPreamble)
+}
+
+const (
+	cliCodeRedirect = "Redirects are not followed — a 3xx resolves normally; follow headers.Location[0] with a new http_request " +
+		"if the target host is authorized.\n"
+	cliCodeState = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
+		"are scoped to a single call.\n\n"
+)
 
 const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execute code here. Use it to (1) compute and " +
 	"shape data: math, date/time calculations, parsing, transforming, filtering, aggregating, formatting; and " +
@@ -377,8 +480,7 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"- http_request resolves to {status, statusText, headers, body, truncated}: body is the raw string — " +
 	"JSON.parse(resp.body) for JSON, xml.parse(resp.body) for XML (AWS query APIs, SOAP, SAML). If truncated, " +
 	"body was cut at max_response_body_size (default 32768, max 10485760 bytes); raise it to fetch more. " +
-	"Redirects are not followed — a 3xx resolves normally; follow headers.Location[0] with a new http_request " +
-	"if the target host is authorized.\n" +
+	cliCodeRedirect +
 	"- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +
 	"{n:\"5\"}, coerce with Number(...)); attributes use the -name key, text #text. A repeated tag is an " +
 	"ARRAY but a single occurrence is an OBJECT — normalize, e.g. [].concat(parent.member ?? []).\n" +
@@ -387,6 +489,5 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"- mapConcurrent(items, fn, limit) → Promise of results in input order (ASYNC; await it). Runs " +
 	"fn(item, index) with at most limit concurrent calls (omit limit for the host cap); stops launching after " +
 	"the first failure and rethrows. Prefer it for fanning out over many resources.\n" +
-	"- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
-	"are scoped to a single call.\n\n" +
+	cliCodeState +
 	"Available functions (call as JS functions; each takes one arguments object and returns a Promise):\n"

@@ -308,6 +308,7 @@ func TestSanitizeMeta_ControlCharsReplacedWithSpaces(t *testing.T) {
 		{"tab replaced", "account\tINJECT", "account INJECT"},
 		{"null byte replaced", "account\x00INJECT", "account INJECT"},
 		{"DEL 0x7f replaced", "account\x7fINJECT", "account INJECT"},
+		{"Unicode controls and separators", "a\u0085\u202e\u2028\u2029b", "a    b"},
 		{"multiple control chars", "a\n\r\tb", "a   b"},
 		{"empty string", "", ""},
 		{"printable chars preserved", "arn:aws:iam::123456789012:role/foo", "arn:aws:iam::123456789012:role/foo"},
@@ -316,9 +317,9 @@ func TestSanitizeMeta_ControlCharsReplacedWithSpaces(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := sanitizeMeta(tt.input)
+			got := SanitizeMetadata(tt.input, metadataValueBytes, nil)
 			if got != tt.want {
-				t.Errorf("sanitizeMeta(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("SanitizeMetadata(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

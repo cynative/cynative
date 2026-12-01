@@ -635,53 +635,6 @@ func (d *deps) buildProviders(
 	return providers, views
 }
 
-// extraTools counts the tools added after the primitives: code_execution and api_reference.
-const extraTools = 2
-
-// buildToolSet builds the tool set from the given providers, egress policy, config,
-// flags, verbose writer, and audit sink: approval-wrapped http_request and
-// code_execution, plus the unwrapped api_reference lookup.
-// egress goes to http_request, which is where a model request picks its route, and
-// to api_reference's targeted reads.
-func (d *deps) buildToolSet(
-	providers []auth.Provider,
-	egress *auth.Egress,
-	cfg config.Config,
-	flags researchFlags,
-	verboseWriter io.Writer,
-	sink audit.Sink,
-) ([]schema.InvokableTool, error) {
-	// Primitives are exposed (raw) inside the sandbox; the code tool wraps them.
-	primitives := []schema.InvokableTool{d.newHTTPRequestTool(providers, egress)}
-
-	codeTool, err := d.newCodeExecutionTool(primitives, verboseWriter, cfg.SandboxMaxConcurrency, sink)
-	if err != nil {
-		return nil, fmt.Errorf("build code_execution tool: %w", err)
-	}
-
-	prompter := d.ui.PromptToolApproval
-	if flags.autoApprove {
-		prompter = d.ui.AutoApproveToolCall
-	}
-
-	// Approval-wrap every primitive plus the code tool. With --auto-approve the
-	// prompter prints and approves each call without pausing.
-	toolSet := make([]schema.InvokableTool, 0, len(primitives)+extraTools)
-	for _, p := range primitives {
-		toolSet = append(toolSet, tools.NewApprovalTool(p, prompter, cfg.RenderStyle))
-	}
-
-	// api_reference runs without an approval prompt, like the orchestration
-	// tools, and is not exposed inside code_execution. It reads public vendor
-	// metadata, or, for a targeted lookup, the target's own metadata at
-	// host-built paths through the same egress and gates as http_request, each
-	// read audited to sink.
-	return append(toolSet,
-		tools.NewApprovalTool(codeTool, prompter, cfg.RenderStyle),
-		tools.NewAPIReferenceTool(providers, egress, sink),
-	), nil
-}
-
 // interactiveLoop runs the follow-up prompt loop until the user exits or EOF.
 // Until the session is established (no welcome / no successful first turn yet),
 // the FIRST turn's LLM-generation failure aborts cleanly (ErrLLMUnavailable);

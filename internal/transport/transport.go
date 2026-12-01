@@ -21,6 +21,7 @@ import (
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authreq"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/schema"
 )
 
 const (
@@ -151,6 +152,25 @@ type RequestArgs struct {
 	KubernetesAuth *auth.KubernetesAuthArgs `json:"kubernetes_auth,omitempty" jsonschema_description:"Self-managed Kubernetes auth config. Optional when auth_provider is 'kubernetes' (targets the single configured cluster)."` //nolint:lll // struct tags are indivisible
 }
 
+// decodeRequestArgs preserves the original JSON for connector argument
+// projection while decoding the MCP schema's integer fields.
+func (c *Client) decodeRequestArgs(raw string, args *RequestArgs) error {
+	if !c.mcpResponses {
+		return json.Unmarshal([]byte(raw), args) //nolint:wrapcheck // do supplies the tool context.
+	}
+	mcp := struct {
+		*RequestArgs
+
+		Timeout schema.ArgumentInteger `json:"timeout_seconds"`
+		BodyCap schema.ArgumentInteger `json:"max_response_body_size"`
+	}{RequestArgs: args}
+	err := json.Unmarshal([]byte(raw), &mcp)
+	args.TimeoutSeconds = int(mcp.Timeout)
+	args.MaxResponseBodySize = int(mcp.BodyCap)
+
+	return err //nolint:wrapcheck // do supplies the tool context.
+}
+
 // Response is the structured form of an HTTP response handed to the sandbox.
 // Body is the raw response body; it is not parsed, because responses are not
 // always JSON. Truncated reports whether Body was cut at the max-bytes limit, so
@@ -211,7 +231,7 @@ func (c *Client) do(
 
 	var args RequestArgs
 
-	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+	if err := c.decodeRequestArgs(arguments, &args); err != nil {
 		return nil, 0, noop, fmt.Errorf("failed to parse http_request arguments: %w", err)
 	}
 
