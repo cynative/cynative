@@ -166,7 +166,7 @@ func (p *gcpProvider) InjectAuth(req *http.Request, _ authreq.ProviderArgs) erro
 	if err := p.ensureReady(req.Context()); err != nil {
 		return err
 	}
-	token, err := p.tokenSource.Token()
+	token, err := tokenForContext(req.Context(), p.tokenSource)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve GCP token: %w", err)
 	}

@@ -10,8 +10,73 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 
 	"github.com/cynative/cynative/internal/workgate"
+)
+
+// WithADCInputs sets the inputs used to find ADC and send credential requests.
+func WithADCInputs(
+	e *Egress, lookup func(string) (string, bool), readFile func(string) ([]byte, error),
+	homeDir string, transport http.RoundTripper,
+) *Egress {
+	out := *e
+	out.adc.lookup = lookup
+	out.adc.readFile = readFile
+	out.adc.homeDir = func() string { return homeDir }
+	out.adc.transport = func(http.RoundTripper) http.RoundTripper { return transport }
+
+	return out.WithWorkGate(out.WorkGate())
+}
+
+// WithADCGOOSForTest selects the platform without changing the process environment.
+func WithADCGOOSForTest(e *Egress, goos string) *Egress {
+	out := *e
+	out.adc.goos = goos
+
+	return &out
+}
+
+// FindGCPADCForTest uses the production registration finder.
+func FindGCPADCForTest(ctx context.Context, e *Egress) (*google.Credentials, error) {
+	return buildRegistrationDeps(HardeningConfig{Egress: e}).findGCP(ctx)
+}
+
+// ProbeGCPADCForTest calls the independent startup probe.
+func ProbeGCPADCForTest(ctx context.Context, e *Egress) error {
+	return buildRegistrationDeps(HardeningConfig{Egress: e}).probeGCP(ctx)
+}
+
+// ValidateGCPRoleForTest calls the production role loader.
+func ValidateGCPRoleForTest(ctx context.Context, e *Egress) error {
+	return buildRegistrationDeps(HardeningConfig{Egress: e, GCP: GCPHardeningConfig{Role: "roles/viewer"}}).
+		validateGCPRole(ctx, "roles/viewer")
+}
+
+// GCPRegistrationForTest exercises the actual GCP registrar in isolation.
+func GCPRegistrationForTest(ctx context.Context, e *Egress) ([]Provider, []ConnectorStatus) {
+	out := buildRegistrationDeps(HardeningConfig{Egress: e}).registerGCP(ctx, false)
+	return out.providers, out.statuses
+}
+
+// GCPIdentityForTest calls the registration identity probe.
+func GCPIdentityForTest(ctx context.Context, e *Egress, creds *google.Credentials) string {
+	return buildRegistrationDeps(HardeningConfig{Egress: e}).gcpIdentity(ctx, creds)
+}
+
+// LazyGCPProviderForTest builds the production provider with its real lazy resolution.
+func LazyGCPProviderForTest(e *Egress, token oauth2.TokenSource) Provider {
+	return buildHardenedGCPProvider(token, GCPHardeningConfig{Role: "roles/viewer"}, e)
+}
+
+// GCPAPIClientForTest returns the API client's ordinary OAuth reuse layer.
+func GCPAPIClientForTest(ctx context.Context, e *Egress, token oauth2.TokenSource) *http.Client {
+	return e.apiClient(ctx, apiADCTokenSource(token))
+}
+
+var (
+	ReadMCPADCFileForTest  = readMCPADCFile  //nolint:gochecknoglobals // test export.
+	TokenForContextForTest = tokenForContext //nolint:gochecknoglobals // test export.
 )
 
 // TestBootstrapCache exposes the bootstrap cache's ordinary get path to tests.

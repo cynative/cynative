@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
@@ -26,9 +27,11 @@ const defaultCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platfor
 
 // IdentityConfig configures the real identity prober.
 type IdentityConfig struct {
-	HTTPClient   *http.Client
-	TokeninfoURL string
-	Scopes       []string
+	HTTPClient      *http.Client
+	TokeninfoURL    string
+	Scopes          []string
+	FindCredentials func(context.Context, ...string) (*google.Credentials, error)
+	MetadataClient  *metadata.Client
 }
 
 // realMetadata adapts cloud.google.com/go/compute/metadata to metadataProber.
@@ -48,7 +51,8 @@ type realIdentity struct {
 	client       *http.Client
 	tokeninfoURL string
 	scopes       []string
-	md           metadataProber
+	find         func(context.Context, ...string) (*google.Credentials, error)
+	metadata     *metadata.Client
 }
 
 // NewIdentityProber builds the real ADC identity prober. Excluded from the gate.
@@ -62,21 +66,59 @@ func NewIdentityProber(cfg IdentityConfig) IdentityProber {
 	if len(cfg.Scopes) == 0 {
 		cfg.Scopes = []string{defaultCloudPlatformScope}
 	}
-	return &realIdentity{client: cfg.HTTPClient, tokeninfoURL: cfg.TokeninfoURL, scopes: cfg.Scopes, md: realMetadata{}}
+	if cfg.FindCredentials == nil {
+		cfg.FindCredentials = google.FindDefaultCredentials
+	}
+	return &realIdentity{
+		client: cfg.HTTPClient, tokeninfoURL: cfg.TokeninfoURL, scopes: cfg.Scopes,
+		find: cfg.FindCredentials, metadata: cfg.MetadataClient,
+	}
 }
 
 // Probe resolves the ADC principal email and the caller's project ID. The
 // credential type is computed internally to detect the metadata/attached-SA
 // case but is not returned (Layer-2 + host pinning do not need it).
 func (r *realIdentity) Probe(ctx context.Context) (string, string, error) {
-	creds, err := google.FindDefaultCredentials(ctx, r.scopes...)
+	creds, err := r.find(ctx, r.scopes...)
 	if err != nil {
 		return "", "", fmt.Errorf("find default credentials: %w", err)
 	}
 	facts := credFacts{credJSON: creds.JSON, projectID: creds.ProjectID}
-	return resolveIdentity(ctx, facts, r.md, func(ctx context.Context) (string, error) {
+	var md metadataProber
+	if r.metadata == nil {
+		md = realMetadata{}
+	} else if len(creds.JSON) == 0 {
+		return probeAttachedIdentity(ctx, r.metadata, creds.ProjectID)
+	}
+	return resolveIdentity(ctx, facts, md, func(ctx context.Context) (string, error) {
 		return ProbeTokeninfo(ctx, r.client, r.tokeninfoURL, creds.TokenSource)
 	})
+}
+
+func probeAttachedIdentity(ctx context.Context, client *metadata.Client, project string) (string, string, error) {
+	// Discovery already read the project through this client.
+	email, err := client.EmailWithContext(ctx, "default")
+	if err != nil {
+		return "", "", metadataIdentityError{err: err}
+	}
+	return strings.TrimSpace(email), project, nil
+}
+
+type metadataIdentityError struct{ err error }
+
+func (metadataIdentityError) Error() string {
+	return "cynative mcp: Google metadata identity read failed"
+}
+func (e metadataIdentityError) Unwrap() error { return e.err }
+
+// TokenForContext gives a context-aware credential adapter the caller's context.
+func TokenForContext(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
+	if source, ok := ts.(interface {
+		TokenWithContext(context.Context) (*oauth2.Token, error)
+	}); ok {
+		return source.TokenWithContext(ctx)
+	}
+	return ts.Token()
 }
 
 // ProbeTokeninfo resolves a principal email from a token source via the
@@ -87,7 +129,7 @@ func ProbeTokeninfo(
 	tokeninfoURL string,
 	ts oauth2.TokenSource,
 ) (string, error) {
-	tok, err := ts.Token()
+	tok, err := TokenForContext(ctx, ts)
 	if err != nil {
 		return "", fmt.Errorf("source token: %w", err)
 	}

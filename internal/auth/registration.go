@@ -252,6 +252,9 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 
 		probeErr = retryProbe(func() error { return d.probeGCP(pctx) })
 	}
+	if errors.Is(cmpErr(findErr, probeErr), ErrMCPCredentialHelper) {
+		return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+	}
 
 	if skipped, msg := gcpSkipResult(findErr, probeErr); skipped {
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
@@ -263,6 +266,9 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
 	defer vcancel()
 	if verr := retryProbe(func() error { return d.validateGCPRole(vctx, d.gcpRole) }); verr != nil {
+		if errors.Is(verr, ErrMCPCredentialHelper) {
+			return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+		}
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
 
 		return skipOutcome(gcpProviderName, explicit, verbose,

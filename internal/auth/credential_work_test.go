@@ -36,6 +36,10 @@ func TestWorkGate_OpaqueHelpers(t *testing.T) {
 		t.Parallel()
 		testGlabClosedGate(t)
 	})
+	t.Run("Google ADC", func(t *testing.T) {
+		t.Parallel()
+		testOpaqueADC(t)
+	})
 }
 
 func testOpaqueGitHub(t *testing.T) {

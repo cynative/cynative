@@ -414,6 +414,10 @@ func TestMCP_DeclinesCredentialHelpers(t *testing.T) {
 		t.Parallel()
 		testMCPAWSAmbient(t)
 	})
+	t.Run("Google ADC", func(t *testing.T) {
+		t.Parallel()
+		testMCPExecutableADC(t)
+	})
 }
 
 func awsProfileFixture(t *testing.T, content, selected string) awsconfig.EnvConfig {
@@ -555,8 +559,13 @@ func assertMCPAWSLoadErrors(t *testing.T, env awsconfig.EnvConfig) {
 func TestWorkGate_CachedCredentials(t *testing.T) {
 	t.Parallel()
 
+	t.Run("Google ADC", func(t *testing.T) {
+		t.Parallel()
+		testCachedADC(t)
+	})
+
 	root, cancelRoot := context.WithCancel(t.Context())
-	defer cancelRoot()
+	t.Cleanup(cancelRoot)
 	gate := workgate.New(root, workgate.Config{WireBurst: 1, WireRate: 0.001})
 	var sends atomic.Int32
 	e := auth.WithAWSTransport(auth.NoProxy().WithWorkGate(gate),
@@ -574,7 +583,7 @@ func TestWorkGate_CachedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	if _, err := creds.Retrieve(ctx); err != nil {
 		t.Fatalf("cache hit consumed a work unit: %v", err)
 	}

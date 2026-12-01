@@ -95,7 +95,7 @@ func tokenWithContext(
 
 	ch := make(chan result, 1)
 	if err := gate.Spawn(ctx, func() {
-		tok, err := ts.Token()
+		tok, err := tokenForContext(ctx, ts)
 		ch <- result{tok: tok, err: err}
 	}); err != nil {
 		return nil, err
@@ -150,7 +150,7 @@ func (a *GKEAuthArgs) validate() error {
 // the same Application Default Credentials as the GCP provider. The
 // args only carry CA-related fields consumed by CACertData.
 func (p *gkeProvider) InjectAuth(req *http.Request, _ authreq.ProviderArgs) error {
-	token, err := p.tokenSource.Token()
+	token, err := tokenForContext(req.Context(), p.tokenSource)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve GCP token for GKE: %w", err)
 	}
@@ -254,7 +254,7 @@ func (p *gkeProvider) AuthorizesAddr(ctx context.Context, ip netip.Addr, args au
 // the client's base transport comes from the oauth2.HTTPClient the context
 // carries (the egress policy's routed API client).
 func defaultGKENewContainerService(ctx context.Context, ts oauth2.TokenSource) (*container.Service, error) {
-	return container.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, ts)))
+	return container.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, apiADCTokenSource(ts))))
 }
 
 func defaultGKEGetCluster(

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/net/http/httpproxy"
 
 	"github.com/cynative/cynative/internal/workgate"
@@ -63,6 +64,8 @@ type Egress struct {
 	workGate     *workgate.Gate
 	awsSources   awsConfigSources
 	awsTransport func(*http.Transport, *net.Dialer) http.RoundTripper
+	adc          adcInputs
+	metadata     *metadata.Client
 	// secrets is the replacement set Scrub applies: every spelling of each
 	// proxy credential that Go or a proxy could echo back, deduplicated.
 	secrets []string
@@ -116,6 +119,7 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 		awsTransport: func(tr *http.Transport, _ *net.Dialer) http.RoundTripper {
 			return tr
 		},
+		adc:     defaultADCInputs(),
 		secrets: scrubForms(httpsProxy, httpProxy),
 	}, nil
 }
@@ -124,6 +128,7 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 func (e *Egress) WithWorkGate(g *workgate.Gate) *Egress {
 	withGate := *e
 	withGate.workGate = g
+	withGate.metadata = withGate.newGoogleMetadataClient()
 
 	return &withGate
 }

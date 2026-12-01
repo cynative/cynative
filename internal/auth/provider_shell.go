@@ -15,7 +15,6 @@ import (
 
 	awshardening "github.com/cynative/cynative/internal/auth/aws"
 	azurehardening "github.com/cynative/cynative/internal/auth/azure"
-	gcphardening "github.com/cynative/cynative/internal/auth/gcp"
 	"github.com/cynative/cynative/internal/cache"
 )
 
@@ -153,6 +152,7 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 	}
 
 	diagnostics := registrationDiagnostics(cfg.Diagnostics)
+	findADC := egress.adcFinder()
 	// Resolve the Azure target cloud once (config override → AZURE_AUTHORITY_HOST →
 	// az CLI config → public) and thread it to the credential chain, the probe scope, and both Azure providers.
 	azureCloud := azurehardening.ResolveCloudFromEnv(cfg.Azure.Cloud, os.LookupEnv)
@@ -200,14 +200,10 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		awsPolicyARN:      cfg.AWS.PolicyARN,
 		validateAWSPolicy: validateAWSPolicy,
 
-		// withRefreshClient gives the retained session token source a client-side
-		// HTTP timeout and the operator's proxy route, so every refresh is bounded
-		// and routed even though ctx is (deliberately) deadline-free and
-		// oauth2.TokenSource.Token takes no context.
 		findGCP: func(ctx context.Context) (*google.Credentials, error) {
-			return google.FindDefaultCredentials(egress.withRefreshClient(ctx), gcpScope)
+			return findADC(ctx, gcpScope)
 		},
-		probeGCP: func(ctx context.Context) error { return probeGCPToken(egress.withRefreshClient(ctx)) },
+		probeGCP: func(ctx context.Context) error { return probeGCPToken(ctx, findADC) },
 		gcpIdentity: func(ctx context.Context, creds *google.Credentials) string {
 			return gcpRegistrationIdentity(ctx, creds, egress)
 		},
@@ -325,10 +321,7 @@ func gcpRegistrationIdentity(ctx context.Context, creds *google.Credentials, e *
 	if creds != nil {
 		project = creds.ProjectID
 	}
-	prober := gcphardening.NewIdentityProber(gcphardening.IdentityConfig{
-		HTTPClient: e.HTTPClient(identityProbeHTTPTimeout),
-	})
-	principal, probeProject, _ := prober.Probe(e.withRefreshClient(ctx))
+	principal, probeProject, _ := e.gcpIdentityProber(identityProbeHTTPTimeout).Probe(ctx)
 	if project == "" {
 		// gcloud authorized-user ADC leaves creds.ProjectID empty; the prober
 		// resolves the active project (quota_project_id), so fall back to it.
