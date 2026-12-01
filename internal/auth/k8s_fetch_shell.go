@@ -21,17 +21,18 @@ const maxViewRoleBytes = 1 << 20 // 1 MiB.
 // request path uses). route decides how the fetch leaves the host: a direct
 // route installs control as the [net.Dialer] ControlContext hook so the
 // bootstrap fetch runs through the dial guard, and a proxied route may only
-// dial the proxy. The client carries the production phase timeouts so a stalled
+// dial the proxy. Egress applies the work gate after configuring the transport.
+// The client carries the production phase timeouts so a stalled
 // cluster endpoint is bounded even when the caller supplies no context
 // deadline, and refuses redirects so a 30x cannot carry the credential to a
 // destination the request gates never saw.
 func pinnedHTTPClient(
 	caData, clientCert, clientKey, serverName string,
-	route Route,
+	e *Egress, route Route,
 	control func(ctx context.Context, network, address string, c syscall.RawConn) error,
 ) (*http.Client, error) {
 	return pinnedHTTPClientWithTimeouts(
-		caData, clientCert, clientKey, serverName, route, defaultK8sFetchTimeouts(), control,
+		caData, clientCert, clientKey, serverName, e, route, defaultK8sFetchTimeouts(), control,
 	)
 }
 
@@ -40,7 +41,7 @@ func pinnedHTTPClient(
 // callers go through pinnedHTTPClient with defaultK8sFetchTimeouts.
 func pinnedHTTPClientWithTimeouts(
 	caData, clientCert, clientKey, serverName string,
-	route Route,
+	e *Egress, route Route,
 	to k8sFetchTimeouts,
 	control func(ctx context.Context, network, address string, c syscall.RawConn) error,
 ) (*http.Client, error) {
@@ -66,7 +67,7 @@ func pinnedHTTPClientWithTimeouts(
 	// IP, which is exactly what makes a port-only redirect the gap: nothing below
 	// this client checks the port.
 	return &http.Client{
-		Transport: tr,
+		Transport: e.ChargeHTTP(tr),
 		Timeout:   to.overall,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

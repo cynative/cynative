@@ -398,9 +398,9 @@ func dialGuard(
 // from scratch (never the shared [http.DefaultTransport]) whose dialer runs the
 // dial-time IP guard, even when no CA / client cert is supplied. When the active
 // provider supplies a CA and/or client cert, the TLS material is set on that same
-// transport. It also selects the egress route for target and records it once for
-// the audit result. It returns a cleanup function that must be deferred by the
-// caller to release idle connections.
+// transport. It selects the egress route, records it for the audit result, and
+// applies the optional work gate to the finished transport. It returns a cleanup
+// function that must be deferred by the caller to release idle connections.
 func (c *Client) configureTransport(
 	ctx context.Context,
 	client *http.Client,
@@ -457,7 +457,7 @@ func (c *Client) configureTransport(
 		return noop, err
 	}
 
-	client.Transport = tr
+	client.Transport = c.egress.ChargeHTTP(tr)
 
 	return tr.CloseIdleConnections, nil
 }

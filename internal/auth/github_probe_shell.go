@@ -54,7 +54,7 @@ func guardedGithubClient(e *Egress) *http.Client {
 	configureTransport(tr, e.Route(mustURL(githubUserURL)), &net.Dialer{ControlContext: control})
 
 	return &http.Client{
-		Transport:     tr,
+		Transport:     e.ChargeHTTP(tr),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

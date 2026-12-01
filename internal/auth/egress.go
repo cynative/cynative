@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"golang.org/x/net/http/httpproxy"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // ErrProxyConfig marks an unusable proxy setting in the environment. The run
@@ -57,6 +59,7 @@ type Egress struct {
 	httpProxy  *url.URL
 	noProxy    string
 	proxyFunc  func(*url.URL) (*url.URL, error)
+	workGate   *workgate.Gate
 	// secrets is the replacement set Scrub applies: every spelling of each
 	// proxy credential that Go or a proxy could echo back, deduplicated.
 	secrets []string
@@ -109,6 +112,17 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 		secrets:    scrubForms(httpsProxy, httpProxy),
 	}, nil
 }
+
+// WithWorkGate returns a copy of the policy with the process work gate attached.
+func (e *Egress) WithWorkGate(g *workgate.Gate) *Egress {
+	withGate := *e
+	withGate.workGate = g
+
+	return &withGate
+}
+
+// WorkGate returns the optional process work gate.
+func (e *Egress) WorkGate() *workgate.Gate { return e.workGate }
 
 // firstNonEmpty returns the first non-empty value among names and the name it
 // came from; the last name is returned when all are empty.
