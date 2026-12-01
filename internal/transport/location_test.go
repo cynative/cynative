@@ -476,10 +476,11 @@ func testLocationRequestError(t *testing.T) {
 	const badPath = "https://" + locationHost + "/bad%zz"
 	args := requestArgsForLocation(t, badPath+"?unknown=fixture-request#fixture-fragment", 0)
 	_, err := executeLocation(t.Context(), c, args, new(locationProvider), false)
-	const want = `failed to create http request: parse "` + badPath + locationHidden + `": invalid URL escape "%zz"`
+	const want = `failed to create http request: parse "` + badPath + locationHidden
 	if sends != 0 || err == nil || err.Error() != want || errors.Unwrap(err) != nil {
 		t.Fatalf("request error = %v, want %q without raw cause, sends = %d", err, want, sends)
 	}
+	assertLocationAbsent(t, err.Error(), "fixture-request", "fixture-fragment")
 }
 
 func assertLocationAbsent(t *testing.T, out string, forbidden ...string) {
@@ -731,10 +732,22 @@ func testLocationLaterAudit(t *testing.T) {
 		}
 		return raw, nil
 	}, nil)
-	want := locationBase + locationHidden
-	if err != nil || reply != "<tool_output tool=\"http_request\">\n"+want+"\n</tool_output>" ||
-		!strings.Contains(log, `"url":"`+want+`"`) {
-		t.Fatalf("later-call reply = %q, log = %s, err = %v", reply, log, err)
+	const want = locationBase + locationHidden
+	const wantReply = "<tool_output tool=\"http_request\">\n" + want + "\n</tool_output>"
+	const wantArguments = `{"method":"GET","url":"` + want
+	if err != nil || reply != wantReply {
+		t.Fatalf("later-call reply = %q, want %q, err = %v", reply, wantReply, err)
 	}
-	assertLocationAbsent(t, log, "unique-audit-fixture", "unique-fragment-fixture")
+	dec := json.NewDecoder(strings.NewReader(log))
+	for _, phase := range []string{audit.PhaseAttempt, audit.PhaseResult} {
+		var rec struct {
+			Phase     string `json:"phase"`
+			Arguments string `json:"arguments"`
+		}
+		if decodeErr := dec.Decode(&rec); decodeErr != nil || rec.Phase != phase || rec.Arguments != wantArguments {
+			t.Fatalf("audit %s = (%q, %q), want (%q, %q), decode error = %v",
+				phase, rec.Phase, rec.Arguments, phase, wantArguments, decodeErr)
+		}
+	}
+	assertLocationAbsent(t, reply+log, "unique-audit-fixture", "unique-fragment-fixture")
 }
