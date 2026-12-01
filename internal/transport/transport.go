@@ -86,10 +86,12 @@ type Option func(*Client)
 
 // Client holds the injectable seams for transport execution.
 type Client struct {
-	systemCertPool certPoolFunc
-	readAll        readAllFunc
-	redactor       redactor
-	egress         *auth.Egress
+	systemCertPool        certPoolFunc
+	readAll               readAllFunc
+	redactor              redactor
+	egress                *auth.Egress
+	mcpResponses          bool
+	wrapResponseTransport func(http.RoundTripper) http.RoundTripper
 }
 
 // NewClient constructs a Client with production defaults.
@@ -176,6 +178,24 @@ func bodyForRequest(body string) (io.Reader, string) {
 	return strings.NewReader(body), body
 }
 
+func setRequestHeaders(req *http.Request, headers []KeyValue) error {
+	req.Header.Set("User-Agent", "Cynative-Research/1.0")
+
+	// Go derives the wire authority from the URL. Accept-Encoding is dropped
+	// so Go handles decompression. Add preserves duplicates in other fields.
+	for _, h := range headers {
+		if strings.EqualFold(h.Key, "Host") {
+			return fmt.Errorf(
+				"%w: %q is derived from the url and cannot be set; put the authority in url",
+				ErrReservedHeader, h.Key)
+		}
+		if !strings.EqualFold(h.Key, "Accept-Encoding") {
+			req.Header.Add(h.Key, h.Value)
+		}
+	}
+	return nil
+}
+
 // do parses arguments, clamps limits, builds and sends the HTTP request, and
 // returns the live [*http.Response], the clamped max-bytes limit, and a cleanup
 // func that releases the per-request transport's idle connections. cleanup is
@@ -210,6 +230,10 @@ func (c *Client) do(
 		return nil, 0, noop, fmt.Errorf("auth_provider is required (available: %s)", providerNames(providers))
 	}
 
+	if c.mcpResponses {
+		ctx = auth.WithRedirectCheck(ctx)
+		args.URL = redirectTarget(ctx, args.URL)
+	}
 	reqBody, viewBody := bodyForRequest(args.Body)
 
 	req, err := http.NewRequestWithContext(ctx, args.Method, args.URL, reqBody)
@@ -217,22 +241,8 @@ func (c *Client) do(
 		return nil, 0, noop, fmt.Errorf("failed to create http request: %w", err)
 	}
 
-	req.Header.Set("User-Agent", "Cynative-Research/1.0")
-
-	// Host is transport-owned: Go derives it from the URL, so letting the model set
-	// it would split the authority the auth gates classify from the authority sent
-	// on the wire. Accept-Encoding is dropped so Go's transport handles
-	// decompression transparently. Others use Add (not Set) to support duplicate
-	// keys (e.g. multiple Cookies).
-	for _, h := range args.Headers {
-		if strings.EqualFold(h.Key, "Host") {
-			return nil, 0, noop, fmt.Errorf(
-				"%w: %q is derived from the url and cannot be set; put the authority in url",
-				ErrReservedHeader, h.Key)
-		}
-		if !strings.EqualFold(h.Key, "Accept-Encoding") {
-			req.Header.Add(h.Key, h.Value)
-		}
+	if headerErr := setRequestHeaders(req, args.Headers); headerErr != nil {
+		return nil, 0, noop, headerErr
 	}
 
 	if reqBody != nil && req.Header.Get("Content-Type") == "" {
@@ -271,26 +281,15 @@ func (c *Client) do(
 		return nil, 0, noop, authErr
 	}
 
-	httpClient := &http.Client{
-		Timeout: time.Duration(args.TimeoutSeconds) * time.Second,
-		// Never follow redirects: the build-time gates (AuthorizeHost,
-		// AuthorizeAction, Inject) and the approval prompt run once per request,
-		// so a followed hop would bypass them all. The 3xx is
-		// surfaced to the model, which must request the Location URL explicitly
-		// — re-entering the full gate chain.
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
+	httpClient := noRedirectClient(args.TimeoutSeconds)
 	cleanup, err := c.configureTransport(ctx, httpClient, req.URL, args.AuthProvider, providers, rawArgs)
 	if err != nil {
 		return nil, 0, noop, err
 	}
 
-	resp, err := httpClient.Do(req)
+	resp, err := c.send(httpClient, req, args.AuthProvider, providers, v)
 	if err != nil {
-		return nil, 0, cleanup, fmt.Errorf("http request failed: %w", err)
+		return nil, 0, cleanup, err
 	}
 
 	// Post-response, advisory: lets a provider compare the response against its
@@ -301,6 +300,16 @@ func (c *Client) do(
 	return resp, args.MaxResponseBodySize, cleanup, nil
 }
 
+func noRedirectClient(timeoutSeconds int) *http.Client {
+	return &http.Client{
+		Timeout: time.Duration(timeoutSeconds) * time.Second,
+		// Each request passes the full gate chain. A followed hop would bypass it.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // Execute performs the request and returns the dumped, truncated response text
 // and the HTTP status code (0 on a transport-level error).
 func (c *Client) Execute(ctx context.Context, arguments string, providers []auth.Provider) (string, int, error) {
@@ -309,12 +318,12 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	// so LIFO closes the body — idling the connection — before cleanup releases it.
 	defer cleanup()
 	if err != nil {
-		return "", 0, c.egress.ScrubError(err)
+		return "", 0, c.scrubRequestError(err)
 	}
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
-	body, ferr := FormatResponse(resp, maxBytes, c.redactor)
+	body, ferr := formatResponse(resp, maxBytes, c.redactor, c.mcpResponses)
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -331,7 +340,7 @@ func (c *Client) ExecuteStructured(
 	resp, maxBytes, cleanup, err := c.do(ctx, arguments, providers)
 	defer cleanup() // always non-nil; see Execute for the defer-ordering rationale.
 	if err != nil {
-		return nil, c.egress.ScrubError(err)
+		return nil, c.scrubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -339,6 +348,9 @@ func (c *Client) ExecuteStructured(
 	// from a body that was actually truncated.
 	body, err := c.readAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
+		if c.mcpResponses {
+			return nil, mcpResponseError(err)
+		}
 		return nil, c.egress.ScrubError(fmt.Errorf("transport: read response body: %w", err))
 	}
 
@@ -351,7 +363,11 @@ func (c *Client) ExecuteStructured(
 		truncated = true
 	}
 
-	c.redactor.RedactHeader(resp.Header)
+	if c.mcpResponses {
+		dropLocationTrailers(resp)
+	} else {
+		c.redactor.RedactHeader(resp.Header)
+	}
 
 	redactedBody := c.redactor.Redact(string(body))
 	// Redaction can grow the body (short secret values → longer placeholders),
@@ -457,7 +473,11 @@ func (c *Client) configureTransport(
 		return noop, err
 	}
 
-	client.Transport = c.egress.ChargeHTTP(tr)
+	var wire http.RoundTripper = tr
+	if c.wrapResponseTransport != nil {
+		wire = c.wrapResponseTransport(wire)
+	}
+	client.Transport = c.egress.ChargeHTTP(wire)
 
 	return tr.CloseIdleConnections, nil
 }
@@ -486,8 +506,15 @@ func (c *Client) tlsTransport(
 // once the body reaches EOF); then headers, trailers, and body are redacted
 // before the dump, so no credential material reaches the model.
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
+	return formatResponse(resp, maxBytes, r, false)
+}
+
+func formatResponse(resp *http.Response, maxBytes int, r redactor, mcp bool) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
+		if mcp {
+			return "", mcpResponseError(err)
+		}
 		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
@@ -497,7 +524,11 @@ func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, erro
 	// response.
 	bodyClipped := len(body) > maxBytes
 
-	r.RedactHeader(resp.Header)
+	if mcp {
+		dropLocationTrailers(resp)
+	} else {
+		r.RedactHeader(resp.Header)
+	}
 	// Populated by the read above; chunked trailers can carry credentials.
 	// RedactTrailer (not RedactHeader) so a Location trailer gets no redirect
 	// exemption — it cannot be followed, so a token in it must be redacted.
