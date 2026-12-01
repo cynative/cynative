@@ -3,6 +3,7 @@ package redact_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth"
@@ -14,7 +15,15 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 
 	const base = "https://codeload.github.com:443/a%2Fb"
 	const raw = base + "?unknown=fixture-value&another=fixture-tail#fixture-fragment"
-	const safe = base + " [redacted Location data]"
+	const hidden = " [redacted Location data]"
+	const safe = base + hidden
+	const percentURL = "https%3A%2F%2Fcodeload.github.com%2Fo%2Fr"
+	const doubleURL = "https%253A%252F%252FCODELOAD.GITHUB.COM.%253A443%252Fo%252Fr"
+	const mixedURL = "https%3a%2F%252fcodeload.github.com%2fo/r"
+	const otherURL = "https%3A%2F%2Fcodeload.github.com%2eexample%2Fo%2Fr%3Fzzq%3Dfixture-other"
+	const malformed = "https%3A%2F%2Fcodeload.github.com%zz%3Fzzq%3Dfixture-malformed"
+	deepEscape := "%" + strings.Repeat("25", 64)
+	deepURL := "https" + deepEscape + "3A" + deepEscape + "2F" + deepEscape + "2Fcodeload.github.com"
 	const jsonPrefix = `{"url":"`
 	const jsonSuffix = `","other":"unchanged"}`
 	inner := jsonPrefix + raw + jsonSuffix
@@ -32,8 +41,39 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb\u003funknown=fixture-value\u0023fixture-fragment"}`,
 			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb [redacted Location data]"}`,
 		},
-		"prose error":     {`Get "` + raw + `": upstream rejected it`, `Get "` + safe + `": upstream rejected it`},
-		"nested URL":      {`https://other.example/?next=` + raw, `https://other.example/?next=` + safe},
+		"percent encoded URL": {
+			"next=" + percentURL + "%3Fzzq%3Dfixture-single trailing text",
+			"next=" + percentURL + hidden + " trailing text",
+		},
+		"double percent encoded URL": {
+			`{"url":"` + doubleURL + `%253Fzzq%253Dfixture-double%2523fixture-fragment"}`,
+			`{"url":"` + doubleURL + hidden + `"}`,
+		},
+		"mixed percent escapes": {
+			mixedURL + "%2523fixture-fragment%3fzzq%3Dfixture-tail",
+			mixedURL + hidden,
+		},
+		"literal query in encoded URL":     {percentURL + "?zzq=fixture-query#fixture-fragment", percentURL + hidden},
+		"literal fragment in encoded URL":  {percentURL + "#fixture-fragment", percentURL + hidden},
+		"many percent layers":              {deepURL + deepEscape + "3ffoo=fixture-deep", deepURL + hidden},
+		"percent encoded other host":       {otherURL, otherURL},
+		"percent encoded path only":        {percentURL, percentURL},
+		"percent authority only":           {"https%3A%2F%2Fcodeload.github.com", "https%3A%2F%2Fcodeload.github.com"},
+		"malformed encoded authority":      {malformed, malformed},
+		"ordinary text":                    {"unchanged", "unchanged"},
+		"percent URL inside literal query": {base + "?next=" + percentURL + "%3Fzzq%3Dfixture-nested", safe},
+		"percent URL inside literal path": {
+			base + "/" + percentURL + "%3Fzzq%3Dfixture-nested",
+			base + "/" + percentURL + hidden,
+		},
+		"prose error": {
+			`Get "` + raw + `": upstream rejected it`,
+			`Get "` + safe + `": upstream rejected it`,
+		},
+		"nested URL": {
+			`https://other.example/?next=` + raw,
+			`https://other.example/?next=` + safe,
+		},
 		"multiple":        {raw + " then " + raw, safe + " then " + safe},
 		"raw punctuation": {base + "?unknown=abc(def)'ghi#fixture-fragment", safe},
 		"scheme relative": {
