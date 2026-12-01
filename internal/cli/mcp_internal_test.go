@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authtest"
@@ -77,7 +79,7 @@ func newMCPTestPorts(t *testing.T) *mcpTestPorts {
 	d.mcpPorts.openStreams = func() (mcpStreams, error) {
 		return mcpStreams{
 			In: p.input, Out: p.out, PeerDiag: p.diag,
-			RouteDiagnostics: func(io.Writer) error { return nil },
+			RouteDiagnostics: func() error { return nil },
 			Close: func() error {
 				close(p.closed)
 				return errors.Join(inR.Close(), outW.Close())
@@ -141,7 +143,7 @@ func TestMCP_CommandWiring(t *testing.T) {
 	d.mcpPorts.openAudit = func(
 		_ config.Config, prov *audit.AgentProvenance, opts auditSinkOptions,
 	) (audit.Sink, func() error, error) {
-		if prov != nil || opts.actor != "mcp" || opts.maxBackups != 10 || len(opts.options) != 2 ||
+		if prov != nil || opts.actor != "mcp" || opts.maxBackups != 10 || len(opts.options) != 4 ||
 			opts.diagnostics != d.errOut {
 			t.Errorf("MCP sink options = %#v, provenance = %v", opts, prov)
 		}
@@ -161,7 +163,7 @@ func TestMCP_CommandWiring(t *testing.T) {
 		inner []schema.InvokableTool, verbose io.Writer, concurrency int, sink audit.Sink,
 		surface tools.Surface, r *redact.Redactor,
 	) (schema.InvokableTool, error) {
-		if r != gotRedactor || verbose != d.errOut || sink == nil || surface != tools.SurfaceMCP {
+		if r != gotRedactor || verbose != nil || sink == nil || surface != tools.SurfaceMCP {
 			t.Error("script factory did not receive shared MCP collaborators")
 		}
 		return tools.NewCodeExecutionToolFor(inner, verbose, concurrency, sink, surface, r)
@@ -179,8 +181,9 @@ func TestMCP_CommandWiring(t *testing.T) {
 	}
 	awaitMCP(t, report)
 	awaitMCP(t, p.closed)
-	if diag := p.diag.String(); strings.Contains(diag, mcpFixtureToken) ||
-		!strings.Contains(diag, "[REDACTED:") || !strings.Contains(diag, "github") {
+	const wantDiagnostics = "cynative mcp: connector_warning\n" +
+		"cynative mcp: connector connector=github state=available reason=ok\n"
+	if diag := p.diag.String(); diag != wantDiagnostics {
 		t.Fatalf("diagnostics = %q", diag)
 	}
 }
@@ -200,7 +203,7 @@ func TestMCP_StartupFailures(t *testing.T) {
 			open := p.d.mcpPorts.openStreams
 			p.d.mcpPorts.openStreams = func() (mcpStreams, error) {
 				streams, err := open()
-				streams.RouteDiagnostics = func(io.Writer) error { return boom }
+				streams.RouteDiagnostics = func() error { return boom }
 				return streams, err
 			}
 		}},
@@ -276,7 +279,7 @@ func TestMCP_CobraErrors(t *testing.T) {
 				return config.Config{}, nil
 			}
 			done := p.execute(t, "mcp", argument)
-			if err := awaitMCP(t, done); err == nil || !strings.Contains(p.diag.String(), argument) {
+			if err := awaitMCP(t, done); err == nil || p.diag.String() != "cynative mcp: session failed\n" {
 				t.Fatalf("argument error = %v, diagnostics = %q", err, p.diag.String())
 			}
 		})
@@ -291,6 +294,7 @@ func TestMCP_SessionSettlement(t *testing.T) {
 	}{
 		{name: "close error", closeErr: io.ErrUnexpectedEOF, want: io.ErrUnexpectedEOF},
 		{name: "clean SDK write during EOF", waitErr: io.ErrClosedPipe, want: io.EOF},
+		{name: "SDK reply during own close", waitErr: &jsonrpc.Error{Code: -32004, Message: "connection is closing"}, want: io.EOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

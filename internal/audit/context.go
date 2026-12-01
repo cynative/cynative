@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -15,7 +16,100 @@ const (
 	fatalKey
 	failureKey
 	routeKey
+	resultKey
 )
+
+// Reason is a fixed result classification for a projected audit record.
+type Reason string
+
+const (
+	ReasonOK               Reason = "ok"
+	ReasonGateDenied       Reason = "gate_denied"
+	ReasonRefused          Reason = "refused"
+	ReasonHTTPError        Reason = "http_error"
+	ReasonTransportError   Reason = "transport_error"
+	ReasonCancelled        Reason = "cancelled"
+	ReasonScriptError      Reason = "script_error"
+	ReasonScriptIncomplete Reason = "script_incomplete"
+	ReasonAuditError       Reason = "audit_error"
+	ReasonError            Reason = "error"
+)
+
+// ResultFacts is the source data for the projected result. Status zero means
+// that no HTTP response was observed.
+type ResultFacts struct {
+	Reason           Reason
+	Status           int
+	ResponseBytes    int
+	Truncated        bool
+	Progress         int
+	ScriptIncomplete bool
+}
+
+// ReasonCode returns a closed reason code from the outcome and recorded facts.
+func (f ResultFacts) ReasonCode(outcome string, err error) Reason {
+	const clientErrorStatus = 400
+	switch {
+	case errors.Is(err, ErrLog):
+		return ReasonAuditError
+	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ReasonCancelled
+	}
+	switch f.Reason {
+	case ReasonOK, ReasonGateDenied, ReasonRefused, ReasonHTTPError, ReasonTransportError,
+		ReasonCancelled, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
+		return f.Reason
+	}
+	switch {
+	case f.ScriptIncomplete:
+		return ReasonScriptIncomplete
+	case f.Status >= clientErrorStatus:
+		return ReasonHTTPError
+	case outcome == OutcomeDenied:
+		return ReasonGateDenied
+	case outcome == OutcomeOK:
+		return ReasonOK
+	default:
+		return ReasonError
+	}
+}
+
+// Result records typed facts for one call. A script child uses a separate recorder.
+type Result struct {
+	mu    sync.Mutex
+	facts ResultFacts
+}
+
+// WithResult installs a fresh result recorder.
+func WithResult(ctx context.Context) (context.Context, *Result) {
+	r := &Result{}
+	return context.WithValue(ctx, resultKey, r), r
+}
+
+// MarkReason records a reason at the point where the classification is known.
+func MarkReason(ctx context.Context, reason Reason) {
+	if r, ok := ctx.Value(resultKey).(*Result); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts.Reason = reason
+	}
+}
+
+// MarkHTTP records the HTTP facts before the response is rendered by the tool.
+func MarkHTTP(ctx context.Context, status, responseBytes int, truncated bool) {
+	if r, ok := ctx.Value(resultKey).(*Result); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts.Status, r.facts.ResponseBytes, r.facts.Truncated = status, responseBytes, truncated
+	}
+}
+
+// Facts returns the facts observed so far.
+func (r *Result) Facts() ResultFacts {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.facts
+}
 
 // Scope is the per-call correlation threaded from the agent dispatch loop into
 // tools, so code_execution can stamp its inner http_request records with the

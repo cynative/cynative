@@ -271,6 +271,7 @@ func (t *apiReferenceTool) answer(ctx context.Context, res apiref.Result) string
 
 func rejected(ctx context.Context, reason string) string {
 	audit.MarkFailed(ctx)
+	audit.MarkReason(ctx, audit.ReasonRefused)
 
 	return capped(referenceOutput{Outcome: apiref.OutcomeNotFound, Reason: reason})
 }

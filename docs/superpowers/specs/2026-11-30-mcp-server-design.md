@@ -186,10 +186,9 @@ worker process is a later stage.
   `log/log.go:87`). Keep the peer's duplicate out of child processes and keep the null handle live.
   Use build-tagged shells for the descriptor operations (x/sys v0.50.0 `unix/syscall_linux.go:1870`,
   `unix/zsyscall_darwin_arm64.go:1167`, `windows/zsyscall_windows.go:2037`, `:3441`).
-- Diagnostics. Inventory, verbose output, warnings, Cobra errors and the drained pipe go through one
-  writer that applies full redaction, replaces controls and queues bounded lines. It drops on
-  overflow, so the drain never waits on the peer. Inject it into existing direct stderr callers such
-  as the audit drain notice (`internal/cli/wire_shell.go:116-121`). Go freezes other goroutines during
+- Diagnostics. Connector registration, lifecycle errors, audit notices and verbose calls emit fixed
+  events with allowlisted typed fields. The queue drops on overflow. The diagnostic pipe for SDK, Go
+  logger and child-process output drains to discard, including under `--verbose`. Go freezes other goroutines during
   a fatal panic and writes directly to descriptor 2 or the Windows standard error handle (Go
   `runtime/panic.go:1472-1498`, `:1554`, `runtime/runtime.go:232-240`, `runtime/os_windows.go:562-596`).
   The null device drops that output without waiting on the peer. `debug.SetCrashOutput` would add a
@@ -403,9 +402,12 @@ sentinel and `creditedFailures`. If `wrapUntrusted` and `escapeFence` move packa
   the inner records of a delegated `code_execution`; the CLI keeps `approved` and `approved_session`.
 - Inner sandbox records carry `ParentCallID` set to the outer `code_execution` call ID on both the attempt
   and the result record.
-- `api_reference` keeps `ungated` and `unprompted`, and its `lookup_read` and `lookup_bootstrap` children
-  are unchanged.
-- Arguments of MCP calls are always redacted (`RedactArgs: true`): no person saw them at a Cynative prompt.
+- `api_reference` keeps `ungated` and `unprompted`. Its `lookup_read` and `lookup_bootstrap`
+  children still carry the parent call ID and the host writes the lookup read's fixed `Accept` header name.
+- The shared MCP audit logger projects outer and child records. Arguments contain `"projection":"mcp/1"`
+  and selected request fields. Results contain a fixed reason and typed HTTP or script facts.
+  Lookup reads omit the response digest. Bootstrap records still settle under a hold. The research CLI
+  keeps its existing audit format. Read and canary assertions require CLI audit evidence.
 - Session ID: one per server process. Run ID: one per server process. Call ID: a fresh ID per MCP call,
   not the client's JSON-RPC id. Depth 0.
 - Set actor `mcp` on the sink (`internal/audit/audit.go:213-219`). One sink per
@@ -721,8 +723,8 @@ Work committed before the latch can still finish remotely, and its result record
   nothing after the path leaves the transport. The cost is that an ordinary redirect loses its query
   in MCP mode and the caller has to add it again.
 
-  The response dump, the sandbox, the audit record, verbose output, diagnostics and error text all get
-  the replacement. The exact URL of an eligible value goes only into per-call state that the envelope
+  The response dump, sandbox, and error text get the replacement. Audit records and diagnostics
+  use projected fields and fixed events. The exact URL of an eligible value goes only into per-call state that the envelope
   installs on the call's context, which a script's inner calls inherit (`sandbox.go:137`,
   `loop.go:69`). The state is bounded in entries and in length per URL, and a value past either bound
   is ineligible. After the size clip (`transport.go:515`) and the final redaction pass, the envelope
@@ -731,21 +733,19 @@ Work committed before the latch can still finish remotely, and its result record
 
   A script sees only the placeholder. It can print it, and the reply's list carries the URL. It can
   also pass it unchanged as the `url` of an inner `http_request` in the same call. The host resolves it
-  before the gate classifies the request, and the inner audit record holds the placeholder. The
+  before the gate classifies the request. The inner attempt's projection uses the tool arguments. The
   placeholder is not an `https` URL, so one the host does not recognize fails the transport's scheme
   rule. GitHub's download hosts are authorized `github` hosts for GET and HEAD (`github.go:92`, `:103`),
   so that follow works for them. Any other storage host is not authorized, and its URLs can only be
   fetched by the client, outside Cynative.
 
-  Everything else. In MCP mode this replaces both `Location` carve-outs, the header one (`redact.go:161`)
-  and the sandbox's (`RedactPreservingLocation`, `redact.go:112`, used at `codeexec.go:100`), so the
-  replacement is redacted like any other header value. MCP mode also adds one rule to the redactor, so
-  it applies in every pass, the audit logger's included (`audit.go:193`): a URL whose host is a
-  destination host in the table has its query and fragment replaced by the marker. The existing rules
-  know a signing value only by its key name (`rules.go:197`), so without this rule a signed URL typed
-  into a later call's arguments would keep whatever the key list misses. With it, the audit record and
-  diagnostics never hold a signing value from a table host, under any key. That includes a transport
-  error that quotes the URL a placeholder resolved to.
+  Everything else. MCP replaces both `Location` carve-outs so the replacement is redacted like
+  other header values. The MCP text redactor also replaces the query and fragment of URLs on signed
+  destination hosts in tool text. The audit projection and fixed stderr events omit URL queries,
+  fragments, and userinfo, request bodies, header values and caller-supplied header names, script
+  source, `api_reference` service, model, and operation, and upstream or result text. A value the
+  caller deliberately puts into a host or path segment can appear in audit. The projection normalizes
+  the ASCII hostname and passes the bounded path through the MCP text redactor.
 
   The tool descriptions tell the caller to follow `Location` (`httptool.go:21`, `codeexec.go:379`). The
   MCP descriptions say instead what the placeholder is, where the URL is delivered and that any other
@@ -945,10 +945,10 @@ with no script state. See the sandbox prerequisite for native execution and memo
   while the root stays live.
 - Signed URLs, on the direct path and the scripted one:
   - A listed operation whose redirect matches every field: the reply's list holds the exact URL, and the
-    response text, the audit record, verbose output and diagnostics hold the placeholder.
+    response text holds the placeholder. Audit and stderr carry the typed outcome.
   - The same response clipped at the size cap still has the whole URL in the list.
   - A listed operation whose redirect has the wrong signing shape is not eligible, and its query is
-    replaced by the marker in the reply and in the audit record. One case each: a required key missing,
+    replaced by the marker in the reply. Audit omits the query. One case each: a required key missing,
     a key outside the set, a repeated key, an empty key, an empty value, a piece with no `=`, a value
     that breaks its key's rule, a `%` that starts no hex escape, and a fragment. The same holds for a
     status, method, scheme, port, userinfo or destination host the entry does not allow, and for a
@@ -966,12 +966,12 @@ with no script state. See the sandbox prerequisite for native execution and memo
     malformed headers and trailers cannot leak raw error text in either result path, any audit
     record or diagnostics. A valid trailer with an unknown query key on an unlisted host is
     dropped. An eligible response header still reaches the client byte for byte.
-  - A signing value under a key the redactor has no rule for appears in no audit record, verbose line
-    or diagnostic, including when the URL is typed into a later call's arguments and when a transport
-    error quotes it.
+  - The projection omits query values even under unknown keys, including when a URL is typed into
+    later call arguments or a transport error quotes it. A copy of the same value in a retained path
+    segment remains visible.
   - A script prints the placeholder, and the list carries the URL. A script passes the placeholder to
-    an inner `http_request`: the request leaves with the exact URL, and the inner record holds the
-    placeholder. A placeholder the host did not issue in this call fails the scheme rule.
+    an inner `http_request`: the request leaves with the exact URL, and the inner attempt is projected
+    from the script's tool arguments. A placeholder the host did not issue in this call fails the scheme rule.
   - More eligible URLs than the per-call bound, and one longer than the length bound, are ineligible.
 - Tests of the identity validators per connector and of the tightened sanitizer (bidi and separator
   characters, redaction before clipping, the length bound), and of the instructions text, including its
@@ -983,8 +983,8 @@ with no script state. See the sandbox prerequisite for native execution and memo
     still reach the audit closer and exit.
   - A peer that closes its read end of stdout and keeps stdin open: the next reply's failed write starts
     shutdown, the audit closer runs and the process exits.
-  - `TestMCP_ProcessStreams`: an inherited child stdin reads EOF and stderr follows the bounded,
-    redacted diagnostic route. The standard Go logger follows the same route.
+  - `TestMCP_ProcessStreams`: an inherited child stdin reads EOF. Its stdout and stderr and the
+    standard Go logger are drained to discard. The peer receives only the fixed connector event.
   - `TestMCP_FatalWithFullStderr`: fill the peer stderr pipe, trigger a fatal panic, and check
     that the child exits non-zero without exposing the panic text. Run on Unix and Windows.
   - An `initialize` frame followed at once by EOF, sent while a connector probe is held open, stops

@@ -1,32 +1,24 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
+	"fmt"
 	"io"
-	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
+	"time"
 
-	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/audit"
 )
 
-// Diagnostic bounds include the newline in the line's byte budget.
+// DiagnosticLines bounds the queue. Each event line has a fixed format.
 const (
-	DiagnosticLineBytes = 4096
-	DiagnosticLines     = 64
-	AuditIncomplete     = "audit incomplete"
+	DiagnosticLines = 64
+	AuditIncomplete = "audit incomplete"
 )
 
-// Diagnostics assembles and redacts complete lines before queuing them for the peer.
+// Diagnostics queues only server-written events for the peer.
 type Diagnostics struct {
-	peer   io.Writer
-	redact func(string) string
-
-	inputMu  sync.Mutex
-	line     []byte
-	dropping bool
+	peer io.Writer
 
 	mu      sync.Mutex
 	queue   []string
@@ -34,34 +26,92 @@ type Diagnostics struct {
 	drained chan struct{}
 }
 
-// NewDiagnostics prepares a diagnostic writer separate from the protocol writer.
-func NewDiagnostics(peer io.Writer, redactLine func(string) string) *Diagnostics {
-	if redactLine == nil {
-		redactLine = redact.New().Redact
-	}
-	return &Diagnostics{
-		peer: peer, redact: redactLine,
-		line: make([]byte, 0, DiagnosticLineBytes-1), queue: make([]string, 0, DiagnosticLines),
-	}
+// NewDiagnostics prepares an event stream separate from the protocol writer.
+func NewDiagnostics(peer io.Writer) *Diagnostics {
+	return &Diagnostics{peer: peer, queue: make([]string, 0, DiagnosticLines)}
 }
 
-// Write accepts fragments and drops whole lines that exceed the staging limit.
-// It never waits for the peer to read.
-func (d *Diagnostics) Write(p []byte) (int, error) {
-	d.inputMu.Lock()
-	defer d.inputMu.Unlock()
-
-	remaining := p
-	for len(remaining) != 0 {
-		part, rest, complete := bytes.Cut(remaining, []byte{'\n'})
-		d.assemble(part, complete)
-		remaining = rest
+// Connector emits a connector inventory event. The available, warning and
+// actionable flags come from connector registration.
+func (d *Diagnostics) Connector(name string, available, warning, actionable bool) {
+	connector := connectorCode(name)
+	if connector == unrecognized {
+		return
 	}
+	var state, reason string
+	switch {
+	case available && warning:
+		state, reason = "warning", "broadened"
+	case available:
+		state, reason = "available", "ok"
+	case actionable:
+		state, reason = "unavailable", "error"
+	default:
+		state, reason = "skipped", "refused"
+	}
+	d.enqueue(fmt.Sprintf("cynative mcp: connector connector=%s state=%s reason=%s\n", connector, state, reason), false)
+}
 
+// ConnectorWarnings maps the connector hardening writer to a fixed warning
+// event. Its input bytes are discarded.
+func (d *Diagnostics) ConnectorWarnings() io.Writer {
+	return connectorWarnings{diagnostics: d}
+}
+
+type connectorWarnings struct{ diagnostics *Diagnostics }
+
+func (w connectorWarnings) Write(p []byte) (int, error) {
+	w.diagnostics.enqueue("cynative mcp: connector_warning\n", false)
 	return len(p), nil
 }
 
-// Flush waits for queued output or cancellation. A partial input line stays staged.
+// AuditDrain reports that shutdown is waiting for held audit records.
+func (d *Diagnostics) AuditDrain(bound time.Duration) {
+	d.enqueue(fmt.Sprintf("cynative mcp: audit_wait duration_ms=%d\n", bound.Milliseconds()), false)
+}
+
+// ObserveCalls adds fixed result events while preserving the shared sink and
+// its hold lifecycle. Verbose events work with or without an audit file.
+func (d *Diagnostics) ObserveCalls(sink audit.Sink) audit.Sink {
+	return &callDiagnosticSink{diagnostics: d, sink: sink}
+}
+
+type callDiagnosticSink struct {
+	diagnostics *Diagnostics
+	sink        audit.Sink
+}
+
+func (s *callDiagnosticSink) Log(rec audit.Record) error {
+	if s.sink != nil {
+		if err := s.sink.Log(rec); err != nil {
+			return err //nolint:wrapcheck // Preserve the sink's admission and latch errors.
+		}
+	}
+	if rec.Phase == audit.PhaseResult {
+		s.diagnostics.call(rec)
+	}
+	return nil
+}
+
+func (s *callDiagnosticSink) Hold() (func(), error) {
+	if holder, ok := s.sink.(audit.Holder); ok {
+		return holder.Hold() //nolint:wrapcheck // Preserve the shared sink's hold semantics.
+	}
+	return func() {}, nil
+}
+
+func (d *Diagnostics) call(rec audit.Record) {
+	tool := auditTool(rec.Tool)
+	outcome := auditOutcome(rec.Outcome)
+	result := resultProjection(rec)
+	line := fmt.Sprintf("cynative mcp: call tool=%s outcome=%s reason=%s", tool, outcome, result.Reason)
+	if result.Status != 0 {
+		line += fmt.Sprintf(" status=%d", result.Status)
+	}
+	d.enqueue(line+"\n", false)
+}
+
+// Flush waits for queued output or cancellation.
 func (d *Diagnostics) Flush(ctx context.Context) error {
 	d.mu.Lock()
 	drained := d.drained
@@ -76,37 +126,6 @@ func (d *Diagnostics) Flush(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (d *Diagnostics) assemble(part []byte, complete bool) {
-	if len(part) > DiagnosticLineBytes-1-len(d.line) {
-		d.dropping = true
-	}
-	if !d.dropping {
-		d.line = append(d.line, part...)
-	}
-	if complete {
-		if !d.dropping {
-			d.enqueue(d.safeLine(string(d.line)), false)
-		}
-		d.line = d.line[:0]
-		d.dropping = false
-	}
-}
-
-func (d *Diagnostics) safeLine(raw string) string {
-	var line strings.Builder
-	for _, r := range d.redact(raw) {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			r = ' '
-		}
-		if line.Len()+utf8.RuneLen(r) >= DiagnosticLineBytes {
-			break
-		}
-		line.WriteRune(r)
-	}
-	line.WriteByte('\n')
-	return line.String()
 }
 
 func (d *Diagnostics) enqueue(line string, deadlineNotice bool) {

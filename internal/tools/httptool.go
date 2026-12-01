@@ -216,6 +216,7 @@ func (t *httpRequestTool) validate(ctx context.Context, args string) error {
 	if t.surface == SurfaceMCP {
 		if err := schema.ValidateArguments(args, t.info.Params); err != nil {
 			audit.MarkFailed(ctx)
+			audit.MarkReason(ctx, audit.ReasonRefused)
 
 			return err
 		}

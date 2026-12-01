@@ -118,7 +118,8 @@ trigger token refreshes, catalog reads, or cluster bootstrap. Public
 `api_reference` lookups read vendor metadata. Kubernetes lookups can resolve a
 cluster, fetch its configured ClusterRole, and read its OpenAPI and version
 metadata through the connector. Pass `--verbose` to include skipped connectors
-and inner script requests in diagnostics.
+and a fixed event for each completed outer or child call. The event carries
+the tool, outcome, reason code, and HTTP status when available.
 
 MCP refuses AWS profiles that select `credential_process`, including through
 a source profile, and Google executable ADC sources. AWS and EKS also refuse
@@ -163,18 +164,48 @@ and the per-call bounds listed below.
 | Azure reference | 120-second lookup deadline, 160 MiB lookup download budget, and at most 8 concurrent downloads. Its Git listing allows 256 MiB, archive inflation 128 MiB, and individual archive entries 1 MiB. |
 | Kubernetes metadata | 120-second targeted lookup deadline. OpenAPI directory reads allow 2 MiB and 20 seconds, documents 10 MiB and 60 seconds, and version reads 64 KiB and 10 seconds. ClusterRole bodies allow 1 MiB. Shared cluster bootstrap times out after 35 seconds and lazy cloud initialization after 90 seconds. |
 | Caches | Connector metadata uses the shared disk cache with a 24-hour default TTL. Each MCP bootstrap cache keeps up to 128 successful entries. The Kubernetes reference cache holds up to 16 entries and 16 MiB total, with an 8 MiB entry limit. |
-| Diagnostics | stderr queues up to 64 lines of at most 4,096 bytes each, including the newline. Overlong lines and overflow can be dropped. The server reserves up to 100 ms to flush diagnostics at exit. stdout carries protocol only. |
+| Diagnostics | stderr queues up to 64 fixed event lines and drops overflow. The server reserves up to 100 ms to flush diagnostics at exit. stdout carries protocol only. |
 
 ## Audit and shutdown
 
 Audit is on by default. Each admitted tool call has attempt and result
-records with redacted arguments. The actor is `mcp`. Session and run IDs
+records with projected arguments marked `"projection":"mcp/1"`. The actor is `mcp`. Session and run IDs
 identify the server process, and Cynative assigns a fresh call ID independent
 of the wire ID. `delegated` means that the client sent a guarded call or the
 call was inside a delegated script. It carries neither a person's approval
 nor a chat identity. `api_reference` uses `ungated` for public metadata and
 `unprompted` for targeted metadata. Audited script and targeted lookup
 children carry their parent's call ID on both records.
+
+The projection records the tool and outcome, a recognized connector, and the
+fixed names of any supplied connector argument blocks. HTTP requests record the
+method, scheme, lowercased ASCII host, optional numeric port, path, header
+count, and whether a body was supplied. The path goes through the MCP text
+redactor and is limited to 512 bytes on a UTF-8 boundary with a truncation flag.
+Host-written lookup reads also record the fixed `Accept` header name. An
+unparseable request records only the projection version and `malformed: true`.
+
+Each result is a compact JSON object inside the audit record's `result` string.
+It carries a reason code and, when there is an HTTP response, the status,
+bounded response body byte count before rendering, and truncation flag. HTTP
+results carry the egress route when selected. A script result carries its
+progress count and whether the script ended before completion. The reason
+codes are `ok`, `gate_denied`, `refused`, `http_error`, `transport_error`,
+`cancelled`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
+
+The MCP audit and stderr omit URL queries, fragments, and userinfo, request
+bodies, header values and caller-supplied header names, script source,
+`api_reference` service, model, and operation, and upstream or result text.
+A value deliberately placed in a host or path segment can appear in the
+audit. The hostname is normalized and the path passes through the MCP
+redactor. The connector audit checker can validate projected records and
+their parent links. Its read and canary assertions require the research
+CLI's evidence.
+
+stderr carries fixed connector, connector warning, lifecycle, audit, and verbose call events.
+The server drains SDK, Go logger, and child-process output to discard it,
+including with `--verbose`. For connector and configuration details, run
+`cynative doctor` with the same `--config`.
 
 Discovery, startup probes, credential refresh, and bootstrap outside a
 targeted lookup do not have per-call records. Busy calls, SDK-level errors,

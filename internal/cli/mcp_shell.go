@@ -31,7 +31,7 @@ func openMCPStreams() (mcpStreams, error) {
 	in, out := os.Stdin, os.Stdout
 	return mcpStreams{
 		In: in, Out: out, PeerDiag: peer,
-		RouteDiagnostics: func(w io.Writer) error { return routeMCPDiagnostics(null, pipeIn, pipeOut, w) },
+		RouteDiagnostics: func() error { return routeMCPDiagnostics(null, pipeIn, pipeOut) },
 		Close:            func() error { return closeMCPFiles(pipeOut, pipeIn, peer, null) },
 	}, nil
 }
@@ -44,13 +44,13 @@ func closeMCPFiles(files ...*os.File) error {
 	return err
 }
 
-func routeMCPDiagnostics(null, pipeIn, pipeOut *os.File, w io.Writer) error {
+func routeMCPDiagnostics(null, pipeIn, pipeOut *os.File) error {
 	if err := divertMCPStderr(null); err != nil {
 		return err
 	}
 	os.Stdin, os.Stdout, os.Stderr = null, pipeOut, pipeOut //nolint:reassign // MCP owns the process streams.
 	log.SetOutput(pipeOut)
-	go func() { _, _ = io.Copy(w, pipeIn) }()
+	go func() { _, _ = io.Copy(io.Discard, pipeIn) }()
 	return nil
 }
 

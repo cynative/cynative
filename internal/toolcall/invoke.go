@@ -41,6 +41,7 @@ type Outcome struct {
 	Failures         int
 	Progress         int
 	ScriptIncomplete bool
+	Facts            audit.ResultFacts
 }
 
 // Invoke writes the attempt before running the tool and writes the result before returning a reply.
@@ -76,6 +77,7 @@ func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
 	rec.AdmissionContext = nil
 	rec.Phase, rec.Decision, rec.Outcome = audit.PhaseResult, outcome.Decision, outcome.Outcome
 	rec.Result, rec.Route = outcome.Result, outcome.Route
+	rec.Facts = outcome.Facts
 	if err := in.log(rec); err != nil {
 		return "", Outcome{}, err
 	}
@@ -168,15 +170,19 @@ func (in Invocation) runIO(ctx context.Context) (Outcome, bool, error) {
 	ctx = audit.WithScope(ctx, in.Scope)
 	ctx, failure := audit.WithFailure(ctx)
 	ctx, route := audit.WithRoute(ctx)
+	ctx, facts := audit.WithResult(ctx)
 
 	out, err := in.Tool.Run(ctx, in.Args)
 	outcome, unfenced, fatal := in.classifyRun(in.decisionLabel(decision), route.Value(), out, err)
+	outcome.Facts = facts.Facts()
 	if err != nil {
+		outcome.Facts.Reason = outcome.Facts.ReasonCode(outcome.Outcome, err)
 		return outcome, unfenced, fatal
 	}
 
 	outcome.Failures, outcome.Progress = failure.Count(), failure.Progress()
 	outcome.ScriptIncomplete = failure.ScriptIncomplete()
+	outcome.Facts.Progress, outcome.Facts.ScriptIncomplete = outcome.Progress, outcome.ScriptIncomplete
 	switch {
 	case outcome.Decision == audit.DecisionDenied:
 		outcome.Outcome = audit.OutcomeDenied

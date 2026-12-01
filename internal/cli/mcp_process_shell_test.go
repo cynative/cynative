@@ -44,20 +44,15 @@ func TestMCP_ProcessStreams(t *testing.T) {
 	p := launchMCPChild(t, mcpFixture(t, "streams"), "")
 	writeMCPFrame(t, p.in, mcpInitialize)
 	assertMCPFrame(t, p.stdout, "cynative")
-	diag := p.diagnostic(t, "fixture discovery complete")
-	for _, want := range []string{"SDK stdout", "child stdin EOF", "child stdout", "child stderr", "standard logger"} {
-		if !strings.Contains(diag, want) {
-			t.Errorf("missing %q in diagnostics %q", want, diag)
-		}
-	}
-	if strings.Contains(diag, mcpFixtureToken) || !strings.Contains(diag, "[REDACTED:") ||
-		strings.Contains(diag, "\x1b") {
-		t.Errorf("unsanitized diagnostics: %q", diag)
-	}
 	if err := p.in.Close(); err != nil {
 		t.Fatal(err)
 	}
 	p.expectExit(t, 0)
+	diag, err := io.ReadAll(p.stderr)
+	want := "cynative mcp: connector connector=github state=unavailable reason=error\n"
+	if err != nil || string(diag) != want {
+		t.Fatalf("stderr = %q, %v, want only %q", diag, err, want)
+	}
 	assertMCPNoOutput(t, p.stdout)
 }
 
@@ -287,10 +282,23 @@ func TestMCPFixture(_ *testing.T) {
 		cfg.Audit.Enabled = mode == "audit" || strings.HasPrefix(mode, "stalled-")
 		return cfg, nil
 	}
-	d.getProvidersContext = fixtureMCPDiscovery(mode)
-	d.mcpPorts.openAudit = fixtureMCPAudit(mode, marker)
+	// Other modes use test-only stderr markers to synchronize across the process boundary.
+	var fixtureDiag io.Writer
+	d.mcpPorts.openStreams = func() (mcpStreams, error) {
+		streams, err := openMCPStreams()
+		fixtureDiag = streams.PeerDiag
+		return streams, err
+	}
+	d.getProvidersContext = func(
+		ctx context.Context, cfg auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
+	) []auth.Provider {
+		return fixtureMCPDiscovery(mode, fixtureDiag)(ctx, cfg, verbose, status)
+	}
+	d.mcpPorts.openAudit = func(cfg config.Config, prov *audit.AgentProvenance, opts auditSinkOptions) (audit.Sink, func() error, error) {
+		return fixtureMCPAudit(mode, marker, fixtureDiag)(cfg, prov, opts)
+	}
 	d.newHTTPRequestTool = func([]auth.Provider, *auth.Egress, tools.Surface, *redact.Redactor) schema.InvokableTool {
-		return mcpFixtureTool{diag: d.errOut}
+		return mcpFixtureTool{diag: fixtureDiag}
 	}
 	if strings.HasPrefix(mode, "stalled-") {
 		d.mcpPorts.clock = shortMCPShutdownClock{Clock: workgate.RealClock()}
@@ -309,43 +317,46 @@ func (c shortMCPShutdownClock) AfterFunc(delay time.Duration, fn func()) workgat
 	return c.Clock.AfterFunc(delay, fn)
 }
 
-func fixtureMCPDiscovery(mode string) func(
+func fixtureMCPDiscovery(mode string, fixtureDiag io.Writer) func(
 	context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus),
 ) []auth.Provider {
-	return func(ctx context.Context, cfg auth.HardeningConfig, _ bool, _ func(auth.ConnectorStatus)) []auth.Provider {
+	return func(ctx context.Context, _ auth.HardeningConfig, _ bool, status func(auth.ConnectorStatus)) []auth.Provider {
 		switch mode {
 		case "streams":
-			runMCPStreamsFixture(ctx, cfg.Diagnostics)
+			err := runMCPStreamsFixture(ctx)
+			if err != nil {
+				panic(err)
+			}
+			status(auth.ConnectorStatus{Name: "github", Reason: mcpFixtureToken, Actionable: true})
+		case "audit":
+			status(auth.ConnectorStatus{Name: "github", Available: true})
 		case "fatal":
 			go func() { panic(mcpCrashText) }()
 			<-ctx.Done()
 		case "probe":
-			fmt.Fprintln(cfg.Diagnostics, "fixture probe started")
+			fmt.Fprintln(fixtureDiag, "fixture probe started")
 			<-ctx.Done()
 		case "stalled-probe":
-			fmt.Fprintln(cfg.Diagnostics, "fixture probe started")
+			fmt.Fprintln(fixtureDiag, "fixture probe started")
 			select {}
 		}
 		return nil
 	}
 }
 
-func runMCPStreamsFixture(ctx context.Context, diag io.Writer) {
+func runMCPStreamsFixture(ctx context.Context) error {
 	fmt.Fprintln(os.Stdout, "SDK stdout", mcpFixtureToken)
 	log.Println("standard logger", mcpFixtureToken)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPFixture$", "--", "inherited-child")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintln(diag, "inherited stream fixture failed", err)
-	}
-	// This marker is written into the same pipe after the child and the logger.
-	fmt.Fprintln(os.Stdout, "fixture discovery complete")
+	return cmd.Run()
 }
 
 func runMCPInheritedStreams() {
-	if _, err := os.Stdin.Read(make([]byte, 1)); errors.Is(err, io.EOF) {
-		fmt.Fprintln(os.Stdout, "child stdin EOF")
+	if _, err := os.Stdin.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		os.Exit(3)
 	}
+	fmt.Fprintln(os.Stdout, "child stdin EOF")
 	fmt.Fprintln(os.Stdout, "child stdout", mcpFixtureToken)
 	fmt.Fprintln(os.Stderr, "child stderr\x1b", mcpFixtureToken)
 }
@@ -372,21 +383,20 @@ func (w mcpFixtureAuditWriter) Write(p []byte) (int, error) {
 }
 
 func fixtureMCPAudit(
-	mode, marker string,
+	mode, marker string, fixtureDiag io.Writer,
 ) func(config.Config, *audit.AgentProvenance, auditSinkOptions) (audit.Sink, func() error, error) {
 	return func(_ config.Config, _ *audit.AgentProvenance, opts auditSinkOptions) (audit.Sink, func() error, error) {
 		if mode == "stalled-open" {
-			fmt.Fprintln(opts.diagnostics, "fixture audit opening")
+			fmt.Fprintln(fixtureDiag, "fixture audit opening")
 			select {}
 		}
-		fmt.Fprintln(opts.diagnostics, "fixture audit opened")
-		w := mcpFixtureAuditWriter{mode: mode, diag: opts.diagnostics}
+		w := mcpFixtureAuditWriter{mode: mode, diag: fixtureDiag}
 		l := audit.New(w, append([]audit.Option{audit.WithActor(opts.actor)}, opts.options...)...)
 		return l, l.Closer(func() error {
-			fmt.Fprintln(opts.diagnostics, "fixture audit closer")
 			if marker != "" {
 				return os.WriteFile(marker, []byte("closed\n"), 0o600)
 			}
+			fmt.Fprintln(fixtureDiag, "fixture audit closer")
 			return nil
 		}), nil
 	}
@@ -420,14 +430,14 @@ func (p *mcpChild) expectExit(t *testing.T, want int) {
 	}
 }
 
-func (p *mcpChild) diagnostic(t *testing.T, want string) string {
+func (p *mcpChild) diagnostic(t *testing.T, want string) {
 	t.Helper()
 	var all strings.Builder
 	for {
 		line, err := p.stderr.ReadString('\n')
 		all.WriteString(line)
 		if strings.Contains(line, want) {
-			return all.String()
+			return
 		}
 		if err != nil {
 			t.Fatalf("diagnostic %q missing from %q: %v", want, all.String(), err)

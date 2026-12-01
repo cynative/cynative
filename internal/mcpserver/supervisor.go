@@ -19,10 +19,11 @@ const (
 	AuditAppendTimeout = 5 * time.Second
 	WriterGrace        = 250 * time.Millisecond
 	DiagnosticFlush    = 100 * time.Millisecond
+	sessionFailedText  = "cynative mcp: session failed"
 )
 
 var (
-	errLifecycleFailure = errors.New("cynative mcp: session failed")
+	errLifecycleFailure = errors.New(sessionFailedText)
 	errAuditState       = errors.New("cynative mcp: invalid audit startup state")
 )
 
@@ -328,11 +329,11 @@ func (s *Supervisor) flushDiagnostics(expired, incomplete bool, reason error) {
 	}
 	switch {
 	case incomplete:
-		d.enqueue(d.safeLine(AuditIncomplete), true)
+		d.enqueue(AuditIncomplete+"\n", true)
 	case errors.Is(reason, audit.ErrLog):
-		d.enqueue(d.safeLine(AuditErrorText), false)
+		d.enqueue(AuditErrorText+"\n", false)
 	case reason != nil:
-		d.enqueue(d.safeLine(reason.Error()), false)
+		d.enqueue(lifecycleLine(reason)+"\n", false)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -362,12 +363,21 @@ func fixedStopReason(reason error) error {
 		return audit.ErrLog
 	}
 
-	text := reason.Error()
-	switch text {
-	case invalidFrameText, duplicateIDText, frameLimitText, inboundLimitText, pendingLimitText,
-		outboundLimitText, stdinFailedText, stdoutFailedText:
+	if text := lifecycleLine(reason); text != sessionFailedText {
 		return errors.New(text)
-	default:
-		return errLifecycleFailure
 	}
+	return errLifecycleFailure
+}
+
+func lifecycleLine(reason error) string {
+	message := reason.Error()
+	for _, line := range [...]string{
+		invalidFrameText, duplicateIDText, frameLimitText, inboundLimitText, pendingLimitText,
+		outboundLimitText, stdinFailedText, stdoutFailedText,
+	} {
+		if message == line {
+			return line
+		}
+	}
+	return sessionFailedText
 }

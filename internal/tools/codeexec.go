@@ -197,6 +197,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	if t.surface == SurfaceMCP {
 		if err := schema.ValidateArguments(argumentsInJSON, t.info.Params); err != nil {
 			audit.MarkFailed(ctx)
+			audit.MarkReason(ctx, audit.ReasonRefused)
 
 			return "Error: " + err.Error(), nil //nolint:nilerr // report the fixed rejection as a tool result.
 		}
@@ -204,6 +205,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	var args codeArgs
 	if err := t.decodeCodeArgs(argumentsInJSON, &args); err != nil {
 		audit.MarkFailed(ctx)
+		audit.MarkReason(ctx, audit.ReasonRefused)
 
 		return fmt.Sprintf("Error: invalid code_execution arguments: %v", err), nil
 	}
@@ -228,6 +230,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 			audit.MarkFailed(ctx)
 		}
 		if errors.Is(err, sandbox.ErrScript) {
+			audit.MarkReason(ctx, audit.ReasonScriptError)
 			return out, nil
 		}
 
@@ -328,6 +331,7 @@ func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newI
 		result := attempt
 		result.Phase, result.Decision = audit.PhaseResult, innerResultDecision(ctx)
 		result.Outcome, result.Result, result.Route = inner.outcome, inner.result, inner.route
+		result.Facts = inner.facts
 		if err := sink.Log(result); err != nil {
 			if hasFatal {
 				fatal.Set(err)
@@ -348,6 +352,7 @@ type innerOutcome struct {
 	outcome string
 	result  string
 	route   string
+	facts   audit.ResultFacts
 }
 
 // runInnerCall executes one inner tool under its own failure recorder so a 4xx (a
@@ -359,7 +364,9 @@ type innerOutcome struct {
 func runInnerCall(ctx context.Context, base sandbox.ToolFunc, argsJSON string) innerOutcome {
 	innerCtx, innerFail := audit.WithFailure(ctx)
 	innerCtx, innerRoute := audit.WithRoute(innerCtx)
+	innerCtx, result := audit.WithResult(innerCtx)
 	out, rerr := base(innerCtx, argsJSON)
+	facts := result.Facts()
 	for range innerFail.Count() {
 		audit.MarkFailed(ctx)
 	}
@@ -369,18 +376,20 @@ func runInnerCall(ctx context.Context, base sandbox.ToolFunc, argsJSON string) i
 
 	switch {
 	case rerr != nil:
+		facts.Reason = facts.ReasonCode(audit.OutcomeError, rerr)
 		return innerOutcome{
 			out:     out,
 			err:     rerr,
 			outcome: audit.OutcomeError,
 			result:  rerr.Error(),
 			route:   innerRoute.Value(),
+			facts:   facts,
 		}
 	case innerFail.Failed():
 		// A rejected response (4xx/5xx) — the body is still the result.
-		return innerOutcome{out: out, err: nil, outcome: audit.OutcomeError, result: out, route: innerRoute.Value()}
+		return innerOutcome{out: out, outcome: audit.OutcomeError, result: out, route: innerRoute.Value(), facts: facts}
 	default:
-		return innerOutcome{out: out, err: nil, outcome: audit.OutcomeOK, result: out, route: innerRoute.Value()}
+		return innerOutcome{out: out, outcome: audit.OutcomeOK, result: out, route: innerRoute.Value(), facts: facts}
 	}
 }
 

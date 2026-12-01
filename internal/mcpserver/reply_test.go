@@ -9,6 +9,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/cynative/cynative/internal/audit"
@@ -232,3 +233,26 @@ func TestMCP_FixedRPCMessages(t *testing.T) {
 }
 
 var _ io.Writer = writeFunc(nil)
+
+func TestMCP_ClosedBySelf(t *testing.T) {
+	t.Parallel()
+	closing := &jsonrpc.Error{Code: -32004, Message: "connection is closing"}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "own close", err: closing, want: true},
+		{name: "wrapped read failure", err: fmt.Errorf("%w: %w", closing, io.ErrUnexpectedEOF), want: false},
+		{name: "other wire code", err: &jsonrpc.Error{Code: -32603, Message: "internal"}, want: false},
+		{name: "plain error", err: io.EOF, want: false},
+		{name: "nil", err: nil, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := mcpserver.ClosedBySelf(tc.err); got != tc.want {
+				t.Fatalf("ClosedBySelf(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

@@ -123,9 +123,15 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 	// The read's failures and progress are its own: the lookup marks the call once, by its outcome.
 	rctx, _ := audit.WithFailure(ctx)
 	rctx, route := audit.WithRoute(rctx)
+	rctx, facts := audit.WithResult(rctx)
 	resp, err := m.tool.execute(rctx, args, m.tool.providers)
 	rec.Phase, rec.Decision, rec.Route = audit.PhaseResult, audit.DecisionUnprompted, route.Value()
 	rec.Outcome, rec.Result = readOutcome(resp, err)
+	rec.Facts = facts.Facts()
+	if resp != nil {
+		rec.Facts.Status, rec.Facts.ResponseBytes, rec.Facts.Truncated = resp.Status, len(resp.Body), resp.Truncated
+	}
+	rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, err)
 	if lerr := m.log(rec); lerr != nil {
 		return auth.MetadataResponse{}, lerr
 	}
@@ -247,6 +253,7 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 			rec.Outcome = audit.OutcomeError
 			rec.Result = apiref.Truncate(b.tool.egress.ScrubError(callErr).Error(), apiref.MaxReason)
 		}
+		rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, callErr)
 		// Nothing waits on this error: logChild latched it on fatal, and the Logger keeps it for the closer.
 		_ = b.tool.logChild(b.fatal, rec)
 	}, nil

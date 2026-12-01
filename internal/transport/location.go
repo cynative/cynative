@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authreq"
 	"github.com/cynative/cynative/internal/redact"
@@ -126,6 +127,7 @@ func (c *Client) send(
 	if !c.mcpResponses {
 		resp, err := client.Do(req)
 		if err != nil {
+			recordSendError(req.Context(), err)
 			return nil, fmt.Errorf("http request failed: %w", err)
 		}
 		return resp, nil
@@ -140,6 +142,7 @@ func (c *Client) send(
 	client.Transport = tr
 	resp, err := client.Do(req)
 	if err != nil {
+		recordSendError(req.Context(), err)
 		return nil, mcpResponseError(err)
 	}
 	if tr.replacement != nil {
@@ -149,6 +152,15 @@ func (c *Client) send(
 	c.redactor.RedactHeader(resp.Header)
 	resp.Status = c.redactor.Redact(resp.Status)
 	return resp, nil
+}
+
+func recordSendError(ctx context.Context, err error) {
+	switch {
+	case errors.Is(err, auth.ErrAddrNotAuthorized), errors.Is(err, auth.ErrProxyDialMismatch):
+		audit.MarkReason(ctx, audit.ReasonRefused)
+	default:
+		markRequestError(ctx, audit.ReasonTransportError, err)
+	}
 }
 
 func safeLocation(

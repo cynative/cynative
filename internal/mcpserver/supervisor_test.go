@@ -36,7 +36,7 @@ func newLifecycle(t *testing.T, setup func(*mcpserver.SupervisorConfig)) lifecyc
 	}
 	cfg := mcpserver.SupervisorConfig{
 		CancelRoot: cancel, Gate: f.gate, Exit: func(code int) { f.exit <- code },
-		Diagnostics: mcpserver.NewDiagnostics(f.diag, nil),
+		Diagnostics: mcpserver.NewDiagnostics(f.diag),
 	}
 	if setup != nil {
 		setup(&cfg)
@@ -511,7 +511,6 @@ func testDeadlineNotice(t *testing.T, stalled bool) {
 	started, release := make(chan struct{}), make(chan struct{})
 	defer closeIfOpen(release)
 	var output bytes.Buffer
-	line := make(chan string, 1)
 	var diag *mcpserver.Diagnostics
 	f := newLifecycle(t, func(cfg *mcpserver.SupervisorConfig) {
 		cfg.StartupDone = unblockStartup
@@ -521,24 +520,20 @@ func testDeadlineNotice(t *testing.T, stalled bool) {
 				<-release
 			}
 			return output.Write(p)
-		}), func(s string) string {
-			if s == mcpserver.AuditIncomplete {
-				line <- s
-				return "[" + s + "]"
-			}
-			return s
-		})
+		}))
 		cfg.Diagnostics = diag
 	})
 	mcpserver.WithSupervisorTimeouts(f.sup, mcpserver.ShutdownTimeout, mcpserver.AuditOpenTimeout,
 		mcpserver.WriterGrace, mcpserver.DiagnosticFlush)
 	f.openLogger(t, func() error { return nil })
-	writeDiagnostic(t, diag, "first\n")
+	diag.AuditDrain(time.Second)
 	<-started
-	writeDiagnostic(t, diag, strings.Repeat("queued\n", mcpserver.DiagnosticLines))
+	for range mcpserver.DiagnosticLines {
+		diag.AuditDrain(2 * time.Second)
+	}
 	start := time.Now()
 	f.sup.Stop(nil)
-	<-line
+	time.Sleep(mcpserver.ShutdownTimeout)
 	synctest.Wait()
 	if len(f.exit) != 0 || time.Since(start) != mcpserver.ShutdownTimeout {
 		t.Fatalf("exit before diagnostic window: %d after %v", len(f.exit), time.Since(start))
@@ -552,7 +547,8 @@ func testDeadlineNotice(t *testing.T, stalled bool) {
 	}
 	close(release)
 	f.expectExit(t, 1, context.DeadlineExceeded)
-	want := "first\n[" + mcpserver.AuditIncomplete + "]\n" + strings.Repeat("queued\n", mcpserver.DiagnosticLines)
+	want := "cynative mcp: audit_wait duration_ms=1000\n" + mcpserver.AuditIncomplete + "\n" +
+		strings.Repeat("cynative mcp: audit_wait duration_ms=2000\n", mcpserver.DiagnosticLines)
 	if output.String() != want {
 		t.Fatalf("reserved notice output = %q", output.String())
 	}

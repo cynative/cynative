@@ -68,6 +68,8 @@ type Record struct {
 	RedactArgs bool `json:"-"`
 	// AdmissionContext carries the caller's context for a delegated outer attempt.
 	AdmissionContext context.Context `json:"-"`
+	// Facts carries typed observations for sinks that project records.
+	Facts ResultFacts `json:"-"`
 }
 
 // Phase, Decision, Outcome and Via field values. The Route values live in
@@ -126,6 +128,7 @@ type Logger struct {
 	clock         func() time.Time
 	redactText    func(string) string
 	marshal       func(any) ([]byte, error)
+	project       func(Record) Record
 	startAppend   AppendSettlement
 	appendTimeout time.Duration
 	actor         string
@@ -165,6 +168,11 @@ func WithTextRedactor(redact func(string) string) Option {
 			l.redactText = redact
 		}
 	}
+}
+
+// WithProjection transforms each record before text redaction and marshaling.
+func WithProjection(project func(Record) Record) Option {
+	return func(l *Logger) { l.project = project }
 }
 
 // WithDrain sets how long the closer waits for records still held (Hold) before it closes the writer.
@@ -258,6 +266,9 @@ func (l *Logger) append(rec Record) error {
 	// Provenance is the Logger's to set, like Actor: a caller-supplied value is
 	// overwritten so a tool call can never forge the agent it claims to be under.
 	rec.Agent = l.agent
+	if l.project != nil {
+		rec = l.project(rec)
+	}
 	rec.Result = l.redactText(rec.Result)
 	// Approval-gated I/O arguments are verbatim — the operator saw and approved them
 	// at the prompt. Everything else (inner code_execution calls, ungated

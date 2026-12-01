@@ -23,6 +23,19 @@ const (
 	CodeAuditFailure = -32003
 )
 
+// codeConnClosing is the SDK's own code for a reply it refused because this
+// process had already closed the session.
+const codeConnClosing = -32004
+
+// ClosedBySelf reports whether a session Wait error is the SDK's bare
+// "connection is closing" error. The SDK returns it unwrapped only when our own
+// Close raced an in-flight reply; read and write failures arrive wrapped and
+// are not matched, so they still fail the session.
+func ClosedBySelf(err error) bool {
+	wire, ok := err.(*jsonrpc.Error) //nolint:errorlint // only the unwrapped error marks our own close.
+	return ok && wire.Code == codeConnClosing
+}
+
 // Default MCP request rate per second and burst.
 const (
 	DefaultRequestRate  = 16

@@ -228,6 +228,7 @@ func (c *Client) do(
 	providers []auth.Provider,
 ) (*http.Response, int, func(), error) {
 	noop := func() {}
+	audit.MarkReason(ctx, audit.ReasonRefused)
 
 	var args RequestArgs
 
@@ -285,25 +286,27 @@ func (c *Client) do(
 
 	// rawArgs is needed by AuthorizeHost, auth.Inject, and configureTransport,
 	// so it is computed once here.
-	rawArgs := json.RawMessage(arguments)
-
-	v := authreq.NewView(req, viewBody)
+	rawArgs, v := json.RawMessage(arguments), authreq.NewView(req, viewBody)
 
 	if hostErr := auth.AuthorizeHost(ctx, args.AuthProvider, v.Hostname, providers, rawArgs); hostErr != nil {
+		markRequestError(ctx, audit.ReasonRefused, hostErr)
 		return nil, 0, noop, hostErr
 	}
 
 	if actionErr := auth.AuthorizeAction(ctx, args.AuthProvider, v, providers, rawArgs); actionErr != nil {
+		markRequestError(ctx, audit.ReasonGateDenied, actionErr)
 		return nil, 0, noop, auth.ExplainUnmatched(ctx, args.AuthProvider, v, providers, actionErr)
 	}
 
 	if authErr := auth.Inject(req, args.AuthProvider, providers, rawArgs); authErr != nil {
+		markRequestError(ctx, audit.ReasonRefused, authErr)
 		return nil, 0, noop, authErr
 	}
 
 	httpClient := noRedirectClient(args.TimeoutSeconds)
 	cleanup, err := c.configureTransport(ctx, httpClient, req.URL, args.AuthProvider, providers, rawArgs)
 	if err != nil {
+		markRequestError(ctx, audit.ReasonRefused, err)
 		return nil, 0, noop, err
 	}
 
@@ -311,6 +314,7 @@ func (c *Client) do(
 	if err != nil {
 		return nil, 0, cleanup, err
 	}
+	audit.MarkReason(ctx, "")
 
 	// Post-response, advisory: lets a provider compare the response against its
 	// classification (e.g. GitHub's X-Accepted-GitHub-Permissions). No-op for
@@ -318,6 +322,10 @@ func (c *Client) do(
 	auth.AuditResponse(args.AuthProvider, authreq.NewAuditView(req), resp.Header, providers)
 
 	return resp, args.MaxResponseBodySize, cleanup, nil
+}
+
+func markRequestError(ctx context.Context, reason audit.Reason, err error) {
+	audit.MarkReason(ctx, (audit.ResultFacts{Reason: reason}).ReasonCode(audit.OutcomeError, err))
 }
 
 func noRedirectClient(timeoutSeconds int) *http.Client {
@@ -343,7 +351,7 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
-	body, ferr := formatResponse(resp, maxBytes, c.redactor, c.mcpResponses)
+	body, ferr := formatResponse(ctx, resp, maxBytes, c.redactor, c.mcpResponses)
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -368,6 +376,8 @@ func (c *Client) ExecuteStructured(
 	// from a body that was actually truncated.
 	body, err := c.readAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
+		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
+		markRequestError(ctx, audit.ReasonTransportError, err)
 		if c.mcpResponses {
 			return nil, mcpResponseError(err)
 		}
@@ -396,6 +406,7 @@ func (c *Client) ExecuteStructured(
 		redactedBody = redactedBody[:maxBytes]
 		truncated = true
 	}
+	audit.MarkHTTP(ctx, resp.StatusCode, len(redactedBody), truncated)
 
 	return &Response{
 		Status:     resp.StatusCode,
@@ -526,12 +537,14 @@ func (c *Client) tlsTransport(
 // once the body reaches EOF); then headers, trailers, and body are redacted
 // before the dump, so no credential material reaches the model.
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
-	return formatResponse(resp, maxBytes, r, false)
+	return formatResponse(context.Background(), resp, maxBytes, r, false)
 }
 
-func formatResponse(resp *http.Response, maxBytes int, r redactor, mcp bool) (string, error) {
+func formatResponse(ctx context.Context, resp *http.Response, maxBytes int, r redactor, mcp bool) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
+		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
+		markRequestError(ctx, audit.ReasonTransportError, err)
 		if mcp {
 			return "", mcpResponseError(err)
 		}
@@ -572,6 +585,7 @@ func formatResponse(resp *http.Response, maxBytes int, r redactor, mcp bool) (st
 	if truncated {
 		suffix = fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
 	}
+	audit.MarkHTTP(ctx, resp.StatusCode, min(len(redacted), maxBytes), truncated)
 
 	return strings.ToValidUTF8(string(dump), "�") + suffix, nil
 }

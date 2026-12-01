@@ -15,6 +15,7 @@ import (
 	"github.com/cynative/cynative/internal/mcpserver"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/ui"
 	"github.com/cynative/cynative/internal/workgate"
 )
 
@@ -26,7 +27,7 @@ const (
 type mcpStreams struct {
 	In               io.Reader
 	Out, PeerDiag    io.Writer
-	RouteDiagnostics func(io.Writer) error
+	RouteDiagnostics func() error
 	Close            func() error
 }
 
@@ -79,7 +80,7 @@ func newMCPCmd(d *deps) *cobra.Command {
 		RunE: func(_ *cobra.Command, _ []string) error { return d.mcp.run(d.cfg) },
 	}
 	cmd.SetFlagErrorFunc(d.rejectMCPCommand)
-	cmd.Flags().BoolVarP(&d.mcpVerbose, "verbose", "v", false, "Print tool call outputs to stderr")
+	cmd.Flags().BoolVarP(&d.mcpVerbose, "verbose", "v", false, "Emit fixed tool call events to stderr")
 	return cmd
 }
 
@@ -90,7 +91,7 @@ func (d *deps) loadMCPConfig(cmd *cobra.Command, path string) error {
 	}
 	cfg, err := d.loadConfig(path)
 	if err != nil {
-		return p.commandError(cmd, err)
+		return p.finishStartup(err)
 	}
 	d.cfg = cfg
 	return nil
@@ -101,7 +102,7 @@ func (d *deps) rejectMCPCommand(cmd *cobra.Command, reason error) error {
 	if err != nil {
 		return err
 	}
-	return p.commandError(cmd, reason)
+	return p.finishStartup(reason)
 }
 
 func (d *deps) beginMCPCommand(cmd *cobra.Command) (*mcpProcess, error) {
@@ -112,14 +113,9 @@ func (d *deps) beginMCPCommand(cmd *cobra.Command) (*mcpProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd.Root().SetErr(p.diag)
+	cmd.Root().SetErr(io.Discard)
 	d.mcp = p
 	return p, nil
-}
-
-func (p *mcpProcess) commandError(cmd *cobra.Command, err error) error {
-	cmd.PrintErrln(cmd.ErrPrefix(), err)
-	return p.finishStartup(err)
 }
 
 func (d *deps) startMCP(ctx context.Context) (*mcpProcess, error) {
@@ -130,12 +126,12 @@ func (d *deps) startMCP(ctx context.Context) (*mcpProcess, error) {
 	}
 
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	diag := mcpserver.NewDiagnostics(streams.PeerDiag, r.Redact)
-	if routeErr := streams.RouteDiagnostics(diag); routeErr != nil {
+	diag := mcpserver.NewDiagnostics(streams.PeerDiag)
+	if routeErr := streams.RouteDiagnostics(); routeErr != nil {
 		_ = streams.Close()
 		return nil, fmt.Errorf("cynative mcp: route diagnostics: %w", routeErr)
 	}
-	d.errOut = diag
+	d.errOut = io.Discard
 
 	root, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p := &mcpProcess{
@@ -175,27 +171,25 @@ func (p *mcpProcess) start(cfg config.Config) error {
 		return err
 	}
 	egress = egress.WithWorkGate(p.gate)
-	hc := connectorHardening(cfg, egress, p.diag)
-	providers, views := p.deps.renderProviders(func(onStatus func(auth.ConnectorStatus)) []auth.Provider {
-		return p.deps.getProvidersContext(p.root, hc, p.verbose, onStatus)
-	})
+	providers, views := p.discover(cfg, egress)
 	sink, err := p.supervisor.OpenAudit(p.root, func() (audit.Sink, func() error, error) {
 		return p.deps.mcpPorts.openAudit(cfg, nil, auditSinkOptions{
-			actor: mcpCommandName, diagnostics: p.diag, maxBackups: mcpAuditBackups,
+			actor: mcpCommandName, diagnostics: io.Discard, maxBackups: mcpAuditBackups,
 			options: []audit.Option{
 				audit.WithAppendSettlement(p.gate.StartAppend, mcpserver.AuditAppendTimeout),
 				audit.WithTextRedactor(p.redactor.Redact),
+				audit.WithProjection(mcpserver.ProjectAudit(p.redactor.Redact)),
+				audit.WithDrainNotice(p.diag.AuditDrain),
 			},
 		})
 	})
 	if err != nil {
 		return err
 	}
-	var verbose io.Writer
 	if p.verbose {
-		verbose = p.diag
+		sink = p.diag.ObserveCalls(sink)
 	}
-	set, err := p.deps.buildRawToolSet(providers, egress, cfg, verbose, sink, tools.SurfaceMCP, p.redactor)
+	set, err := p.deps.buildRawToolSet(providers, egress, cfg, nil, sink, tools.SurfaceMCP, p.redactor)
 	if err != nil {
 		return err
 	}
@@ -211,6 +205,16 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	}
 	p.session, err = p.deps.mcpPorts.connect(p.root, server, p.stdio)
 	return err
+}
+
+func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Provider, []ui.ConnectorView) {
+	hc := connectorHardening(cfg, egress, p.diag.ConnectorWarnings())
+	var views []ui.ConnectorView
+	providers := p.deps.getProvidersContext(p.root, hc, p.verbose, func(s auth.ConnectorStatus) {
+		views = append(views, statusToView(s))
+		p.diag.Connector(s.Name, s.Available, s.Warn, s.Actionable)
+	})
+	return providers, views
 }
 
 func (p *mcpProcess) finishStartup(err error) error {
@@ -232,8 +236,9 @@ func (p *mcpProcess) closeSession(_ context.Context) error {
 	err := p.session.wait()
 	// EOF can stop the adapter between the SDK checking the connection and
 	// writing an in-flight reply. The adapter returns ErrClosedPipe for that
-	// clean stop and latches actual stdout failures separately for Drain.
-	if errors.Is(err, io.ErrClosedPipe) {
+	// clean stop and latches actual stdout failures separately for Drain. Our
+	// own Close racing that reply surfaces as the SDK's bare closing error.
+	if errors.Is(err, io.ErrClosedPipe) || mcpserver.ClosedBySelf(err) {
 		return io.EOF
 	}
 	return err
