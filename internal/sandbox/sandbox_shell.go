@@ -25,6 +25,10 @@ func buildRuntime(s *Sandbox, funcs map[string]ToolFunc) error {
 		return err
 	}
 
+	if err := s.installConverter(); err != nil {
+		return err
+	}
+
 	statics := map[string]any{
 		"console":  map[string]any{"log": s.consoleLog, "error": s.consoleLog},
 		"xml":      map[string]any{"parse": s.xmlParse},

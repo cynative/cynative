@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/grafana/sobek"
 )
 
 // errSecretBoom is a static test sentinel whose message embeds a secret, to
@@ -215,5 +217,32 @@ func TestRunWorker_RedactedJSONStaysParseable(t *testing.T) {
 	}
 	if strings.Contains(out, "SECRET") || !strings.Contains(out, "[REDACTED]") {
 		t.Fatalf("expected redacted token, got %q", out)
+	}
+}
+
+func TestInstallConverter_ReportsSetupError(t *testing.T) {
+	t.Parallel()
+
+	s := &Sandbox{vm: sobek.New()}
+	if err := s.vm.Set("WeakSet", nil); err != nil {
+		t.Fatalf("set WeakSet: %v", err)
+	}
+
+	if err := s.installConverter(); err == nil || !strings.Contains(err.Error(), "sandbox: install converter:") {
+		t.Fatalf("installConverter: want setup error, got %v", err)
+	}
+}
+
+func TestNew_PendingLimitCoversConcurrency(t *testing.T) {
+	t.Parallel()
+
+	const concurrency = maxPendingTools + 1
+
+	s, err := New(nil, nil, testMaxOutput, concurrency, identityRedact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.pendingLimit != concurrency {
+		t.Errorf("pending limit %d, want %d", s.pendingLimit, concurrency)
 	}
 }

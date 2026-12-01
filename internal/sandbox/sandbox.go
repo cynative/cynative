@@ -9,7 +9,6 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,13 +51,15 @@ const DefaultMaxConcurrency = 16
 // Sandbox is a persistent JavaScript runtime guarded by a mutex. Build it with
 // New; drive it with Run.
 type Sandbox struct {
-	mu        sync.Mutex
-	vm        *sobek.Runtime
-	out       *bytes.Buffer
-	maxOutput int
-	verbose   io.Writer
-	redact    func(string) string
-	sem       chan struct{}
+	mu           sync.Mutex
+	vm           *sobek.Runtime
+	out          *bytes.Buffer
+	maxOutput    int
+	verbose      io.Writer
+	redact       func(string) string
+	sem          chan struct{}
+	pendingLimit int
+	converter    sobek.Callable
 
 	// funcs is retained so a runtime left unusable by an interrupted Run can be
 	// rebuilt; build is the runtime factory, defaulted branch-free to the
@@ -84,20 +85,22 @@ type Sandbox struct {
 	// pending carries worker postbacks to the loop; inFlight counts outstanding
 	// calls; workers tracks their goroutines so they all leave before Run returns.
 	// rejections holds the weak association for errors created during this run.
-	runCtx     context.Context
-	pending    chan func() error
-	done       chan struct{}
-	inFlight   int
-	workers    sync.WaitGroup
-	rejections *sobek.Object
+	runCtx          context.Context
+	pending         chan func() error
+	done            chan struct{}
+	inFlight        int
+	workers         sync.WaitGroup
+	rejections      *sobek.Object
+	converting      bool
+	outputTruncated bool
 }
 
 // New builds a sandbox whose runtime exposes console.log/console.error plus one
 // JS function per entry in funcs. verbose, when non-nil, receives a line per
-// inner tool call. maxOutput caps the bytes returned by Run; when output exceeds
-// maxOutput, the returned string is the first maxOutput bytes plus a short
-// truncation marker, so the result can slightly exceed maxOutput. redact is
-// applied to every tool result and error message at the sandbox boundary (ahead
+// inner tool call. maxOutput caps console capture and the host diagnostic
+// separately. Each section that exceeds the cap adds a truncation marker. The
+// diagnostic follows the console section. redact is applied to the final output
+// and to every tool result and error message at the sandbox boundary (ahead
 // of the verbose log, resolve, and reject) and MUST be non-nil: it is a security
 // boundary, so a nil redact is a programming error that panics on first use
 // rather than silently leaking unredacted content.
@@ -112,14 +115,15 @@ func New(
 	}
 
 	s := &Sandbox{ //nolint:exhaustruct // per-run fields are set in Run.
-		out:         &bytes.Buffer{},
-		maxOutput:   maxOutput,
-		verbose:     verbose,
-		redact:      redact,
-		sem:         make(chan struct{}, maxConcurrency),
-		funcs:       funcs,
-		build:       buildRuntime,
-		withTimeout: context.WithTimeout,
+		out:          &bytes.Buffer{},
+		maxOutput:    max(maxOutput, 0),
+		pendingLimit: max(maxPendingTools, maxConcurrency),
+		verbose:      verbose,
+		redact:       redact,
+		sem:          make(chan struct{}, maxConcurrency),
+		funcs:        funcs,
+		build:        buildRuntime,
+		withTimeout:  context.WithTimeout,
 	}
 
 	return s, s.build(s, funcs)
@@ -139,6 +143,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	}
 
 	s.out.Reset()
+	s.outputTruncated = false
 
 	runCtx, cancel := s.withTimeout(ctx, timeout)
 	defer cancel()
@@ -194,7 +199,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		suffix = ctxSuffix(ctx, timeout)
 	}
 
-	out := s.finalize(s.out.String() + suffix)
+	out := strings.ToValidUTF8(s.redact(s.finalize(s.out.String(), suffix)), "�")
 	if suffix != "" {
 		return out, ErrScript
 	}
@@ -280,20 +285,31 @@ func ctxSuffix(ctx context.Context, timeout time.Duration) string {
 	return fmt.Sprintf("\n[execution timed out after %s]", timeout)
 }
 
-// finalize truncates to maxOutput, repairs invalid UTF-8, and substitutes a
-// placeholder for empty output.
-func (s *Sandbox) finalize(out string) string {
-	if len(out) > s.maxOutput {
-		out = out[:s.maxOutput] + fmt.Sprintf("\n... [output truncated at %d bytes]", s.maxOutput)
+// finalize caps the console and diagnostic sections independently.
+func (s *Sandbox) finalize(console, suffix string) string {
+	console, consoleClipped := s.clipOutput(console)
+	suffix, suffixClipped := s.clipOutput(suffix)
+
+	if s.outputTruncated || consoleClipped {
+		console += s.truncationMarker()
 	}
-
-	out = strings.ToValidUTF8(out, "�")
-
-	if out == "" {
+	if suffixClipped {
+		suffix += s.truncationMarker()
+	}
+	if console == "" && suffix == "" {
 		return noOutputMessage
 	}
 
-	return out
+	return console + suffix
+}
+
+func (s *Sandbox) clipOutput(text string) (string, bool) {
+	text = strings.ToValidUTF8(text, "�")
+	return truncateUTF8(text, s.maxOutput), len(text) > s.maxOutput
+}
+
+func (s *Sandbox) truncationMarker() string {
+	return fmt.Sprintf("\n... [output truncated at %d bytes]", s.maxOutput)
 }
 
 // registerAll sets each entry on the runtime via set, wrapping the first failure
@@ -309,54 +325,56 @@ func registerAll(set func(name string, value any) error, entries map[string]any)
 	return nil
 }
 
-// consoleLog appends its arguments to the per-run output buffer.
+// consoleLog appends arguments with the remaining console byte budget.
 func (s *Sandbox) consoleLog(call sobek.FunctionCall) sobek.Value {
-	parts := make([]string, len(call.Arguments))
-	for i, arg := range call.Arguments {
-		parts[i] = formatValue(arg)
+	if !s.converting && !s.outputTruncated {
+		s.captureConsole(call.Arguments)
 	}
-
-	s.out.WriteString(strings.Join(parts, " "))
-	s.out.WriteByte('\n')
 
 	return sobek.Undefined()
 }
 
-// marshalArg encodes a JS value as a JSON object string. Undefined/null and
-// unmarshalable values become an empty object so tools always get valid JSON.
-func marshalArg(v sobek.Value) string {
-	if v == nil || sobek.IsUndefined(v) || sobek.IsNull(v) {
-		return emptyObject
-	}
+func (s *Sandbox) captureConsole(args []sobek.Value) {
+	for i, arg := range args {
+		if i > 0 && !s.writeConsoleByte(' ') {
+			return
+		}
+		if s.out.Len() == s.maxOutput {
+			s.outputTruncated = true
 
-	if b, err := json.Marshal(v.Export()); err == nil {
-		return string(b)
-	}
+			return
+		}
 
-	return emptyObject
-}
+		text, err := s.convert(arg, consoleConversion, s.maxOutput-s.out.Len())
+		s.out.WriteString(text)
 
-// formatValue renders a JS value for console output: strings raw, objects and
-// arrays as JSON, everything else via its JS string form.
-func formatValue(v sobek.Value) string {
-	if v == nil || sobek.IsUndefined(v) {
-		return "undefined"
-	}
+		//nolint:errorlint // These are direct sentinels or an interrupt. Do not unwrap VM errors.
+		switch err {
+		case nil:
+		case errConversionLimit:
+			s.outputTruncated = true
 
-	if sobek.IsNull(v) {
-		return "null"
-	}
-
-	switch v.Export().(type) {
-	case string:
-		return v.String()
-	case map[string]any, []any:
-		if b, err := json.Marshal(v.Export()); err == nil {
-			return string(b)
+			return
+		case errConversionFailed:
+			panic(s.hostError(err.Error()))
+		default:
+			panic(err) // A watchdog interrupt must escape through the VM.
 		}
 	}
 
-	return v.String()
+	s.writeConsoleByte('\n')
+}
+
+func (s *Sandbox) writeConsoleByte(b byte) bool {
+	if s.out.Len() == s.maxOutput {
+		s.outputTruncated = true
+
+		return false
+	}
+
+	s.out.WriteByte(b)
+
+	return true
 }
 
 // clip shortens a string to a single line for verbose logging.
