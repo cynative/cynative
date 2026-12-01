@@ -4,7 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"strings"
 	"testing"
+
+	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
 
 // tarEntry is one file (or directory) to place in a synthetic tarball.
@@ -237,5 +241,23 @@ func TestSha256Hex(t *testing.T) {
 	want := "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
 	if got != want {
 		t.Errorf("sha256Hex = %q, want %q", got, want)
+	}
+}
+
+func TestAWSArchive_OversizeEntry(t *testing.T) {
+	t.Parallel()
+
+	const entryCap = 32 << 20
+	const dir, version = "s3", "2006-03-01"
+	const path = "x/models/" + dir + "/service/" + version + "/s3.json"
+	valid := model("S3", "s3", "s3", "restXml")
+	content := valid + strings.Repeat(" ", entryCap+1-len(valid))
+	archive := makeTarGzEntries(t, []tarEntry{{name: path, content: content}})
+	_, indexErr := buildIndex(archive, "x")
+	_, extractErr := extractModel(archive, dir, version)
+	for name, err := range map[string]error{"index": indexErr, "extract": extractErr} {
+		if !errors.Is(err, ErrSmithyUnavailable) || !errors.Is(err, cloudauth.ErrBodyTooLarge) {
+			t.Errorf("%s oversized entry error = %v, want ErrSmithyUnavailable and ErrBodyTooLarge", name, err)
+		}
 	}
 }

@@ -11,8 +11,24 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
+
+const (
+	discoveryDirectoryBytes = 8 << 20
+	discoveryDocumentBytes  = 16 << 20
+	discoveryDirectoryItems = 2048
+	maxConcurrentDocFetches = 16
+)
+
+type catalogLimits struct {
+	directoryBytes int64
+	documentBytes  int64
+	items          int
+	fanout         int
+}
 
 // MethodDescriptor is the per-method Discovery info the classifier matches on.
 type MethodDescriptor struct {
@@ -77,6 +93,14 @@ func applyDefaults(cfg CatalogConfig) CatalogConfig {
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
+	}
+	if cfg.limits == (catalogLimits{}) {
+		cfg.limits = catalogLimits{
+			directoryBytes: discoveryDirectoryBytes,
+			documentBytes:  discoveryDocumentBytes,
+			items:          discoveryDirectoryItems,
+			fanout:         maxConcurrentDocFetches,
+		}
 	}
 	return cfg
 }
@@ -312,6 +336,52 @@ type fetchedDoc struct {
 	name string
 	doc  restDoc
 	ok   bool
+}
+
+type directoryItem struct {
+	Name             string `json:"name"`
+	Version          string `json:"version"`
+	DiscoveryRestURL string `json:"discoveryRestUrl"`
+}
+
+type directoryResponse struct {
+	Items []directoryItem `json:"items"`
+}
+
+// fetchCatalog validates the directory before launching any document fetches.
+func fetchCatalog(ctx context.Context, cfg CatalogConfig) (DiscoveryData, error) {
+	dir, _, err := cloudauth.GetJSON[directoryResponse](
+		ctx,
+		cfg.HTTPClient,
+		cfg.DirectoryURL,
+		cfg.limits.directoryBytes,
+	)
+	if err != nil {
+		return DiscoveryData{}, fmt.Errorf("%w: directory: %w", ErrCatalogUnavailable, err)
+	}
+	if len(dir.Items) > cfg.limits.items {
+		return DiscoveryData{}, fmt.Errorf("%w: directory exceeds %d items", ErrCatalogUnavailable, cfg.limits.items)
+	}
+	return assembleCatalog(fetchAllDocs(ctx, cfg, dir.Items))
+}
+
+// fetchAllDocs reserves a slot before launching each document fetch and joins
+// the workers before returning the results in directory order. Each worker
+// writes only its own slot. A failed document is skipped during assembly.
+func fetchAllDocs(ctx context.Context, cfg CatalogConfig, items []directoryItem) []fetchedDoc {
+	results := make([]fetchedDoc, len(items))
+	var group errgroup.Group
+	group.SetLimit(cfg.limits.fanout)
+	for i, item := range items {
+		group.Go(func() error {
+			docURL := resolveDocURL(cfg.BaseURL, item.DiscoveryRestURL)
+			doc, _, err := cloudauth.GetJSON[restDoc](ctx, cfg.HTTPClient, docURL, cfg.limits.documentBytes)
+			results[i] = fetchedDoc{name: item.Name, doc: doc, ok: err == nil}
+			return nil
+		})
+	}
+	_ = group.Wait() // Workers report failures in their result slots.
+	return results
 }
 
 // assembleCatalog merges fetched Discovery docs into DiscoveryData in input

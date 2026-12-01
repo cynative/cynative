@@ -3,17 +3,20 @@ package gcp
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
 
 // DefaultTokeninfoURL is the OAuth2 tokeninfo endpoint. //nolint:gosec // URL, not a credential.
 const DefaultTokeninfoURL = "https://oauth2.googleapis.com/tokeninfo" //nolint:gosec // URL, not a credential.
+
+const tokeninfoBytes = 1 << 20
 
 // defaultIdentityTimeout is the HTTP client timeout for the tokeninfo probe.
 const defaultIdentityTimeout = 30 * time.Second
@@ -97,7 +100,7 @@ func ProbeTokeninfo(
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	body, err := cloudauth.ReadBounded(resp.Body, tokeninfoBytes)
 	if err != nil {
 		return "", err
 	}
