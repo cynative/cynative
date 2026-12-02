@@ -34,6 +34,7 @@ one embedded Bifrost provider per run. The local `mcp` command runs the same gua
 - `mod-tidy-check` runs `go mod tidy -diff`, which fails on an untidy `go.mod` or `go.sum` without rewriting them. Run `go mod tidy` after any dependency change.
 - `catalog-check` (in `check-go`) renders `docs/agents-catalog.md` from the staged `agents/*.md` and compares it with the staged catalog, so a staged agent name or description change fails until `make generate` has run and the regenerated catalog is staged too. Both sides are raw index blobs, never the working tree. The catalog is generated; do not edit it by hand.
 - `windows-build` cross-compiles for windows/amd64 and windows/arm64. Unix-only calls need a build-tagged sibling, as in `internal/cli/tty_unix_shell.go` and `tty_other_shell.go`.
+- CI's `windows-test` job (`ci.yaml`, outside `make check`) runs `go test -race` natively on windows-latest for `./internal/cli` and `./internal/mcpserver` only, so tests there compare paths with `filepath`, never a literal `/`.
 
 ## Code style where it differs from Go defaults
 
