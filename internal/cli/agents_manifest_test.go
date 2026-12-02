@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"io/fs"
+	"path/filepath"
 	"sort"
 	"testing"
 
@@ -181,8 +182,8 @@ func TestBuiltinManifest_Catalog(t *testing.T) { //nolint:gocognit // test funct
 		if def.Source != agentcatalog.SourceBuiltin {
 			t.Errorf("Resolve(%q).Source = %v, want builtin", n, def.Source)
 		}
-		if def.Path != "built-in/"+n+".md" {
-			t.Errorf("Resolve(%q).Path = %q, want built-in/%s.md", n, def.Path, n)
+		if want := filepath.Join("built-in", n+".md"); def.Path != want {
+			t.Errorf("Resolve(%q).Path = %q, want %q", n, def.Path, want)
 		}
 	}
 }
