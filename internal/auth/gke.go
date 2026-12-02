@@ -13,6 +13,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const gkeProviderName = "gke"
@@ -49,7 +50,7 @@ var (
 // newGKEProvider constructs a GKE provider backed by the given token source,
 // defaulting the GKE-API seams to real implementations. The CA-cert fetch seam
 // is a closure over the container-service factory so both remain injectable.
-func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
+func newGKEProvider(tokenSource oauth2.TokenSource, policies ...*Egress) *gkeProvider {
 	p := &gkeProvider{
 		tokenSource:         tokenSource,
 		newContainerService: defaultGKENewContainerService,
@@ -68,7 +69,9 @@ func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
 	}
 	p.validate = (*GKEAuthArgs).validate
 	p.clusterRole = defaultClusterRole
-	p.egress = NoProxy()
+	p.bindEgress(bootstrapEgress(policies))
+	p.cluster.bind(p.egress.WorkGate())
+	p.cluster.onEvict = p.viewPolicy.invalidate
 	p.expectedPort = httpsPort // the endpoint this connector resolves is reached on the https default.
 	p.connector = gkeProviderName
 	p.refs = &kubeRefCache{}
@@ -83,21 +86,27 @@ func newGKEProvider(tokenSource oauth2.TokenSource) *gkeProvider {
 // uncancellable and could wedge the preflight; the goroutine + select makes the
 // wait honor ctx (the abandoned refresh drains into the buffered channel and the
 // goroutine exits when it finally returns).
-func tokenWithContext(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
+func tokenWithContext(
+	ctx, root context.Context, ts oauth2.TokenSource, gate *workgate.Gate,
+) (*oauth2.Token, error) {
 	type result struct {
 		tok *oauth2.Token
 		err error
 	}
 
 	ch := make(chan result, 1)
-	go func() {
-		tok, err := ts.Token()
+	if err := gate.Spawn(ctx, func() {
+		tok, err := tokenForContext(ctx, ts)
 		ch <- result{tok: tok, err: err}
-	}()
+	}); err != nil {
+		return nil, err
+	}
 
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("gke: token refresh cancelled: %w", ctx.Err())
+	case <-root.Done():
+		return nil, fmt.Errorf("gke: token refresh cancelled: %w", root.Err())
 	case r := <-ch:
 		return r.tok, r.err
 	}
@@ -142,7 +151,7 @@ func (a *GKEAuthArgs) validate() error {
 // the same Application Default Credentials as the GCP provider. The
 // args only carry CA-related fields consumed by CACertData.
 func (p *gkeProvider) InjectAuth(req *http.Request, _ authreq.ProviderArgs) error {
-	token, err := p.tokenSource.Token()
+	token, err := tokenForContext(req.Context(), p.tokenSource)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve GCP token for GKE: %w", err)
 	}
@@ -246,7 +255,7 @@ func (p *gkeProvider) AuthorizesAddr(ctx context.Context, ip netip.Addr, args au
 // the client's base transport comes from the oauth2.HTTPClient the context
 // carries (the egress policy's routed API client).
 func defaultGKENewContainerService(ctx context.Context, ts oauth2.TokenSource) (*container.Service, error) {
-	return container.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, ts)))
+	return container.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, apiADCTokenSource(ts))))
 }
 
 func defaultGKEGetCluster(

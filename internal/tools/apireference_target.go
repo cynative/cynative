@@ -113,7 +113,8 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 	scope, _ := audit.ScopeFrom(ctx)
 	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
 		SessionID: scope.SessionID, RunID: scope.RunID, CallID: m.tool.newID(), ParentCallID: scope.CallID,
-		Depth: scope.Depth, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference, Tool: audit.ToolLookupRead,
+		Depth: scope.Depth, Origin: scope.Origin, Phase: audit.PhaseAttempt,
+		Via: audit.ViaAPIReference, Tool: audit.ToolLookupRead,
 		Arguments: audit.RawArgs(args), RedactArgs: true,
 	}
 	if err := m.log(rec); err != nil {
@@ -122,9 +123,15 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 	// The read's failures and progress are its own: the lookup marks the call once, by its outcome.
 	rctx, _ := audit.WithFailure(ctx)
 	rctx, route := audit.WithRoute(rctx)
+	rctx, facts := audit.WithResult(rctx)
 	resp, err := m.tool.execute(rctx, args, m.tool.providers)
 	rec.Phase, rec.Decision, rec.Route = audit.PhaseResult, audit.DecisionUnprompted, route.Value()
 	rec.Outcome, rec.Result = readOutcome(resp, err)
+	rec.Facts = facts.Facts()
+	if resp != nil {
+		rec.Facts.Status, rec.Facts.ResponseBytes, rec.Facts.Truncated = resp.Status, len(resp.Body), resp.Truncated
+	}
+	rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, err)
 	if lerr := m.log(rec); lerr != nil {
 		return auth.MetadataResponse{}, lerr
 	}
@@ -229,7 +236,7 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 	args, _ := json.Marshal(bootstrapArgs{Connector: connector, Call: call, Target: target})
 	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
 		SessionID: b.scope.SessionID, RunID: b.scope.RunID, CallID: b.tool.newID(), ParentCallID: b.scope.CallID,
-		Depth: b.scope.Depth, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference,
+		Depth: b.scope.Depth, Origin: b.scope.Origin, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference,
 		Tool: audit.ToolLookupBootstrap, Arguments: args, RedactArgs: true,
 	}
 	if err = b.tool.logChild(b.fatal, rec); err != nil {
@@ -246,6 +253,7 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 			rec.Outcome = audit.OutcomeError
 			rec.Result = apiref.Truncate(b.tool.egress.ScrubError(callErr).Error(), apiref.MaxReason)
 		}
+		rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, callErr)
 		// Nothing waits on this error: logChild latched it on fatal, and the Logger keeps it for the closer.
 		_ = b.tool.logChild(b.fatal, rec)
 	}, nil

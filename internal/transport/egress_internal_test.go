@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authreq"
 	"github.com/cynative/cynative/internal/auth/authtest"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // connectProxy is a loopback HTTP CONNECT proxy for the tests: it records every
@@ -180,6 +182,34 @@ func TestWithEgress_NilKeepsTheDirectDefault(t *testing.T) {
 	c := NewClient(WithEgress(nil))
 	if c.egress == nil || c.egress.Route(mustTarget(t, "https://api.github.com/")).Proxied() {
 		t.Fatal("WithEgress(nil) must keep the direct default policy")
+	}
+}
+
+func TestWorkGate_GuardedTransport(t *testing.T) {
+	t.Parallel()
+
+	gate := workgate.New(t.Context(), workgate.Config{})
+	gate.Close(workgate.ErrAuditFailure)
+	client := NewClient(WithEgress(auth.NoProxy().WithWorkGate(gate)))
+
+	dialAttempts := 0
+	t.Cleanup(func() {
+		if dialAttempts != 0 {
+			t.Errorf("dial attempts = %d, want 0", dialAttempts)
+		}
+	})
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GetConn: func(string) {
+			// This fresh transport has no idle connections. Stop before it can start the dial.
+			dialAttempts++
+			t.FailNow()
+		},
+	})
+	args := `{"url":"https://guarded.test/","method":"GET","auth_provider":"loopback"}`
+	providers := []auth.Provider{&authtest.LoopbackProvider{Token: "test"}}
+	_, _, err := client.Execute(ctx, args, providers)
+	if !errors.Is(err, workgate.ErrAuditFailure) {
+		t.Fatalf("Execute error = %v, want %v", err, workgate.ErrAuditFailure)
 	}
 }
 

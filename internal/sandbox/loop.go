@@ -75,7 +75,11 @@ func (s *Sandbox) toolFunc(name string, fn ToolFunc) func(sobek.FunctionCall) so
 		}
 
 		if s.verbose != nil {
-			fmt.Fprintf(s.verbose, "\u2192 %s %s\n", name, clip(argsJSON))
+			display := argsJSON
+			if s.redactArgs {
+				display = s.redact(display)
+			}
+			fmt.Fprintf(s.verbose, "\u2192 %s %s\n", name, clip(display))
 		}
 
 		s.workers.Go(func() {

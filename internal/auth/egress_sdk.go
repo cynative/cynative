@@ -40,6 +40,10 @@ func (e *Egress) awsLoadOptions() []func(*awsconfig.LoadOptions) error {
 // produces (STS, IAM, EKS, assume-role and the credential providers) inherits
 // them, so the composition is core rather than shell.
 func (e *Egress) awsConfigOptions() []func(*awsconfig.LoadOptions) error {
+	if e.WorkGate() != nil {
+		return e.mcpAWSOptions()
+	}
+
 	return append(
 		[]func(*awsconfig.LoadOptions) error{awsconfig.WithLogger(logging.Nop{})},
 		e.awsLoadOptions()...,
@@ -47,7 +51,7 @@ func (e *Egress) awsConfigOptions() []func(*awsconfig.LoadOptions) error {
 }
 
 // azureClientOptions are the azcore client options every Azure SDK client and
-// credential gets: the resolved cloud and the routed transport. The routed
+// credential gets: the resolved cloud and the routed, charged transport. The routed
 // transport replaces azcore's default one, so azcore's Renegotiation
 // (RenegotiateFreelyAsClient), its MaxIdleConnsPerHost of 10 and its HTTP/2 ping
 // health check (ReadIdleTimeout 10s, PingTimeout 5s) do not apply, and the TLS
@@ -57,7 +61,7 @@ func (e *Egress) azureClientOptions(sdkCloud cloud.Configuration) azcore.ClientO
 	return azcore.ClientOptions{Cloud: sdkCloud, Transport: e.HTTPClient(0)}
 }
 
-// withAPIClient returns ctx carrying an unbounded routed client under the
+// withAPIClient returns ctx carrying a routed, charged client under the
 // oauth2.HTTPClient key, the base oauth2.NewClient copies for a Google API
 // client. Callers keep setting their own overall timeouts on the result.
 func (e *Egress) withAPIClient(ctx context.Context) context.Context {

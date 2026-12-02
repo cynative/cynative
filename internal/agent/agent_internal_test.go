@@ -17,6 +17,7 @@ import (
 	"github.com/cynative/cynative/internal/config"
 	"github.com/cynative/cynative/internal/metrics"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
 // --- shared test doubles (reused by loop, todos, and task tests) ---
@@ -1417,9 +1418,9 @@ func TestInvokeIO_CancelsRunningToolOnInterrupt(t *testing.T) {
 		runID: "r",
 	}
 
-	out, _, err := a.invokeIO(context.Background(), rs, tool, dispatchTC("waiter", "{}"), "C")
+	out, _, err := a.dispatch(t.Context(), rs, dispatchTC("waiter", "{}"))
 	if err != nil {
-		t.Fatalf("invokeIO error: %v", err)
+		t.Fatalf("dispatch error: %v", err)
 	}
 	if !canceled {
 		t.Error("the running tool's context was not canceled on a graceful stop")
@@ -1716,11 +1717,11 @@ func TestRun_FailureSummaryInterruptPropagates(t *testing.T) {
 func TestCreditedFailures(t *testing.T) {
 	t.Parallel()
 
-	oc := func(outcome string, failures, progress int) callOutcome {
-		return callOutcome{decision: "", outcome: outcome, result: "", failures: failures, progress: progress}
+	oc := func(outcome string, failures, progress int) toolcall.Outcome {
+		return toolcall.Outcome{Outcome: outcome, Failures: failures, Progress: progress}
 	}
 	for name, tc := range map[string]struct {
-		oc   callOutcome
+		oc   toolcall.Outcome
 		want int
 	}{
 		"explicit inner count":        {oc(audit.OutcomeError, 3, 0), 3},

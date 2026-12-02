@@ -2,14 +2,14 @@
 
 ## Design intent
 
-Cynative is designed so that it does not modify the infrastructure it
-inspects and cannot widen its own access, whatever the model does. The
-controls below are how that is enforced.
+Cynative is read-only under default connector policy. Each guarded request
+must satisfy the configured ceiling before the connector attaches credentials.
+Operators can configure ceilings that permit writes.
 
 ## Adversary
 
-The model is untrusted. Prompts, tool results and API responses are all
-attacker-influenceable. The adversary's goals: induce a write, reach a
+The model and the MCP client are untrusted. Prompts, tool arguments, tool
+results and API responses are all attacker-influenceable. The adversary's goals: induce a write, reach a
 host outside the target infrastructure, exfiltrate credentials, escape
 the sandbox.
 
@@ -21,13 +21,18 @@ credentials the operator supplies.
 1. **Model to agent** - every tool call crosses the action gate.
 2. **Sandbox to host** - scripts get the exposed tools only. No network,
    filesystem or packages.
-3. **Agent to provider** - credentials attach only after the gate
-   authorizes and the host and resolved IP are verified. When the operator
-   configures a proxy, the connection goes only to that proxy and the
-   resolved IP is verified by the proxy, not by cynative; see
-   [docs/proxy.md](../proxy.md).
-The model never holds credentials and never chooses the policy, so it
-cannot move any of these lines.
+3. **Agent to provider.** The host and action gates authorize the request
+   before the connector attaches credentials. On a direct route, the dial
+   guard checks the resolved IP when the transport connects, after credentials
+   attach and before the request is sent. When the operator configures a
+   proxy for the destination, Cynative connects only to that proxy and the
+   proxy handles destination address verification. See [docs/proxy.md](../proxy.md).
+4. **MCP client to server.** The client chooses which calls to send and
+   supplies arguments. The server owns the policy, credentials, redaction,
+   and audit. The process is the credential boundary for all chats using it.
+   Every chat shares the connector identities and ceilings, including any
+   configured write ceilings, and can receive returned data and signed URLs.
+   The client can use those URLs outside Cynative's audit.
 
 ## Controls
 
@@ -111,6 +116,22 @@ cannot move any of these lines.
   logs it itself; an SDK warning or upstream error message that echoes it is
   redacted for secrets like any other line, but its ordinary text can still
   print.
+- **MCP stop and audit.** Discovery can use credentials before calls are
+  admitted. Per-call audit covers admitted calls and their recorded children
+  and attributes them to the server process. Startup probes, credential
+  refresh, and other bootstrap have no per-call records. Use a distinct file
+  for each concurrent audit writer to avoid destructive rotation races.
+  A shutdown or audit latch stops new work commits. Work already committed
+  can still finish remotely. SDK refresh can continue through its independent
+  HTTP deadline, and opaque helper calls can continue inside their own
+  processes. MCP emits bounded, fixed stderr events and discards SDK, Go
+  logger, child-process, and runtime crash output. Its audit projection and
+  stderr omit URL queries, fragments, and userinfo, request bodies, header
+  values and caller-supplied header names, script source, `api_reference`
+  service, model, and operation, and upstream or result text. A caller can
+  deliberately place a value in a retained hostname or path segment. The audit
+  normalizes the ASCII hostname and passes the bounded path through the MCP
+  redactor. [MCP operator guide](../mcp.md)
 - **Memory and concurrency bugs** - pure Go, no cgo; the full test suite
   runs under Go's race detector.
 - **Untested paths** - 100% statement coverage enforced in CI.

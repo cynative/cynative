@@ -16,7 +16,8 @@ func (p *gkeProvider) defaultFetchView(ctx context.Context, args *GKEAuthArgs) (
 		return nil, err
 	}
 
-	token, err := tokenWithContext(ctx, p.tokenSource)
+	gate := p.egress.WorkGate()
+	token, err := tokenWithContext(ctx, gate.Root(), p.tokenSource, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +33,7 @@ func (p *gkeProvider) defaultFetchView(ctx context.Context, args *GKEAuthArgs) (
 		return nil, err
 	}
 
-	hc, err := pinnedHTTPClient(conn.caData, conn.clientCert, conn.clientKey, conn.serverName, route, control)
+	hc, err := pinnedHTTPClient(conn.caData, conn.clientCert, conn.clientKey, conn.serverName, p.egress, route, control)
 	if err != nil {
 		return nil, err
 	}

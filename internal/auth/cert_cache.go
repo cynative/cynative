@@ -2,102 +2,205 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
-// syncCache is a concurrency-safe, success-only cache for K8s bootstrap facts
-// (cluster TLS material, view policies). It uses singleflight to coalesce
-// concurrent lookups for the same key and a mutex-protected map to store
-// results. Errors are NOT cached — a transient failure will be retried on the
-// next call. Each fetch is bounded by timeout (defaulting to
-// k8sBootstrapFetchTimeout when zero): a fixed whole-operation ceiling that keeps
-// a stalled cluster endpoint from wedging the run.
+const mcpBootstrapCapacity = 128
+
+var errClusterResolutionEvicted = errors.New("k8s_hardening: cluster resolution evicted during policy fetch")
+
+// syncCache shares cache-owned Kubernetes bootstrap flights and keeps successful
+// results in insertion order when a capacity is configured.
 type syncCache[T any] struct {
-	mu      sync.Mutex
-	items   map[string]T
-	sfg     singleflight.Group
-	timeout time.Duration
+	mu       sync.Mutex
+	items    map[string]T
+	order    []string
+	flights  map[string]*bootstrapFlight[T]
+	timeout  time.Duration
+	root     context.Context
+	gate     *workgate.Gate
+	clock    workgate.Clock
+	capacity int
+	onEvict  func(string)
 }
 
-// get returns the cached value for key, or calls fetch to populate it. The fetch
-// runs at most once per key concurrently, in its own goroutine (singleflight
-// DoChan) under a cache-owned deadline (timeout) that is DETACHED from any single
-// caller's cancellation, so one caller giving up cannot cut short the shared
-// fetch for the others. Each caller then waits under its own deadline plus the
-// same timeout as a backstop: the backstop is what bounds a fetch that ignores
-// its context and blocks (e.g. an oauth2 token refresh inside a cloud SDK call),
-// which a synchronous fetch could not escape. The caller's own deadline, when
-// tighter, still wins.
-func (c *syncCache[T]) get(
-	ctx context.Context,
-	key string,
-	fetch func(ctx context.Context) (T, error),
-) (T, error) {
-	c.mu.Lock()
-	if c.items == nil {
-		c.items = make(map[string]T)
-	}
+type bootstrapFlight[T any] struct {
+	done     chan struct{}
+	ctx      context.Context
+	root     context.Context
+	now      func() time.Time
+	deadline time.Time
+	timeout  time.Duration
+	cleanup  func()
 
-	if data, ok := c.items[key]; ok {
+	// Published by closing done.
+	value T
+	err   error
+}
+
+// bind configures a cache before its provider is published.
+func (c *syncCache[T]) bind(gate *workgate.Gate) {
+	c.root = gate.Root()
+	c.gate = gate
+	if gate != nil {
+		c.capacity = mcpBootstrapCapacity
+	}
+}
+
+// get joins or starts a shared fetch. A caller leaving only ends its own wait.
+func (c *syncCache[T]) get(ctx context.Context, key string, fetch func(context.Context) (T, error)) (T, error) {
+	c.mu.Lock()
+	if value, ok := c.items[key]; ok {
 		c.mu.Unlock()
 
-		return data, nil
+		return value, nil
 	}
-
+	f := c.flights[key]
+	var err error
+	if f == nil {
+		f, err = c.startLocked(ctx, key, fetch)
+	}
 	c.mu.Unlock()
 
 	var zero T
-
-	// Return before launching the detached fetch when the caller is already
-	// cancelled: WithoutCancel would otherwise start a background cluster
-	// resolve / ClusterRole fetch for an interrupted request or probe.
-	if err := ctx.Err(); err != nil {
+	if err != nil {
 		return zero, err
 	}
-
-	timeout := c.timeout
-	if timeout == 0 {
-		timeout = k8sBootstrapFetchTimeout
-	}
-
-	ch := c.sfg.DoChan(key, func() (any, error) {
-		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		defer cancel()
-
-		return fetch(fctx)
-	})
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 
 	select {
 	case <-ctx.Done():
 		return zero, ctx.Err()
-	case <-timer.C:
-		// The fetch exceeded the cache-owned ceiling, so it is ignoring its
-		// context and still running. Forget the key so the next lookup starts a
-		// fresh fetch instead of coalescing onto the stuck one (which would make
-		// every later request for this cluster time out until it unblocks).
-		c.sfg.Forget(key)
-
-		return zero, fmt.Errorf("k8s_hardening: bootstrap fetch %q exceeded %s", key, timeout)
-	case res := <-ch:
-		if res.Err != nil {
-			return zero, res.Err
-		}
-
-		data, _ := res.Val.(T)
-
-		c.mu.Lock()
-		if _, ok := c.items[key]; !ok {
-			c.items[key] = data
-		}
-		c.mu.Unlock()
-
-		return data, nil
+	case <-f.done:
+		return f.value, f.err
 	}
+}
+
+func (c *syncCache[T]) startLocked(
+	ctx context.Context, key string, fetch func(context.Context) (T, error),
+) (*bootstrapFlight[T], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	timeout := c.timeout
+	if timeout == 0 {
+		timeout = k8sBootstrapFetchTimeout
+	}
+	root := c.root
+	if root == nil {
+		root = c.gate.Root()
+	}
+	worker, cancel := workgate.DetachedContext(ctx, root, timeout)
+	deadline, _ := worker.Deadline()
+	f := &bootstrapFlight[T]{
+		done: make(chan struct{}), ctx: worker, root: root, now: time.Now,
+		deadline: deadline, timeout: timeout,
+	}
+	if c.clock != nil {
+		f.now = c.clock.Now
+		f.deadline = f.now().Add(timeout)
+	}
+	published := make(chan struct{})
+	if err := c.gate.Spawn(ctx, func() {
+		<-published
+		value, err := fetch(worker)
+		c.finish(key, f, value, err)
+	}); err != nil {
+		cancel()
+
+		return nil, err
+	}
+	if c.flights == nil {
+		c.flights = make(map[string]*bootstrapFlight[T])
+	}
+	c.flights[key] = f
+	c.watchFlight(key, f, cancel)
+	close(published)
+
+	return f, nil
+}
+
+// watchFlight binds retirement to the owner's context. An injected clock can
+// also advance the owner deadline independently of the runtime's timer.
+func (c *syncCache[T]) watchFlight(key string, f *bootstrapFlight[T], cancel context.CancelFunc) {
+	var zero T
+	stop := context.AfterFunc(f.ctx, func() { c.finish(key, f, zero, f.ctx.Err()) })
+	f.cleanup = func() {
+		stop()
+		cancel()
+	}
+	if c.clock != nil {
+		timer := c.clock.AfterFunc(f.deadline.Sub(f.now()), func() {
+			c.finish(key, f, zero, context.DeadlineExceeded)
+		})
+		cleanup := f.cleanup
+		f.cleanup = func() {
+			timer.Stop()
+			cleanup()
+		}
+	}
+}
+
+func (c *syncCache[T]) finish(key string, f *bootstrapFlight[T], value T, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.flights[key] != f {
+		return
+	}
+	switch rootErr := f.root.Err(); {
+	case rootErr != nil:
+		err = rootErr
+	case !f.now().Before(f.deadline) || f.ctx.Err() == context.DeadlineExceeded:
+		err = fmt.Errorf("k8s_hardening: bootstrap fetch %q exceeded %s: %w", key, f.timeout, context.DeadlineExceeded)
+	}
+	if err == nil {
+		f.value = value
+		c.retain(key, value)
+	}
+	c.completeLocked(key, f, err)
+}
+
+func (c *syncCache[T]) completeLocked(key string, f *bootstrapFlight[T], err error) {
+	f.err = err
+	delete(c.flights, key)
+	f.cleanup()
+	close(f.done)
+}
+
+// invalidate drops a dependent policy and retires any fetch from the old resolution.
+func (c *syncCache[T]) invalidate(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.items, key)
+	c.order = slices.DeleteFunc(c.order, func(entry string) bool { return entry == key })
+	if f := c.flights[key]; f != nil {
+		c.completeLocked(key, f, errClusterResolutionEvicted)
+	}
+}
+
+func (c *syncCache[T]) retain(key string, value T) {
+	if c.items == nil {
+		c.items = make(map[string]T)
+	}
+	if c.capacity > 0 {
+		if len(c.order) == c.capacity {
+			evicted := c.order[0]
+			delete(c.items, evicted)
+			c.order[0] = ""
+			c.order = c.order[1:]
+			// Invalidate dependent entries before another resolution can start.
+			if c.onEvict != nil {
+				c.onEvict(evicted)
+			}
+		}
+		c.order = append(c.order, key)
+	}
+	c.items[key] = value
 }

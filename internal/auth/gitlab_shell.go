@@ -80,7 +80,7 @@ func buildProbeClient(p *gitlabProvider) (*http.Client, error) {
 		return nil, fmt.Errorf("%w: route: %w", errGitLabProbe, err)
 	}
 
-	hc, err := pinnedHTTPClient(p.caData, "", "", "", route, dialControl(p.authorizesDialIP))
+	hc, err := pinnedHTTPClient(p.caData, "", "", "", p.egress, route, dialControl(p.authorizesDialIP))
 	if err != nil {
 		return nil, fmt.Errorf("%w: build client: %w", errGitLabProbe, err)
 	}

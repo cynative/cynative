@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -44,13 +45,7 @@ starting a research session.`,
 				return nil
 			}
 
-			cfg, err := d.loadConfig(cfgFile)
-			if err != nil {
-				return err
-			}
-			d.cfg = cfg
-
-			return nil
+			return d.loadCommandConfig(cmd, cfgFile)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Changed, not agentName != "": `--agent=` must be an error rather
@@ -82,7 +77,7 @@ starting a research session.`,
 	rootCmd.Version = d.version
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
 
-	rootCmd.AddCommand(newDoctorCmd(d), newAgentsCmd(d))
+	rootCmd.AddCommand(newDoctorCmd(d), newAgentsCmd(d), newMCPCmd(d))
 
 	return rootCmd
 }
@@ -121,12 +116,33 @@ func skipsConfigLoad(cmd *cobra.Command) bool {
 
 // Execute wires the production dependencies and runs the root command.
 func Execute() error {
-	rootCmd := NewRootCmd(newDeps())
+	return executeCommand(os.Args[1:], newProcessDeps(), (*deps).wireCLI)
+}
+
+func executeCommand(args []string, d *deps, wireCLI func(*deps)) error {
+	rootCmd := NewRootCmd(d)
+	cmd, _, _ := rootCmd.Find(args)
+	if cmd.Name() != mcpCommandName {
+		wireCLI(d)
+	}
+	rootCmd.SetArgs(args)
 
 	err := rootCmd.Execute()
 	if err != nil {
 		return fmt.Errorf("command execution failed: %w", err)
 	}
 
+	return nil
+}
+
+func (d *deps) loadCommandConfig(cmd *cobra.Command, path string) error {
+	if cmd.Name() == mcpCommandName {
+		return d.loadMCPConfig(cmd, path)
+	}
+	cfg, err := d.loadConfig(path)
+	if err != nil {
+		return err
+	}
+	d.cfg = cfg
 	return nil
 }

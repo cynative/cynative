@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -21,6 +22,8 @@ import (
 	awshardening "github.com/cynative/cynative/internal/auth/aws"
 	githubhardening "github.com/cynative/cynative/internal/auth/github"
 	gitlabclass "github.com/cynative/cynative/internal/auth/gitlab"
+	k8sauthz "github.com/cynative/cynative/internal/auth/k8s"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // fakeTokenCred is a no-op azcore.TokenCredential for tests.
@@ -51,15 +54,15 @@ func wantLoudSkip(t *testing.T, out connectorOutcome) {
 // stubDeps returns a registrationDeps whose seams all succeed and whose builders
 // return non-nil stub providers. Individual tests override the fields they probe.
 func stubDeps() *registrationDeps {
-	return &registrationDeps{ //nolint:exhaustruct // posture labels default empty; scopeNotifyOut set to Discard.
-		scopeNotifyOut: io.Discard,
+	return &registrationDeps{ //nolint:exhaustruct // posture labels default empty; diagnostics set to Discard.
+		diagnostics:    io.Discard,
 		egress:         NoProxy(),
 		lookupEnv:      envFrom(nil),
 		fileExists:     func(string) bool { return false },
 		homeDir:        "/home/u",
 		tokenForHost:   func(context.Context) (string, bool, error) { return "tok", true, nil },
 		validateGithub: func(context.Context, string) (string, error) { return "@octocat", nil },
-		discoverGitLab: func(string, string) (glabCredential, error) {
+		discoverGitLab: func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 			return glabCredential{AccessToken: "glpat-x"}, nil //nolint:exhaustruct // env PAT.
 		},
 		buildGitLab: func(GitLabHardeningConfig, string, glabCredential) (*gitlabProvider, error) {
@@ -425,7 +428,7 @@ func TestRegisterKube_Outcome(t *testing.T) {
 		d.loadKube = func() (resolvedCluster, error, error) { //nolint:exhaustruct // zero cluster.
 			return resolvedCluster{}, nil, ErrNoCurrentContext
 		}
-		out := d.registerKube(false)
+		out := d.registerKube(t.Context(), false)
 		if len(out.providers) != 0 || out.visible[0] {
 			t.Fatalf("out=%+v, want quiet skip", out)
 		}
@@ -438,7 +441,7 @@ func TestRegisterKube_Outcome(t *testing.T) {
 		d.loadKube = func() (resolvedCluster, error, error) { //nolint:exhaustruct // zero cluster.
 			return resolvedCluster{}, nil, ErrNoCurrentContext
 		}
-		out := d.registerKube(false)
+		out := d.registerKube(t.Context(), false)
 		if !out.visible[0] {
 			t.Fatal("explicit KUBECONFIG no-current-context must be loud")
 		}
@@ -450,7 +453,7 @@ func TestRegisterKube_Outcome(t *testing.T) {
 		d.loadKube = func() (resolvedCluster, error, error) { //nolint:exhaustruct // zero cluster.
 			return resolvedCluster{}, nil, ErrNoCurrentContext
 		}
-		out := d.registerKube(true)
+		out := d.registerKube(t.Context(), true)
 		if !out.visible[0] {
 			t.Fatal("ambient no-current-context must be shown under --verbose")
 		}
@@ -462,7 +465,7 @@ func TestRegisterKube_Outcome(t *testing.T) {
 		d.loadKube = func() (resolvedCluster, error, error) { //nolint:exhaustruct // zero cluster.
 			return resolvedCluster{}, nil, errors.New("kubernetes: read CA: open /x")
 		}
-		out := d.registerKube(false)
+		out := d.registerKube(t.Context(), false)
 		if len(out.providers) != 0 || !out.visible[0] {
 			t.Fatalf("out=%+v, want loud skip", out)
 		}
@@ -483,7 +486,7 @@ func TestRegisterKube_Outcome(t *testing.T) {
 			d.loadKube = func() (resolvedCluster, error, error) {
 				return resolvedCluster{host: tc.host, authority: tc.authority, port: tc.port}, nil, nil
 			}
-			out := d.registerKube(false)
+			out := d.registerKube(t.Context(), false)
 			if len(out.providers) != 1 || !out.statuses[0].Available || out.statuses[0].Identity != tc.authority {
 				t.Fatalf("out=%+v, want 1 provider with identity %q", out, tc.authority)
 			}
@@ -497,7 +500,7 @@ func TestRegisterKube_Eager(t *testing.T) {
 	t.Run("build + probe success → registered", func(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
-		got := d.registerKube(false)
+		got := d.registerKube(t.Context(), false)
 		if len(got.providers) != 1 || !got.statuses[0].Available {
 			t.Fatalf("want registered, got %+v", got)
 		}
@@ -507,7 +510,7 @@ func TestRegisterKube_Eager(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
 		d.probeKube = func(context.Context, *kubernetesProvider) error { return errors.New("unreachable") }
-		got := d.registerKube(false)
+		got := d.registerKube(t.Context(), false)
 		if len(got.providers) != 0 || got.statuses[0].Available || got.visible[0] {
 			t.Fatalf("want quiet unavailable, got %+v", got)
 		}
@@ -517,7 +520,7 @@ func TestRegisterKube_Eager(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
 		d.probeKube = func(context.Context, *kubernetesProvider) error { return errors.New("unreachable") }
-		got := d.registerKube(true)
+		got := d.registerKube(t.Context(), true)
 		if len(got.providers) != 0 || got.statuses[0].Available || !got.visible[0] {
 			t.Fatalf("want loud unavailable, got %+v", got)
 		}
@@ -535,7 +538,7 @@ func TestRegisterKube_Eager(t *testing.T) {
 
 			return context.DeadlineExceeded
 		}
-		got := d.registerKube(false)
+		got := d.registerKube(t.Context(), false)
 		if calls != 2 || !got.visible[0] || got.statuses[0].Available {
 			t.Fatalf("want 2 calls + loud unavailable, got calls=%d %+v", calls, got)
 		}
@@ -550,7 +553,7 @@ func TestRegisterKube_Eager(t *testing.T) {
 
 			return nil
 		}
-		_ = d.registerKube(false)
+		_ = d.registerKube(t.Context(), false)
 		if !hasDeadline {
 			t.Fatal("probeKube must receive a deadline-bounded ctx")
 		}
@@ -562,7 +565,7 @@ func TestBoundedIdentity(t *testing.T) {
 
 	t.Run("returns fn result before timeout", func(t *testing.T) {
 		t.Parallel()
-		got := boundedIdentity(context.Background(), time.Second, func(context.Context) string { return "id" })
+		got := boundedIdentity(t.Context(), nil, time.Second, func(context.Context) string { return "id" })
 		if got != "id" {
 			t.Errorf("got %q, want id", got)
 		}
@@ -571,7 +574,7 @@ func TestBoundedIdentity(t *testing.T) {
 	t.Run("returns empty when fn outruns the timeout", func(t *testing.T) {
 		t.Parallel()
 		// fn ignores ctx and sleeps past the 1ms bound → boundedIdentity must not wait.
-		got := boundedIdentity(context.Background(), time.Millisecond, func(context.Context) string {
+		got := boundedIdentity(t.Context(), nil, time.Millisecond, func(context.Context) string {
 			time.Sleep(50 * time.Millisecond)
 
 			return "late"
@@ -716,7 +719,7 @@ func TestGitlabOutcome_Skips(t *testing.T) {
 	t.Run("absent token → empty outcome (quiet)", func(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
-		d.discoverGitLab = func(string, string) (glabCredential, error) {
+		d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 			return glabCredential{}, nil //nolint:exhaustruct // absent.
 		}
 		got := d.gitlabOutcome(context.Background(), GitLabHardeningConfig{}, false) //nolint:exhaustruct // zero cfg.
@@ -729,7 +732,7 @@ func TestGitlabOutcome_Skips(t *testing.T) {
 	// token (non-transient) all yield a loud, visible, unavailable skip.
 	loudCases := map[string]func(*registrationDeps){
 		"discovery error": func(d *registrationDeps) {
-			d.discoverGitLab = func(string, string) (glabCredential, error) {
+			d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 				return glabCredential{}, errors.New("parse glab config") //nolint:exhaustruct // err.
 			}
 		},
@@ -819,7 +822,7 @@ func TestGitlabOutcome_HostAdmissionPrecedesDiscovery(t *testing.T) {
 			d := stubDeps()
 
 			discovered := false
-			d.discoverGitLab = func(string, string) (glabCredential, error) {
+			d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 				discovered = true
 
 				return glabCredential{AccessToken: "glpat-x"}, nil //nolint:exhaustruct // env PAT.
@@ -854,9 +857,19 @@ func TestGitlabOutcome_AdmittedHostStillDiscovers(t *testing.T) {
 	t.Parallel()
 
 	d := stubDeps()
+	ctx := t.Context()
+	gate := workgate.New(ctx, workgate.Config{})
+	d.egress = d.egress.WithWorkGate(gate)
+	d.discoverGitLab = func(caller context.Context, loginHost, apiHost string, gotGate *workgate.Gate) (glabCredential, error) {
+		if caller != ctx || gotGate != gate || loginHost != "gitlab.internal" || apiHost != "api.gitlab.internal:8443" {
+			t.Fatalf("glab discovery passed unexpected caller, gate or host: %q %q", loginHost, apiHost)
+		}
+
+		return glabCredential{AccessToken: "fixture"}, nil
+	}
 	//nolint:exhaustruct // the two hosts are the whole configuration under test.
 	cfg := GitLabHardeningConfig{Host: "gitlab.internal:8443", APIHost: "api.gitlab.internal:8443"}
-	got := d.gitlabOutcome(context.Background(), cfg, false)
+	got := d.gitlabOutcome(ctx, cfg, false)
 
 	if len(got.providers) != 1 || !got.statuses[0].Available {
 		t.Fatalf("want an available gitlab provider, got %+v", got)
@@ -1061,7 +1074,7 @@ func TestRegisterAWS_StartupScopeDegrade_Notifies(t *testing.T) {
 		}, nil //nolint:exhaustruct // mode+reason.
 	}
 	var buf bytes.Buffer
-	d.scopeNotifyOut = &buf
+	d.diagnostics = &buf
 
 	out := d.registerAWS(context.Background(), true)
 
@@ -1114,4 +1127,105 @@ func TestRegisterAzure_Validation(t *testing.T) {
 			t.Errorf("posture = %q, want it to contain %q", got, "Reader ("+wantGUID+")")
 		}
 	})
+}
+
+func TestRegistration_DetachedProbes(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		rootCtx, cancelRoot := context.WithCancel(t.Context())
+		defer cancelRoot()
+		root := &TestBootstrapRoot{Context: rootCtx}
+		gate := workgate.New(root, workgate.Config{DetachedSlots: 1})
+		worker := make(chan context.Context, 1)
+		release := make(chan struct{})
+		defer close(release)
+		identity := make(chan string, 1)
+		go func() {
+			identity <- boundedIdentity(t.Context(), gate, time.Minute, func(ctx context.Context) string {
+				worker <- ctx
+				<-release
+
+				return "late identity"
+			})
+		}()
+		probe := <-worker
+		md := awaitMetadata(t.Context(), gate, func(context.Context) metadataOutcome {
+			t.Error("metadata probe launched at capacity")
+
+			return metadataOutcome{}
+		})
+		if md.ok || !strings.Contains(md.reason, workgate.ErrDetachedBusy.Error()) {
+			t.Fatalf("metadata probe at capacity = %+v", md)
+		}
+		if root.Callbacks.Load() != 1 {
+			t.Fatal("metadata refusal retained its root callback")
+		}
+		cancelRoot()
+		if id := <-identity; id != "" || !errors.Is(probe.Err(), context.Canceled) {
+			t.Fatalf("root cancellation returned %q with worker context %v", id, probe.Err())
+		}
+		if err := gate.Wait(root); !errors.Is(err, context.Canceled) {
+			t.Fatalf("identity worker released its slot before returning: %v", err)
+		}
+	})
+}
+
+func TestRegisterKube_ProbeUsesDiscoveryContext(t *testing.T) {
+	t.Parallel()
+
+	type valueKey struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), valueKey{}, "discovery"))
+	defer cancel()
+	d := stubDeps()
+	d.probeKube = func(probe context.Context, _ *kubernetesProvider) error {
+		cancel()
+		if probe.Value(valueKey{}) != "discovery" || !errors.Is(probe.Err(), context.Canceled) {
+			t.Error("probe did not inherit discovery context values and cancellation")
+		}
+
+		return probe.Err()
+	}
+	if out := d.registerKube(ctx, true); len(out.providers) != 0 {
+		t.Fatal("kubeconfig probe registered a provider after cancellation")
+	}
+}
+
+func TestRegistration_WorkGateOwners(t *testing.T) {
+	t.Parallel()
+
+	root, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := workgate.New(root, workgate.Config{})
+	var diagnostics bytes.Buffer
+	deps := buildRegistrationDeps(HardeningConfig{
+		Egress: NoProxy().WithWorkGate(gate), Diagnostics: &diagnostics,
+	})
+	awsProvider, eks := deps.buildAWS(aws.Config{}, nil)
+	gcpProvider, gke := deps.buildGCP(&google.Credentials{})
+	azureProvider, aks := deps.buildAzure(nil)
+	kube := deps.buildKube(resolvedCluster{})
+
+	for _, owner := range []*lazyInit{&awsProvider.lazyInit, &gcpProvider.lazyInit, &azureProvider.lazyInit} {
+		if owner.root != root {
+			t.Error("lazy initializer has the wrong root")
+		}
+	}
+	checkCache := func(name string, cacheRoot context.Context, cacheGate *workgate.Gate, capacity int) {
+		t.Helper()
+		if cacheGate != gate || cacheRoot != root || capacity != 128 {
+			t.Errorf("%s cache root %v, gate %p, capacity %d", name, cacheRoot, cacheGate, capacity)
+		}
+	}
+	checkCache("eks resolution", eks.cluster.root, eks.cluster.gate, eks.cluster.capacity)
+	checkCache("gke resolution", gke.cluster.root, gke.cluster.gate, gke.cluster.capacity)
+	checkCache("aks credentials", aks.creds.root, aks.creds.gate, aks.creds.capacity)
+	for name, policy := range map[string]*syncCache[*k8sauthz.ViewPolicy]{
+		"eks": &eks.viewPolicy, "gke": &gke.viewPolicy, "aks": &aks.viewPolicy, "kubernetes": &kube.viewPolicy,
+	} {
+		checkCache(name+" ClusterRole", policy.root, policy.gate, policy.capacity)
+	}
+	if deps.diagnostics != &diagnostics {
+		t.Error("registration did not retain the configured diagnostic writer")
+	}
 }

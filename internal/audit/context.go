@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -15,7 +16,100 @@ const (
 	fatalKey
 	failureKey
 	routeKey
+	resultKey
 )
+
+// Reason is a fixed result classification for a projected audit record.
+type Reason string
+
+const (
+	ReasonOK               Reason = "ok"
+	ReasonGateDenied       Reason = "gate_denied"
+	ReasonRefused          Reason = "refused"
+	ReasonHTTPError        Reason = "http_error"
+	ReasonTransportError   Reason = "transport_error"
+	ReasonCancelled        Reason = "cancelled"
+	ReasonScriptError      Reason = "script_error"
+	ReasonScriptIncomplete Reason = "script_incomplete"
+	ReasonAuditError       Reason = "audit_error"
+	ReasonError            Reason = "error"
+)
+
+// ResultFacts is the source data for the projected result. Status zero means
+// that no HTTP response was observed.
+type ResultFacts struct {
+	Reason           Reason
+	Status           int
+	ResponseBytes    int
+	Truncated        bool
+	Progress         int
+	ScriptIncomplete bool
+}
+
+// ReasonCode returns a closed reason code from the outcome and recorded facts.
+func (f ResultFacts) ReasonCode(outcome string, err error) Reason {
+	const clientErrorStatus = 400
+	switch {
+	case errors.Is(err, ErrLog):
+		return ReasonAuditError
+	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ReasonCancelled
+	}
+	switch f.Reason {
+	case ReasonOK, ReasonGateDenied, ReasonRefused, ReasonHTTPError, ReasonTransportError,
+		ReasonCancelled, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
+		return f.Reason
+	}
+	switch {
+	case f.ScriptIncomplete:
+		return ReasonScriptIncomplete
+	case f.Status >= clientErrorStatus:
+		return ReasonHTTPError
+	case outcome == OutcomeDenied:
+		return ReasonGateDenied
+	case outcome == OutcomeOK:
+		return ReasonOK
+	default:
+		return ReasonError
+	}
+}
+
+// Result records typed facts for one call. A script child uses a separate recorder.
+type Result struct {
+	mu    sync.Mutex
+	facts ResultFacts
+}
+
+// WithResult installs a fresh result recorder.
+func WithResult(ctx context.Context) (context.Context, *Result) {
+	r := &Result{}
+	return context.WithValue(ctx, resultKey, r), r
+}
+
+// MarkReason records a reason at the point where the classification is known.
+func MarkReason(ctx context.Context, reason Reason) {
+	if r, ok := ctx.Value(resultKey).(*Result); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts.Reason = reason
+	}
+}
+
+// MarkHTTP records the HTTP facts before the response is rendered by the tool.
+func MarkHTTP(ctx context.Context, status, responseBytes int, truncated bool) {
+	if r, ok := ctx.Value(resultKey).(*Result); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts.Status, r.facts.ResponseBytes, r.facts.Truncated = status, responseBytes, truncated
+	}
+}
+
+// Facts returns the facts observed so far.
+func (r *Result) Facts() ResultFacts {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.facts
+}
 
 // Scope is the per-call correlation threaded from the agent dispatch loop into
 // tools, so code_execution can stamp its inner http_request records with the
@@ -26,6 +120,8 @@ type Scope struct {
 	Depth     int
 	// CallID is the dispatch loop's call ID for the tool call, so a tool's child records can name their parent.
 	CallID string
+	// Origin identifies the invoking surface on both outer and child records.
+	Origin string
 }
 
 // WithScope attaches s to ctx.
@@ -52,6 +148,8 @@ type Decision struct {
 	// Unprompted is set by an ungated tool whose call could use a connector's
 	// credentials for metadata reads (a targeted api_reference lookup).
 	Unprompted bool
+	// Delegated is set when the MCP client sent the outer call.
+	Delegated bool
 }
 
 // WithDecision installs a fresh Decision recorder on ctx and returns it.
@@ -94,6 +192,13 @@ func SessionApproved(ctx context.Context) bool {
 	d, ok := ctx.Value(decisionKey).(*Decision)
 
 	return ok && d.Session
+}
+
+// Delegated reports whether the decision recorder marks a call sent by an MCP client.
+func Delegated(ctx context.Context) bool {
+	d, ok := ctx.Value(decisionKey).(*Decision)
+
+	return ok && d.Delegated
 }
 
 // Fatal latches the first fatal inner audit-write error so code_execution.Run
@@ -142,8 +247,9 @@ func (f *Fatal) Err() error {
 // safely (the count is atomic) and the dispatch loop can credit each one to the
 // consecutive-failure halt instead of collapsing them into a single increment.
 type Failure struct {
-	count    atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
-	progress atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
+	count      atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
+	progress   atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
+	incomplete atomic.Bool
 }
 
 // WithFailure installs a fresh Failure recorder on ctx and returns it.
@@ -175,6 +281,16 @@ func MarkProgress(ctx context.Context) {
 		f.progress.Add(1)
 	}
 }
+
+// MarkScriptIncomplete records that a script ended before completing, even if it made progress.
+func MarkScriptIncomplete(ctx context.Context) {
+	if f, ok := ctx.Value(failureKey).(*Failure); ok {
+		f.incomplete.Store(true)
+	}
+}
+
+// ScriptIncomplete reports whether the script ended before completing.
+func (f *Failure) ScriptIncomplete() bool { return f.incomplete.Load() }
 
 // Failed reports whether the call was marked failed at least once.
 func (f *Failure) Failed() bool { return f.count.Load() > 0 }

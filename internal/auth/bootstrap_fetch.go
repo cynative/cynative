@@ -47,7 +47,7 @@ const (
 // ClusterRole bootstrap fetch.
 func newGithubOpenAPIFetcher(e *Egress) func(ctx context.Context) ([]byte, error) {
 	return newBootstrapSpecFetcher(
-		buildBootstrapFetchClient(githubFetchTimeout, e.Route(mustURL(githubOpenAPIURL))),
+		e.bootstrapSpecClient(githubFetchTimeout, githubOpenAPIURL),
 		githubOpenAPIURL, githubFetchAccept, "github_hardening",
 	)
 }
@@ -72,9 +72,17 @@ func newGitLabOpenAPIRefFetcher(e *Egress, ref string) func(ctx context.Context)
 	url := gitlabOpenAPIRefURL(ref)
 
 	return newBootstrapSpecFetcher(
-		buildBootstrapFetchClient(gitlabFetchTimeout, e.Route(mustURL(url))),
+		e.bootstrapSpecClient(gitlabFetchTimeout, url),
 		url, "", "gitlab_hardening",
 	)
+}
+
+// bootstrapSpecClient applies the gate after the dedicated client is configured.
+func (e *Egress) bootstrapSpecClient(timeout time.Duration, target string) *http.Client {
+	client := buildBootstrapFetchClient(timeout, e.Route(mustURL(target)))
+	client.Transport = e.ChargeHTTP(client.Transport)
+
+	return client
 }
 
 // bootstrapDialAuthorizer denies dials to internal IPs (loopback/link-local/

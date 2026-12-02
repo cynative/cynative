@@ -3,11 +3,14 @@ package azure
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // fakeCred is a minimal azcore.TokenCredential: it returns token, or err if set.
@@ -63,4 +66,51 @@ func TestUnavailableOnErrorLetsChainContinue(t *testing.T) {
 	if got.Token != "operator-token" {
 		t.Errorf("Token = %q, want operator-token (chain must fall through past wrapped failure)", got.Token)
 	}
+}
+
+// TestDeveloperCredentialHoldsTheGate pins opaque SDK work through return.
+func TestDeveloperCredentialHoldsTheGate(t *testing.T) {
+	t.Parallel()
+
+	gate := workgate.New(t.Context(), workgate.Config{})
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+
+	cred := developerCredential{gate: gate, inner: developerTokenFunc(func() azcore.AccessToken {
+		close(started)
+		<-finish
+
+		return azcore.AccessToken{Token: "fixture"}
+	})}
+	results := make(chan error, 1)
+	go func() {
+		_, err := cred.GetToken(t.Context(), policy.TokenRequestOptions{})
+		results <- err
+	}()
+	<-started
+	gate.Close(workgate.ErrAuditFailure)
+	if _, err := cred.GetToken(t.Context(), policy.TokenRequestOptions{}); !errors.Is(err, workgate.ErrAuditFailure) {
+		t.Fatalf("closed credential acquisition returned %v", err)
+	}
+
+	wait, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := gate.Wait(wait); !errors.Is(err, context.Canceled) {
+		t.Fatalf("active credential released early: %v", err)
+	}
+	release()
+	if err := <-results; err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type developerTokenFunc func() azcore.AccessToken
+
+func (f developerTokenFunc) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return f(), nil
 }

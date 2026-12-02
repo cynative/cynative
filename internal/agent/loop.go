@@ -11,6 +11,7 @@ import (
 
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
 // interruptPollInterval is how often a long blocking dispatch (a running
@@ -135,7 +136,7 @@ const truncatedCallsDirective = "Your previous response hit the output limit mid
 const truncatedCallsNotice = "\n⚠️  The response was cut off at the model's output limit; " +
 	"its tool calls were not run."
 
-// deniedInterruptResult is the model-facing message returned by invokeIO when the
+// deniedInterruptResult is the model-facing message returned by dispatch when the
 // operator interrupted before the tool was dispatched; it matches the unframed
 // denial convention (trusted host/user signal, not untrusted tool output).
 const deniedInterruptResult = "Tool not run: the operator interrupted the turn."
@@ -221,7 +222,7 @@ func (a *Agent) run(ctx context.Context, rs *runState, turn []*schema.Message, m
 
 		// Cancel a hung/slow model call on the first graceful stop, so a one-shot is
 		// not stuck for the provider timeout waiting on Generate; the
-		// poll mirrors invokeIO's in-flight cancellation.
+		// poll mirrors the dispatch's in-flight cancellation.
 		gctx, gcancel := context.WithCancel(ctx)
 		gstop := a.cancelOnInterrupt(gcancel, interruptPollInterval)
 		gen, err := a.model.Generate(gctx, turn, a.tools.infos)
@@ -525,61 +526,32 @@ func (a *Agent) cancelOnInterrupt(cancel context.CancelFunc, poll time.Duration)
 	}
 }
 
-// callOutcome is the audit-facing classification of one tool call.
-type callOutcome struct {
-	decision string
-	outcome  string
-	result   string
-	// failures counts the no-progress sub-outcomes inside this call: for an I/O tool
-	// it is the failure recorder's count, so a code_execution script's N failed inner
-	// http_request calls each credit the consecutive-failure halt (0 for an OK/scoped call).
-	failures int
-	// progress counts the useful sub-outcomes (sub-4xx responses); when > 0 the call made
-	// progress, so a mixed-success fan-out resets the streak instead of halting.
-	progress int
-	// route is the egress route the http_request selected (audit.RouteDirect or
-	// RouteProxy), empty when never selected.
-	route string
-}
-
-// dispatch records an attempt, runs the tool, records the result, and returns the
-// model-facing result, the no-progress failure count to credit, and any fatal error. A
-// non-nil error is always a fatal audit-write failure (wrapped with audit.ErrLog) and
-// aborts the run; ordinary tool errors ride in the result string. The count is the
-// recorder's failure tally (so a code_execution script's N failed inner calls each
-// count), floored at 1 for any non-OK outcome — but zero when the call also made useful
-// progress, so a mixed-success fan-out resets the streak instead of halting.
+// dispatch audits the tool call and returns the no-progress failures to credit.
 func (a *Agent) dispatch(ctx context.Context, rs *runState, tc schema.ToolCallBlock) (string, int, error) {
 	callID := ""
 	if a.newID != nil {
 		callID = a.newID()
 	}
-	args := audit.RawArgs(tc.Arguments)
-	// Arguments are verbatim only for approval-gated I/O tools (shown at the prompt);
-	// orchestration and unknown tools are never approval-shown, so redact theirs.
-	redactArgs := !a.approvalShown(tc.Name)
-
-	if err := a.audited(audit.Record{ //nolint:exhaustruct // attempt carries no decision/outcome/result.
-		SessionID: a.sessionID, RunID: rs.runID, CallID: callID, Depth: rs.depth,
-		Phase: audit.PhaseAttempt, Tool: tc.Name, Arguments: args, RedactArgs: redactArgs,
-	}); err != nil {
+	t := a.tools.tools[tc.Name]
+	in := toolcall.Invocation{
+		Sink: a.audit, Scope: audit.Scope{SessionID: a.sessionID, RunID: rs.runID, Depth: rs.depth, CallID: callID},
+		Tool: t, Name: tc.Name, Args: tc.Arguments, RedactArgs: !a.approvalShown(tc.Name),
+		DeniedResult: a.deniedResult, PrepareDeniedResult: deniedInterruptResult,
+	}
+	switch scoped, ok := t.(runScopedTool); {
+	case ok:
+		in.ScopedRun = func(ctx context.Context, args string) (string, error) {
+			return scoped.runScoped(ctx, rs, args)
+		}
+	case t != nil:
+		in.Prepare = a.prepareIO
+	}
+	reply, outcome, err := toolcall.Invoke(ctx, in)
+	if err != nil {
 		return "", 0, err
 	}
 
-	ret, oc, fatal := a.invoke(ctx, rs, tc, callID)
-	if fatal != nil {
-		return "", 0, fatal
-	}
-
-	if err := a.audited(audit.Record{ //nolint:exhaustruct // Via unused for outer calls.
-		SessionID: a.sessionID, RunID: rs.runID, CallID: callID, Depth: rs.depth,
-		Phase: audit.PhaseResult, Tool: tc.Name, Arguments: args, RedactArgs: redactArgs,
-		Decision: oc.decision, Outcome: oc.outcome, Result: oc.result, Route: oc.route,
-	}); err != nil {
-		return "", 0, err
-	}
-
-	return ret, creditedFailures(oc), nil
+	return reply, creditedFailures(outcome), nil
 }
 
 // creditedFailures is how many no-progress failures to add to the consecutive-failure
@@ -587,14 +559,14 @@ func (a *Agent) dispatch(ctx context.Context, rs *runState, tc schema.ToolCallBl
 // so a denial or a Go error (which records no count) still counts. It is ZERO when the
 // call also made useful progress (a sub-4xx response) — a mixed-success code_execution
 // fan-out is not a stuck streak — and zero for a plain OK call.
-func creditedFailures(oc callOutcome) int {
-	if oc.progress > 0 {
+func creditedFailures(oc toolcall.Outcome) int {
+	if oc.Progress > 0 {
 		return 0
 	}
-	if oc.failures > 0 {
-		return oc.failures
+	if oc.Failures > 0 {
+		return oc.Failures
 	}
-	if oc.outcome != audit.OutcomeOK {
+	if oc.Outcome != audit.OutcomeOK {
 		return 1
 	}
 
@@ -621,152 +593,20 @@ func (a *Agent) approvalShown(name string) bool {
 	return !scoped && !ungated
 }
 
-// ungatedIOTool is implemented by I/O tools registered without the approval
-// decorator (api_reference): they run through invokeIO for fencing and failure
-// accounting, but no operator approved them.
+// ungatedIOTool is implemented by I/O tools registered without the approval decorator (api_reference).
 type ungatedIOTool interface{ UngatedIO() }
 
-// audited logs rec when a sink is configured; a nil sink is a no-op.
-func (a *Agent) audited(rec audit.Record) error {
-	if a.audit == nil {
-		return nil
-	}
-
-	return a.audit.Log(rec)
-}
-
-// invoke runs one tool call and classifies it. The returned error is non-nil
-// only for a fatal audit-write failure surfaced by a tool (errors.Is ErrLog);
-// every other tool failure is folded into the result string.
-func (a *Agent) invoke(
-	ctx context.Context, rs *runState, tc schema.ToolCallBlock, callID string,
-) (string, callOutcome, error) {
-	t, ok := a.tools.tools[tc.Name]
-	if !ok {
-		msg := fmt.Sprintf("Error: unknown tool %q.", tc.Name)
-
-		return msg, callOutcome{decision: audit.DecisionUngated, outcome: audit.OutcomeError, result: msg}, nil
-	}
-
-	if rst, scoped := t.(runScopedTool); scoped {
-		return a.invokeScoped(ctx, rs, rst, tc)
-	}
-
-	return a.invokeIO(ctx, rs, t, tc, callID)
-}
-
-// invokeScoped runs an in-package orchestration tool (write_todos, task,
-// verify_findings); these are never approval-gated, so the decision is "ungated".
-func (a *Agent) invokeScoped(
-	ctx context.Context, rs *runState, rst runScopedTool, tc schema.ToolCallBlock,
-) (string, callOutcome, error) {
-	out, err := rst.runScoped(ctx, rs, tc.Arguments)
-	if err != nil {
-		// A fatal audit failure inside a task sub-run must abort the parent run too;
-		// it must not be folded into the transcript like an ordinary tool error.
-		if errors.Is(err, audit.ErrLog) {
-			return "", callOutcome{}, err //nolint:exhaustruct // fatal path ignores callOutcome.
-		}
-		msg := fmt.Sprintf("Error executing tool %q: %v", tc.Name, err)
-
-		return msg, callOutcome{decision: audit.DecisionUngated, outcome: audit.OutcomeError, result: msg}, nil
-	}
-
-	return out, callOutcome{decision: audit.DecisionUngated, outcome: audit.OutcomeOK, result: out}, nil
-}
-
-// invokeIO runs an approval-wrapped I/O tool. It threads correlation (for inner
-// sandbox auditing) and a decision recorder through the context; the audit
-// decision comes from that recorder, while the existing deniedResult sentinel
-// still drives the model-facing untrusted-framing (out of scope to change).
-func (a *Agent) invokeIO(
-	ctx context.Context, rs *runState, t schema.InvokableTool, tc schema.ToolCallBlock, callID string,
-) (string, callOutcome, error) {
-	ctx, dec := audit.WithDecision(ctx)
-	ctx = audit.WithScope(ctx, audit.Scope{SessionID: a.sessionID, RunID: rs.runID, Depth: rs.depth, CallID: callID})
-	ctx, fail := audit.WithFailure(ctx)
-	ctx, rt := audit.WithRoute(ctx)
-
-	// Fail-closed guard: if the operator interrupted since the dispatch loop
-	// checked, skip the credentialed I/O tool entirely. The caller's post-dispatch
-	// interrupt check then propagates errInterrupted (like a budget denial, this is
-	// returned unframed — it is a host control signal, not untrusted tool output).
+// prepareIO checks for an interrupt after the attempt and cancels live I/O when an interrupt arrives.
+func (a *Agent) prepareIO(ctx context.Context) (context.Context, func(), bool) {
 	if a.interrupted() {
-		return deniedInterruptResult, callOutcome{
-			decision: audit.DecisionDenied, outcome: audit.OutcomeDenied, result: deniedInterruptResult,
-		}, nil
+		return ctx, nil, false
 	}
 
-	// A graceful stop during the call cancels its context, so a long-running
-	// code_execution script stops launching further http_request calls promptly
-	// instead of running to its own timeout before the post-dispatch halt.
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	stop := a.cancelOnInterrupt(cancel, interruptPollInterval)
-	defer stop()
 
-	label := func() string { return decisionLabel(dec) }
-	if _, ungated := t.(ungatedIOTool); ungated {
-		// An ungated tool that may have used a connector's credentials says so per call.
-		label = func() string { return ungatedLabel(dec) }
-	}
-
-	out, err := t.Run(ctx, tc.Arguments)
-	if err != nil {
-		if errors.Is(err, audit.ErrLog) {
-			return "", callOutcome{}, err //nolint:exhaustruct // fatal path ignores callOutcome.
-		}
-		msg := fmt.Sprintf("Error executing tool %q: %v", tc.Name, err)
-
-		return msg, callOutcome{
-			decision: label(), outcome: audit.OutcomeError, result: msg, route: rt.Value(),
-		}, nil
-	}
-
-	decision := label()
-	// An I/O tool reports execution failures as a result string with a nil error
-	// (so the model can self-correct); fail.Failed() surfaces that for the audit
-	// outcome. A denial takes precedence.
-	outcome := audit.OutcomeOK
-	switch {
-	case decision == audit.DecisionDenied:
-		outcome = audit.OutcomeDenied
-	case fail.Failed():
-		outcome = audit.OutcomeError
-	}
-
-	// Framing: a denial is a trusted host/user control signal — return it
-	// unframed. Uses the existing sentinel.
-	ret := wrapUntrusted(tc.Name, out)
-	if a.deniedResult != "" && out == a.deniedResult {
-		ret = out
-	}
-
-	return ret, callOutcome{
-		decision: decision, outcome: outcome, result: out,
-		failures: fail.Count(), progress: fail.Progress(), route: rt.Value(),
-	}, nil
-}
-
-// ungatedLabel is the decision of an ungated I/O tool call: unprompted when the
-// tool recorded that it could use a connector's credentials, ungated otherwise.
-func ungatedLabel(d *audit.Decision) string {
-	if d.Unprompted {
-		return audit.DecisionUnprompted
-	}
-
-	return audit.DecisionUngated
-}
-
-// decisionLabel maps the approval recorder to an audit decision; an undecided
-// recorder (no approval gate hit) defaults to approved.
-func decisionLabel(d *audit.Decision) string {
-	switch {
-	case d.Decided && !d.Approved:
-		return audit.DecisionDenied
-	case d.Session:
-		return audit.DecisionApprovedSession
-	default:
-		return audit.DecisionApproved
-	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}, true
 }

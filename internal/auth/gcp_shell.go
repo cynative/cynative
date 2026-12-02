@@ -2,9 +2,9 @@ package auth
 
 import (
 	"context"
+	"time"
 
 	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
 
 	gcphardening "github.com/cynative/cynative/internal/auth/gcp"
 )
@@ -19,11 +19,11 @@ const gcpScope = "https://www.googleapis.com/auth/cloud-platform"
 // so an oauth2-authed client is required for the IAM Roles API. Both the
 // discovery refresh and the Roles call go through the egress policy.
 func validateGCPRole(ctx context.Context, role string, e *Egress) error {
-	creds, err := google.FindDefaultCredentials(e.withRefreshClient(ctx), gcpScope)
+	creds, err := e.adcFinder()(ctx, gcpScope)
 	if err != nil {
 		return err
 	}
-	authedClient := e.apiClient(ctx, creds.TokenSource)
+	authedClient := e.apiClient(ctx, startupADCTokenSource(ctx, creds.TokenSource))
 	authedClient.Timeout = ceilingValidationTimeout
 	rc, err := gcphardening.NewIAMRolesClient(ctx, gcphardening.IAMClientConfig{HTTPClient: authedClient})
 	if err != nil {
@@ -38,15 +38,23 @@ func validateGCPRole(ctx context.Context, role string, e *Egress) error {
 // credentials source bound to the caller's (already-bounded) ctx so the
 // registered (Background-bound) source is never poisoned by the probe's
 // context cancellation.
-func probeGCPToken(ctx context.Context) error {
-	creds, err := google.FindDefaultCredentials(ctx, gcpScope)
+func probeGCPToken(ctx context.Context, find ADCFinder) error {
+	creds, err := find(ctx, gcpScope)
 	if err != nil {
 		return err
 	}
 
-	_, err = creds.TokenSource.Token()
+	_, err = tokenForContext(ctx, startupADCTokenSource(ctx, creds.TokenSource))
 
 	return err
+}
+
+func (e *Egress) gcpIdentityProber(timeout time.Duration) gcphardening.IdentityProber {
+	return gcphardening.NewIdentityProber(gcphardening.IdentityConfig{
+		HTTPClient:      e.HTTPClient(timeout),
+		FindCredentials: e.adcFinder(),
+		MetadataClient:  e.googleMetadataClient(),
+	})
 }
 
 // buildHardenedGCPProvider constructs the hardened *gcpProvider with all GCP
@@ -85,8 +93,7 @@ func buildHardenedGCPProvider(root oauth2.TokenSource, gcpCfg GCPHardeningConfig
 		// catalog (per-request host gating) and iam-dataset (per-request action
 		// authorization) keep the 30s httpClient — they are NOT on the bootstrap
 		// path and are bounded by the request context.
-		bootstrapHTTPClient := e.HTTPClient(hardeningBootstrapTimeout)
-		authedClient := e.apiClient(ctx, root)
+		authedClient := e.apiClient(ctx, apiADCTokenSource(root))
 		authedClient.Timeout = hardeningBootstrapTimeout
 
 		roles, err := gcphardening.NewIAMRolesClient(ctx, gcphardening.IAMClientConfig{
@@ -95,12 +102,12 @@ func buildHardenedGCPProvider(root oauth2.TokenSource, gcpCfg GCPHardeningConfig
 		if err != nil {
 			return err
 		}
-		res, err := gcphardening.LazyResolve(e.withRefreshClient(ctx), gcphardening.LazyDeps{
+		res, err := gcphardening.LazyResolve(ctx, gcphardening.LazyDeps{
 			Role:       gcpCfg.Role,
 			Catalog:    catalog,
 			Dataset:    iamDataset,
 			Roles:      roles,
-			Identity:   gcphardening.NewIdentityProber(gcphardening.IdentityConfig{HTTPClient: bootstrapHTTPClient}),
+			Identity:   e.gcpIdentityProber(hardeningBootstrapTimeout),
 			RootSource: root,
 		})
 		if err != nil {

@@ -16,8 +16,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cynative/cynative/internal/auth/cloudauth"
 	"github.com/cynative/cynative/internal/cache"
 )
+
+const awsArchiveEntryBytes = 32 << 20
 
 // archiveEntry is one modeled service: its directory and latest API version.
 type archiveEntry struct {
@@ -111,7 +114,7 @@ func buildIndex(targz []byte, sha string) (*archiveIndex, error) {
 		if cur, seen := latest[dir]; seen && version <= cur.version {
 			continue
 		}
-		raw, err := io.ReadAll(tr)
+		raw, err := cloudauth.ReadBounded(tr, awsArchiveEntryBytes)
 		if err != nil {
 			return nil, fmt.Errorf("%w: read %s: %w", ErrSmithyUnavailable, hdr.Name, err)
 		}
@@ -328,7 +331,7 @@ func extractModel(targz []byte, dir, version string) ([]byte, error) {
 			continue
 		}
 		if d, v, ok := parseArchivePath(hdr.Name); ok && d == dir && v == version {
-			b, readErr := io.ReadAll(tr)
+			b, readErr := cloudauth.ReadBounded(tr, awsArchiveEntryBytes)
 			if readErr != nil {
 				return nil, fmt.Errorf("%w: read model: %w", ErrSmithyUnavailable, readErr)
 			}

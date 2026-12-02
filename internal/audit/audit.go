@@ -5,6 +5,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,11 +41,11 @@ type Record struct {
 	SessionID string    `json:"session_id"`
 	RunID     string    `json:"run_id"`
 	CallID    string    `json:"call_id"`
-	// ParentCallID is the call ID of the tool call a child record belongs to: a lookup_read is one credentialed
-	// read an api_reference call made. Empty on every other record.
+	// ParentCallID links a script call or metadata lookup child to its outer call.
 	ParentCallID string `json:"parent_call_id,omitempty"`
 	Depth        int    `json:"depth"`
 	Actor        string `json:"actor"`
+	Origin       string `json:"origin,omitempty"`
 	// Agent is the agent file that framed this run, when one was selected. Set
 	// by the Logger, never by the caller.
 	Agent     *AgentProvenance `json:"agent,omitempty"`
@@ -61,10 +62,14 @@ type Record struct {
 	Route string `json:"route,omitempty"`
 	// RedactArgs requests redaction of Arguments before logging. It is set for
 	// calls whose arguments were never shown at an approval prompt (inner
-	// code_execution calls, ungated orchestration tools, unknown tools), so a
+	// MCP calls, inner code_execution calls, ungated orchestration tools, unknown tools), so a
 	// secret-shaped value a script or the model copied from earlier output is not
 	// persisted verbatim. Not serialized.
 	RedactArgs bool `json:"-"`
+	// AdmissionContext carries the caller's context for a delegated outer attempt.
+	AdmissionContext context.Context `json:"-"`
+	// Facts carries typed observations for sinks that project records.
+	Facts ResultFacts `json:"-"`
 }
 
 // Phase, Decision, Outcome and Via field values. The Route values live in
@@ -77,13 +82,16 @@ const (
 	DecisionDenied          = "denied"
 	DecisionUngated         = "ungated"
 	DecisionApprovedSession = "approved_session"
+	// DecisionDelegated records that an MCP client sent the call.
+	DecisionDelegated = "delegated"
 	// DecisionUnprompted labels a call that ran without a prompt by design and could use a connector's credentials
 	// for metadata reads at host-built paths: a targeted api_reference lookup and each read it made.
 	DecisionUnprompted = "unprompted"
 
-	OutcomeOK     = "ok"
-	OutcomeDenied = "denied"
-	OutcomeError  = "error"
+	OutcomeOK        = "ok"
+	OutcomeDenied    = "denied"
+	OutcomeError     = "error"
+	OutcomeCancelled = "cancelled"
 
 	ViaCodeExecution = "code_execution"
 	ViaAPIReference  = "api_reference"
@@ -96,7 +104,7 @@ const (
 	ToolLookupBootstrap = "lookup_bootstrap"
 )
 
-// ErrLog wraps any audit write/marshal failure. [errors.Is](err, ErrLog) marks a
+// ErrLog wraps any audit marshal, write or settlement failure. [errors.Is](err, ErrLog) marks a
 // fatal audit error that must abort the run (fail-closed).
 var ErrLog = errors.New("audit: log write failed")
 
@@ -106,28 +114,27 @@ type Sink interface {
 	Log(rec Record) error
 }
 
-// redactor is the subset of *redact.Redactor the Logger needs.
-type redactor interface {
-	Redact(string) string
-}
-
 // Logger serializes Records as one JSON object per line to w. It is safe for
 // concurrent use: every Log call is serialized under mu, so concurrent inner
 // sandbox workers and the verifier panel can share one Logger.
 //
-// The first write or marshal failure latches: every later Log returns that same
+// The first marshal, write or settlement failure latches: every later Log returns that same
 // error, writes nothing and spends no sequence number. A record written from a
 // goroutine that outlives its tool call can fail after the loop's last write, so
 // the latch keeps that failure for the closer to report.
 type Logger struct {
-	mu       sync.Mutex
-	w        io.Writer
-	clock    func() time.Time
-	redactor redactor
-	actor    string
-	agent    *AgentProvenance
-	seq      uint64
-	err      error
+	mu            sync.Mutex
+	w             io.Writer
+	clock         func() time.Time
+	redactText    func(string) string
+	marshal       func(any) ([]byte, error)
+	project       func(Record) Record
+	startAppend   AppendSettlement
+	appendTimeout time.Duration
+	actor         string
+	agent         *AgentProvenance
+	seq           uint64
+	err           error
 
 	// drain bounds how long the closer waits for held records; holds counts them, and drained is closed when the
 	// count returns to zero. They have their own lock, so a record written by a holder never waits on a closer.
@@ -141,6 +148,32 @@ type Logger struct {
 
 // Option configures a Logger at construction.
 type Option func(*Logger)
+
+// AppendSettlement starts an audited append and returns its completion function.
+// A start error refuses the append before any bytes are written.
+type AppendSettlement func(context.Context, time.Duration) (func(error) error, error)
+
+// WithAppendSettlement orders each append against downstream work and gives it a deadline.
+func WithAppendSettlement(start AppendSettlement, timeout time.Duration) Option {
+	return func(l *Logger) {
+		l.startAppend = start
+		l.appendTimeout = timeout
+	}
+}
+
+// WithTextRedactor sets the redactor for results and arguments marked for redaction.
+func WithTextRedactor(redact func(string) string) Option {
+	return func(l *Logger) {
+		if redact != nil {
+			l.redactText = redact
+		}
+	}
+}
+
+// WithProjection transforms each record before text redaction and marshaling.
+func WithProjection(project func(Record) Record) Option {
+	return func(l *Logger) { l.project = project }
+}
 
 // WithDrain sets how long the closer waits for records still held (Hold) before it closes the writer.
 func WithDrain(d time.Duration) Option {
@@ -187,10 +220,11 @@ func WithAgent(p AgentProvenance) Option {
 // New builds a Logger writing to w. The clock defaults to [time.Now] and the
 // redactor to redact.New().
 func New(w io.Writer, opts ...Option) *Logger {
-	l := &Logger{ //nolint:exhaustruct // mu/seq/actor zero-init; clock/redactor defaulted below.
-		w:        w,
-		clock:    time.Now,
-		redactor: redact.New(),
+	l := &Logger{ //nolint:exhaustruct // The clock, redactor and marshaler have defaults.
+		w:          w,
+		clock:      time.Now,
+		redactText: redact.New().Redact,
+		marshal:    json.Marshal,
 	}
 	for _, o := range opts {
 		o(l)
@@ -199,9 +233,8 @@ func New(w io.Writer, opts ...Option) *Logger {
 	return l
 }
 
-// Log stamps Time/Seq/Actor, redacts only the Result (arguments stay verbatim —
-// they equal what the operator saw at the approval prompt), and writes one JSONL
-// line. Any marshal/write error is wrapped with ErrLog so callers fail closed.
+// Log stamps Time, Seq and Actor, redacts the result and any arguments marked
+// for redaction, and writes one JSONL line. An append failure latches as ErrLog.
 func (l *Logger) Log(rec Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -210,6 +243,22 @@ func (l *Logger) Log(rec Record) error {
 		return l.err
 	}
 
+	finish := func(err error) error { return err }
+	if l.startAppend != nil {
+		var err error
+		finish, err = l.startAppend(rec.AdmissionContext, l.appendTimeout)
+		if err != nil {
+			return err
+		}
+	}
+	if err := finish(l.append(rec)); err != nil {
+		l.err = fmt.Errorf("%w: %w", ErrLog, err)
+	}
+
+	return l.err
+}
+
+func (l *Logger) append(rec Record) error {
 	l.seq++
 	rec.Seq = l.seq
 	rec.Time = l.clock()
@@ -217,34 +266,36 @@ func (l *Logger) Log(rec Record) error {
 	// Provenance is the Logger's to set, like Actor: a caller-supplied value is
 	// overwritten so a tool call can never forge the agent it claims to be under.
 	rec.Agent = l.agent
-	rec.Result = l.redactor.Redact(rec.Result)
+	if l.project != nil {
+		rec = l.project(rec)
+	}
+	rec.Result = l.redactText(rec.Result)
 	// Approval-gated I/O arguments are verbatim — the operator saw and approved them
 	// at the prompt. Everything else (inner code_execution calls, ungated
 	// orchestration tools, unknown tools) was never approval-shown, so a resolved
 	// secret a script or the model copied into the call — e.g. a signed redirect URL
 	// or evidence lifted from prior output — must be scrubbed from its arguments.
 	if rec.RedactArgs {
-		rec.Arguments = RawArgs(l.redactor.Redact(string(rec.Arguments)))
+		rec.Arguments = RawArgs(l.redactText(string(rec.Arguments)))
 	}
 
-	line, err := json.Marshal(rec)
+	line, err := l.marshal(rec)
 	if err != nil {
-		l.err = fmt.Errorf("%w: marshal: %w", ErrLog, err)
-
-		return l.err
+		return fmt.Errorf("marshal: %w", err)
 	}
 	line = append(line, '\n')
-	if _, werr := l.w.Write(line); werr != nil {
-		l.err = fmt.Errorf("%w: write: %w", ErrLog, werr)
-
-		return l.err
+	n, err := l.w.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
 	}
 
 	return nil
 }
 
-// Err returns the latched write or marshal failure, or nil while every write has
-// succeeded.
+// Err returns the latched append failure, or nil while every append has succeeded.
 func (l *Logger) Err() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

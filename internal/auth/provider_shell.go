@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"io"
 	"os"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 
 	awshardening "github.com/cynative/cynative/internal/auth/aws"
 	azurehardening "github.com/cynative/cynative/internal/auth/azure"
-	gcphardening "github.com/cynative/cynative/internal/auth/gcp"
 	"github.com/cynative/cynative/internal/cache"
 )
 
@@ -112,18 +112,25 @@ const (
 	policyCacheSize   = 2048
 )
 
-// GetProviders discovers available auth providers by fanning out the five
+// GetProviders discovers available auth providers with the CLI's background lifetime.
+func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus)) []Provider {
+	return GetProvidersContext(context.Background(), cfg, verbose, onStatus)
+}
+
+// GetProvidersContext discovers available auth providers by fanning out the
 // registrars concurrently. Each registrar's visible ConnectorStatus is emitted
 // to onStatus (nil-safe) inline as it completes — so fast connectors stream
 // their status before slow ones finish. onStatus is never called concurrently:
-// a single consumer goroutine drains the outcomes channel.
+// a single consumer goroutine drains the outcomes channel. The registrars use
+// ctx for their probes and cfg.Diagnostics for warnings when supplied.
 //
 // It lives in the imperative shell (_shell.go) because it probes the real
 // environment and calls the real cloud-SDK entry points. It is integration-
 // tested and excluded from the unit-coverage gate.
-func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus)) []Provider {
+func GetProvidersContext(
+	ctx context.Context, cfg HardeningConfig, verbose bool, onStatus func(ConnectorStatus),
+) []Provider {
 	deps := buildRegistrationDeps(cfg)
-	ctx := context.Background()
 
 	return driveConcurrent([]func() connectorOutcome{
 		func() connectorOutcome { return deps.githubOutcome(ctx, cfg.Github, verbose) },
@@ -131,7 +138,7 @@ func GetProviders(cfg HardeningConfig, verbose bool, onStatus func(ConnectorStat
 		func() connectorOutcome { return deps.registerAWS(ctx, verbose) },
 		func() connectorOutcome { return deps.registerGCP(ctx, verbose) },
 		func() connectorOutcome { return deps.registerAzure(ctx, verbose) },
-		func() connectorOutcome { return deps.registerKube(verbose) },
+		func() connectorOutcome { return deps.registerKube(ctx, verbose) },
 	}, scrubStatus(deps.egress, onStatus))
 }
 
@@ -145,9 +152,10 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		egress = NoProxy()
 	}
 
+	diagnostics := registrationDiagnostics(cfg.Diagnostics)
+	findADC := egress.adcFinder()
 	// Resolve the Azure target cloud once (config override → AZURE_AUTHORITY_HOST →
-	// az CLI config → public) and thread it to the credential chain, the probe
-	// scope, and both the azure/aks providers — matching tryRegisterAzure.
+	// az CLI config → public) and thread it to the credential chain, the probe scope, and both Azure providers.
 	azureCloud := azurehardening.ResolveCloudFromEnv(cfg.Azure.Cloud, os.LookupEnv)
 
 	return &registrationDeps{ //nolint:exhaustruct // identity seams set inline below.
@@ -155,10 +163,12 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		fileExists:             fileExists,
 		homeDir:                homeDirOrEmpty(),
 		awsDefaultProfileCreds: awsDefaultProfileFileHasCreds(),
-		scopeNotifyOut:         os.Stderr,
+		diagnostics:            diagnostics,
 		egress:                 egress,
 
-		tokenForHost: resolveGithubToken,
+		tokenForHost: func(ctx context.Context) (string, bool, error) {
+			return resolveGithubToken(ctx, egress.WorkGate())
+		},
 		validateGithub: func(ctx context.Context, token string) (string, error) {
 			return validateGithubToken(ctx, token, egress)
 		},
@@ -178,43 +188,38 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 		},
 		validateAWS: validateAWSIdentity,
 		resolveScopeAWS: func(ctx context.Context, account, rawARN string, c aws.Config) (awshardening.ScopeResult, aws.CredentialsProvider) {
-			return resolveScopeAWS(ctx, account, rawARN, cfg.AWS.PolicyARN, c)
+			return resolveScopeAWS(ctx, account, rawARN, cfg.AWS.PolicyARN, c, diagnostics)
 		},
 		buildAWS: func(c aws.Config, scoped aws.CredentialsProvider) (*awsProvider, *eksProvider) {
-			hardened := buildHardenedAWSProvider(c, cfg.AWS, scoped, egress)
-			eks := newEKSProvider(c)
+			hardened := buildHardenedAWSProvider(c, cfg.AWS, egress.boundAWSCredentials(scoped), egress)
+			hardened.root = egress.WorkGate().Root()
+			eks := newEKSProvider(c, egress)
 			eks.clusterRole = cfg.EKS.ClusterRole
-			eks.egress = egress
 
 			return hardened, eks
 		},
 		awsPolicyARN:      cfg.AWS.PolicyARN,
 		validateAWSPolicy: validateAWSPolicy,
 
-		// withRefreshClient gives the retained session token source a client-side
-		// HTTP timeout and the operator's proxy route, so every refresh is bounded
-		// and routed even though ctx is (deliberately) deadline-free and
-		// oauth2.TokenSource.Token takes no context.
 		findGCP: func(ctx context.Context) (*google.Credentials, error) {
-			return google.FindDefaultCredentials(egress.withRefreshClient(ctx), gcpScope)
+			return findADC(ctx, gcpScope)
 		},
-		probeGCP: func(ctx context.Context) error { return probeGCPToken(egress.withRefreshClient(ctx)) },
+		probeGCP: func(ctx context.Context) error { return probeGCPToken(ctx, findADC) },
 		gcpIdentity: func(ctx context.Context, creds *google.Credentials) string {
 			return gcpRegistrationIdentity(ctx, creds, egress)
 		},
 		buildGCP: func(creds *google.Credentials) (*gcpProvider, *gkeProvider) {
-			gke := newGKEProvider(creds.TokenSource)
+			hardened := buildHardenedGCPProvider(creds.TokenSource, cfg.GCP, egress)
+			hardened.root = egress.WorkGate().Root()
+			gke := newGKEProvider(creds.TokenSource, egress)
 			gke.clusterRole = cfg.GKE.ClusterRole
-			gke.egress = egress
 
-			return buildHardenedGCPProvider(creds.TokenSource, cfg.GCP, egress), gke
+			return hardened, gke
 		},
 		gcpRole:         cfg.GCP.Role,
 		validateGCPRole: func(ctx context.Context, role string) error { return validateGCPRole(ctx, role, egress) },
 
-		newAzure: func() (azcore.TokenCredential, error) {
-			return azurehardening.NewCredentialChain(egress.azureClientOptions(azurehardening.ToSDKCloud(azureCloud)))
-		},
+		newAzure: func() (azcore.TokenCredential, error) { return newAzureCredential(egress, azureCloud) },
 		probeAzure: func(ctx context.Context, cred azcore.TokenCredential) error {
 			return probeAzureToken(ctx, cred, azureCloud.Scope)
 		},
@@ -222,9 +227,8 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 			return azureRegistrationIdentity(ctx, cred, azureCloud.Scope)
 		},
 		buildAzure: func(cred azcore.TokenCredential) (*azureProvider, *aksProvider) {
-			aks := newAKSProvider(cred, azurehardening.ToSDKCloud(azureCloud))
+			aks := newAKSProvider(cred, azurehardening.ToSDKCloud(azureCloud), egress)
 			aks.clusterRole = cfg.AKS.ClusterRole
-			aks.egress = egress
 
 			return buildHardenedAzureProvider(cred, cfg.Azure, azureCloud, egress), aks
 		},
@@ -235,9 +239,8 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 
 		loadKube: loadSelectedCluster,
 		buildKube: func(rc resolvedCluster) *kubernetesProvider {
-			p := newKubernetesProvider(rc)
+			p := newKubernetesProvider(rc, egress)
 			p.clusterRole = cfg.Kubernetes.ClusterRole
-			p.egress = egress
 
 			return p
 		},
@@ -248,9 +251,27 @@ func buildRegistrationDeps(cfg HardeningConfig) *registrationDeps {
 	}
 }
 
+func newAzureCredential(e *Egress, cloud azurehardening.CloudConfig) (azcore.TokenCredential, error) {
+	options := e.azureClientOptions(azurehardening.ToSDKCloud(cloud))
+
+	return azurehardening.NewCredentialChainWithWorkGate(options, e.WorkGate())
+}
+
+func registrationDiagnostics(out io.Writer) io.Writer {
+	if out == nil {
+		return os.Stderr
+	}
+
+	return out
+}
+
 // loadAWSDefaultConfig loads the AWS SDK's default configuration with the
 // options the policy composes. Shell: the real LoadDefaultConfig.
 func loadAWSDefaultConfig(ctx context.Context, e *Egress) (aws.Config, error) {
+	if e.WorkGate() != nil {
+		return e.loadMCPAWS(ctx, e.awsSources)
+	}
+
 	return awsconfig.LoadDefaultConfig(ctx, e.awsConfigOptions()...)
 }
 
@@ -279,12 +300,12 @@ func validateAWSIdentity(ctx context.Context, c aws.Config) (string, string, str
 // The chain is always valid (wraps a ScopedProvider that resolves the true scope at
 // request time).
 func resolveScopeAWS(
-	ctx context.Context, account, rawARN, policyARN string, cfg aws.Config,
+	ctx context.Context, account, rawARN, policyARN string, cfg aws.Config, diagnostics io.Writer,
 ) (awshardening.ScopeResult, aws.CredentialsProvider) {
 	_ = account // available for future use (e.g. partition-aware policy selection).
 	cfg.Region = resolveRegion(cfg.Region)
 	decision := awshardening.DetectCredScope(rawARN)
-	result := awshardening.ResolveScope(ctx, decision, sts.NewFromConfig(cfg), policyARN, cfg.Credentials, os.Stderr)
+	result := awshardening.ResolveScope(ctx, decision, sts.NewFromConfig(cfg), policyARN, cfg.Credentials, diagnostics)
 
 	return result, result.Credentials
 }
@@ -301,10 +322,7 @@ func gcpRegistrationIdentity(ctx context.Context, creds *google.Credentials, e *
 	if creds != nil {
 		project = creds.ProjectID
 	}
-	prober := gcphardening.NewIdentityProber(gcphardening.IdentityConfig{
-		HTTPClient: e.HTTPClient(identityProbeHTTPTimeout),
-	})
-	principal, probeProject, _ := prober.Probe(e.withRefreshClient(ctx))
+	principal, probeProject, _ := e.gcpIdentityProber(identityProbeHTTPTimeout).Probe(ctx)
 	if project == "" {
 		// gcloud authorized-user ADC leaves creds.ProjectID empty; the prober
 		// resolves the active project (quota_project_id), so fall back to it.

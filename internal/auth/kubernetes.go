@@ -418,7 +418,7 @@ var (
 // their real implementations (bodies in kubernetes_shell.go). cacheKey is
 // constant and validate is a no-op because v1 targets the single configured
 // cluster.
-func newKubernetesProvider(cluster resolvedCluster) *kubernetesProvider {
+func newKubernetesProvider(cluster resolvedCluster, policies ...*Egress) *kubernetesProvider {
 	p := &kubernetesProvider{
 		cluster:  cluster,
 		resolver: defaultResolveAddrs,
@@ -428,7 +428,7 @@ func newKubernetesProvider(cluster resolvedCluster) *kubernetesProvider {
 	p.cacheKey = func(*KubernetesAuthArgs) string { return "self" }
 	p.validate = func(*KubernetesAuthArgs) error { return nil }
 	p.clusterRole = defaultClusterRole
-	p.egress = NoProxy()
+	p.bindEgress(bootstrapEgress(policies))
 	p.expectedPort = defaultedPort(cluster.port)
 	p.connector = kubernetesProviderName
 	p.target = func(*KubernetesAuthArgs) string { return kubernetesProviderName + "/" + cluster.authority }

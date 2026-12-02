@@ -1,0 +1,288 @@
+package transport
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/redact"
+)
+
+const (
+	maxSignedURLs     = 8
+	maxSignedURLBytes = 4096
+	locationHeader    = "Location"
+	trailerHeader     = "Trailer"
+)
+
+// WithMCPResponses enables MCP Location handling and uses the [redact.NewMCP]
+// redactor supplied by the caller.
+func WithMCPResponses(r *redact.Redactor) Option {
+	return func(c *Client) {
+		c.mcpResponses = true
+		c.redactor = r
+	}
+}
+
+type redirectKey struct{}
+
+type redirectState struct {
+	mu      sync.Mutex
+	nonce   string
+	markers map[string]string
+	urls    []string
+}
+
+// WithRedirects creates the redirect state for one invocation and its inner calls.
+// The caller supplies a URL-safe, invocation-unique nonce and passes the suffix
+// builder to toolcall.Invocation.ReplySuffix, which keeps it out of the audit.
+func WithRedirects(ctx context.Context, nonce string) (context.Context, func() string) {
+	state := &redirectState{nonce: nonce, markers: make(map[string]string)}
+	return context.WithValue(ctx, redirectKey{}, state), state.replySuffix
+}
+
+func (s *redirectState) add(host, exactURL string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.urls) >= maxSignedURLs || len(exactURL) > maxSignedURLBytes {
+		return "", false
+	}
+	index := strconv.Itoa(len(s.urls) + 1)
+	marker := "cynative-location:" + s.nonce + ":" + index + ":" + host
+	s.markers[marker] = exactURL
+	s.urls = append(s.urls, exactURL)
+	return marker, true
+}
+
+func (s *redirectState) resolve(marker string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	exactURL, ok := s.markers[marker]
+	return exactURL, ok
+}
+
+func (s *redirectState) replySuffix() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.urls) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nSigned download URLs\n")
+	for i, exactURL := range s.urls {
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteString(": ")
+		b.WriteString(exactURL)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func redirectTarget(ctx context.Context, rawURL string) string {
+	if state, ok := ctx.Value(redirectKey{}).(*redirectState); ok {
+		if exactURL, found := state.resolve(rawURL); found {
+			return exactURL
+		}
+	}
+	return rawURL
+}
+
+// locationTransport removes the first Location and any duplicates before
+// [http.Client] can parse a redirect. Each instance serves just one request.
+type locationTransport struct {
+	next        http.RoundTripper
+	sanitize    func(int, string) string
+	replacement []string
+}
+
+func (tr *locationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := tr.next.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	if values := resp.Header.Values(locationHeader); len(values) > 0 {
+		tr.replacement = []string{tr.sanitize(resp.StatusCode, values[0])}
+	}
+	dropLocationFields(resp.Header)
+	return resp, nil
+}
+
+func (c *Client) send(
+	client *http.Client, req *http.Request, providerName string, providers []auth.Provider, view authreq.View,
+) (*http.Response, error) {
+	if !c.mcpResponses {
+		resp, err := client.Do(req)
+		if err != nil {
+			recordSendError(req.Context(), err)
+			return nil, fmt.Errorf("http request failed: %w", err)
+		}
+		return resp, nil
+	}
+
+	tr := &locationTransport{
+		next: client.Transport,
+		sanitize: func(status int, raw string) string {
+			return safeLocation(req.Context(), providerName, providers, view, status, raw)
+		},
+	}
+	client.Transport = tr
+	resp, err := client.Do(req)
+	if err != nil {
+		recordSendError(req.Context(), err)
+		return nil, mcpResponseError(err)
+	}
+	if tr.replacement != nil {
+		resp.Header[locationHeader] = tr.replacement
+	}
+	// The advisory hook can write response header values to diagnostics.
+	c.redactor.RedactHeader(resp.Header)
+	resp.Status = c.redactor.Redact(resp.Status)
+	return resp, nil
+}
+
+func recordSendError(ctx context.Context, err error) {
+	switch {
+	case errors.Is(err, auth.ErrAddrNotAuthorized), errors.Is(err, auth.ErrProxyDialMismatch):
+		audit.MarkReason(ctx, audit.ReasonRefused)
+	default:
+		markRequestError(ctx, audit.ReasonTransportError, err)
+	}
+}
+
+func safeLocation(
+	ctx context.Context, providerName string, providers []auth.Provider, view authreq.View, status int, raw string,
+) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "[invalid Location]"
+	}
+	if state, ok := ctx.Value(redirectKey{}).(*redirectState); ok &&
+		auth.EligibleRedirect(ctx, providerName, providers, view, status, raw) {
+		if marker, added := state.add(parsed.Hostname(), raw); added {
+			return marker
+		}
+	}
+	return locationWithoutData(parsed, raw)
+}
+
+func locationWithoutData(parsed *url.URL, raw string) string {
+	safe := (&url.URL{
+		Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath, OmitHost: parsed.OmitHost,
+	}).String()
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
+		return strings.TrimPrefix(safe+" [redacted Location data]", " ")
+	}
+	return safe
+}
+
+// dropLocationTrailers runs after reading so it also sees trailer values learned
+// at EOF. The declaration may be in Trailer, Header, or both.
+func dropLocationTrailers(resp *http.Response) {
+	dropLocationFields(resp.Trailer)
+	for key, declarations := range resp.Header {
+		if !strings.EqualFold(strings.TrimSpace(key), trailerHeader) {
+			continue
+		}
+		if remaining := withoutLocationDeclarations(declarations); len(remaining) > 0 {
+			resp.Header[key] = remaining
+		} else {
+			delete(resp.Header, key)
+		}
+	}
+}
+
+func withoutLocationDeclarations(declarations []string) []string {
+	var remaining []string
+	for _, declaration := range declarations {
+		var names []string
+		for name := range strings.SplitSeq(declaration, ",") {
+			name = strings.TrimSpace(name)
+			if name != "" && !strings.EqualFold(name, locationHeader) {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			remaining = append(remaining, strings.Join(names, ", "))
+		}
+	}
+	return remaining
+}
+
+func dropLocationFields(fields http.Header) {
+	for name := range fields {
+		// Go accepts a field name with a space before the colon and leaves
+		// the key as written. Strip those Location spellings as well.
+		if strings.EqualFold(strings.TrimSpace(name), locationHeader) {
+			delete(fields, name)
+		}
+	}
+}
+
+// mcpResponseError classifies the wire failure and deliberately discards its cause.
+func mcpResponseError(err error) error {
+	switch {
+	case errors.Is(err, auth.ErrAddrNotAuthorized), errors.Is(err, auth.ErrProxyDialMismatch):
+		return errors.New("http request blocked by dial guard")
+	case isTLSError(err):
+		return errors.New("http request TLS failed")
+	}
+	if isTimeout(err) {
+		return errors.New("http request timed out")
+	}
+	return errors.New("http request failed")
+}
+
+func isTimeout(err error) bool {
+	for {
+		e, ok := errors.AsType[net.Error](err)
+		if !ok {
+			return false
+		}
+		if e.Timeout() {
+			return true
+		}
+		// A wrapper such as url.Error can answer false when the actual
+		// timeout is behind another error that does not implement net.Error.
+		err = errors.Unwrap(e)
+	}
+}
+
+func isTLSError(err error) bool {
+	return matchesErrorType[tls.AlertError](err) ||
+		matchesErrorType[tls.RecordHeaderError](err) ||
+		matchesErrorType[*tls.CertificateVerificationError](err) ||
+		matchesErrorType[x509.UnknownAuthorityError](err) ||
+		matchesErrorType[x509.HostnameError](err) ||
+		matchesErrorType[x509.CertificateInvalidError](err) ||
+		matchesErrorType[*tls.ECHRejectionError](err)
+}
+
+func matchesErrorType[T error](err error) bool {
+	_, matched := errors.AsType[T](err)
+	return matched
+}
+
+func (c *Client) scrubRequestError(err error) error {
+	err = c.egress.ScrubError(err)
+	if c.mcpResponses {
+		raw := err.Error()
+		if safe := c.redactor.Redact(raw); safe != raw {
+			return errors.New(safe)
+		}
+	}
+	return err
+}

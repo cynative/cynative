@@ -15,6 +15,7 @@ import (
 	"github.com/cynative/cynative/internal/auth/authreq"
 	azurehardening "github.com/cynative/cynative/internal/auth/azure"
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const azureProviderName = "azure"
@@ -61,6 +62,7 @@ func newAzureProvider(
 		scope:            scope,
 		prefix:           "azure_hardening",
 		bootstrapTimeout: hardeningBootstrapTimeout,
+		root:             context.Background(),
 		doLazyResolve:    doLazyResolve,
 	}
 }
@@ -82,7 +84,8 @@ const specsHTTPTimeout = 60 * time.Second
 // newAzureDocs builds the api_reference store under <cache>/azure/specs. client is the anonymous, redirect-refusing
 // specs client and gate peeks the gate's loaded catalog; nothing here reaches the credential or the bootstrap.
 func newAzureDocs(
-	cfg cache.Config, endpoint string, client *http.Client, scrub func(error) error, gate func() azurehardening.Catalog,
+	root context.Context, cfg cache.Config, endpoint string, client *http.Client, scrub func(error) error,
+	peek func() azurehardening.Catalog, gate *workgate.Gate,
 ) *azurehardening.Docs {
 	store := azurehardening.NewSpecStore(azurehardening.SpecStoreConfig{ //nolint:exhaustruct // Listing defaults.
 		Cache:     cache.Config{Dir: filepath.Join(cfg.Dir, "specs"), TTL: cfg.TTL, Clock: cfg.Clock},
@@ -91,9 +94,11 @@ func newAzureDocs(
 		RawBase:   azurehardening.SpecsRawBase,
 		Scrub:     scrub,
 		Summarize: azurehardening.Summarize,
+		Root:      root,
+		WorkGate:  gate,
 	})
 
-	return azurehardening.NewDocs(store, endpoint, gate)
+	return azurehardening.NewDocs(store, endpoint, peek)
 }
 
 // Reference answers an api_reference lookup from the Azure REST API specs. It never runs the lazy credential

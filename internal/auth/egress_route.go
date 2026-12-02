@@ -120,8 +120,8 @@ func (e *Egress) ConfigureTransport(tr *http.Transport, route Route, direct *net
 }
 
 // Transport returns a fresh [http.Transport] with [http.DefaultTransport]'s
-// documented defaults and per-request proxy selection through this policy. It
-// is the base of every reusable client (SDKs, catalog fetchers, token refresh).
+// documented defaults and per-request proxy selection through this policy.
+// Call ChargeHTTP after all transport settings are in place.
 func (e *Egress) Transport() *http.Transport {
 	return &http.Transport{
 		Proxy:                 e.proxyForRequest,
@@ -137,10 +137,15 @@ func (e *Egress) Transport() *http.Transport {
 	}
 }
 
-// HTTPClient wraps Transport in a client with the given overall timeout (zero
-// means none).
+// HTTPClient wraps and charges Transport in a client with the given overall
+// timeout (zero means none).
 func (e *Egress) HTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{Transport: e.Transport(), Timeout: timeout}
+	return &http.Client{Transport: e.ChargeHTTP(e.Transport()), Timeout: timeout}
+}
+
+// ChargeHTTP applies the optional work gate at the finished transport.
+func (e *Egress) ChargeHTTP(next http.RoundTripper) http.RoundTripper {
+	return e.WorkGate().WrapHTTP(next)
 }
 
 // mustURL parses a URL constant. It panics on failure, which only a broken

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -12,7 +13,10 @@ import (
 	"strings"
 	"unicode"
 
+	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/net/http/httpproxy"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // ErrProxyConfig marks an unusable proxy setting in the environment. The run
@@ -53,10 +57,15 @@ const (
 // settings read once at the composition root, and the selector every connector
 // transport consults. It never reads the environment itself.
 type Egress struct {
-	httpsProxy *url.URL
-	httpProxy  *url.URL
-	noProxy    string
-	proxyFunc  func(*url.URL) (*url.URL, error)
+	httpsProxy   *url.URL
+	httpProxy    *url.URL
+	noProxy      string
+	proxyFunc    func(*url.URL) (*url.URL, error)
+	workGate     *workgate.Gate
+	awsSources   awsConfigSources
+	awsTransport func(*http.Transport, *net.Dialer) http.RoundTripper
+	adc          adcInputs
+	metadata     *metadata.Client
 	// secrets is the replacement set Scrub applies: every spelling of each
 	// proxy credential that Go or a proxy could echo back, deduplicated.
 	secrets []string
@@ -106,9 +115,26 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 		httpProxy:  httpProxy,
 		noProxy:    noProxy,
 		proxyFunc:  cfg.ProxyFunc(),
-		secrets:    scrubForms(httpsProxy, httpProxy),
+		awsSources: defaultAWSConfigSources(),
+		awsTransport: func(tr *http.Transport, _ *net.Dialer) http.RoundTripper {
+			return tr
+		},
+		adc:     defaultADCInputs(),
+		secrets: scrubForms(httpsProxy, httpProxy),
 	}, nil
 }
+
+// WithWorkGate returns a copy of the policy with the process work gate attached.
+func (e *Egress) WithWorkGate(g *workgate.Gate) *Egress {
+	withGate := *e
+	withGate.workGate = g
+	withGate.metadata = withGate.newGoogleMetadataClient()
+
+	return &withGate
+}
+
+// WorkGate returns the optional process work gate.
+func (e *Egress) WorkGate() *workgate.Gate { return e.workGate }
 
 // firstNonEmpty returns the first non-empty value among names and the name it
 // came from; the last name is returned when all are empty.

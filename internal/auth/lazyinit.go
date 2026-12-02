@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // hardeningBootstrapTimeout is the dedicated budget for a cloud provider's
@@ -24,6 +26,7 @@ const hardeningBootstrapTimeout = 90 * time.Second
 // per-request deadline (zero leaves the caller context unchanged).
 type lazyInit struct {
 	prefix           string
+	root             context.Context
 	bootstrapTimeout time.Duration
 	once             sync.Once
 	err              error
@@ -61,5 +64,10 @@ func (l *lazyInit) bootstrapContext(ctx context.Context) (context.Context, conte
 	if l.bootstrapTimeout <= 0 {
 		return context.WithCancel(ctx)
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), l.bootstrapTimeout)
+	root := l.root
+	if root == nil {
+		root = context.Background()
+	}
+
+	return workgate.DetachedContext(ctx, root, l.bootstrapTimeout)
 }

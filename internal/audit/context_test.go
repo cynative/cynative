@@ -51,6 +51,22 @@ func TestDecision_RecordAndNoRecorder(t *testing.T) {
 	audit.RecordDecision(context.Background(), false)
 }
 
+func TestDecision_Delegated(t *testing.T) {
+	t.Parallel()
+
+	if audit.Delegated(t.Context()) {
+		t.Fatal("a context without a decision recorder reported delegation")
+	}
+	ctx, dec := audit.WithDecision(t.Context())
+	if audit.Delegated(ctx) {
+		t.Fatal("a new decision recorder reported delegation")
+	}
+	dec.Delegated = true
+	if !audit.Delegated(ctx) || audit.SessionApproved(ctx) {
+		t.Fatalf("delegated call has the wrong approval state: %+v", dec)
+	}
+}
+
 func TestFatal_FirstWriteWinsAndMiss(t *testing.T) {
 	t.Parallel()
 
@@ -152,6 +168,23 @@ func TestFailure_CountsProgress(t *testing.T) {
 	audit.MarkProgress(context.Background())
 }
 
+func TestFailure_ScriptIncompletePreservesTallies(t *testing.T) {
+	t.Parallel()
+
+	audit.MarkScriptIncomplete(t.Context())
+	ctx, f := audit.WithFailure(t.Context())
+	audit.MarkProgress(ctx)
+	audit.MarkFailed(ctx)
+	if f.ScriptIncomplete() {
+		t.Fatal("inner outcomes marked the script incomplete")
+	}
+	audit.MarkScriptIncomplete(ctx)
+	audit.MarkScriptIncomplete(ctx)
+	if !f.ScriptIncomplete() || f.Progress() != 1 || f.Count() != 1 {
+		t.Fatalf("incomplete = %t, progress = %d, failures = %d", f.ScriptIncomplete(), f.Progress(), f.Count())
+	}
+}
+
 func TestFailureFrom(t *testing.T) {
 	t.Parallel()
 
@@ -184,5 +217,49 @@ func TestScope_CarriesTheCallID(t *testing.T) {
 	got, _ := audit.ScopeFrom(audit.WithScope(context.Background(), audit.Scope{CallID: "C"}))
 	if got.CallID != "C" {
 		t.Fatalf("ScopeFrom: %+v", got)
+	}
+}
+
+func TestResultFacts(t *testing.T) {
+	t.Parallel()
+	ctx, parent := audit.WithResult(t.Context())
+	audit.MarkReason(ctx, audit.ReasonScriptError)
+	child, result := audit.WithResult(ctx)
+	audit.MarkHTTP(child, 403, 27, true)
+	if got, want := result.Facts(), (audit.ResultFacts{Status: 403, ResponseBytes: 27, Truncated: true}); got != want {
+		t.Fatalf("child facts = %+v, want %+v", got, want)
+	}
+	if got := parent.Facts(); got != (audit.ResultFacts{Reason: audit.ReasonScriptError}) {
+		t.Fatalf("parent facts = %+v", got)
+	}
+	audit.MarkHTTP(t.Context(), 200, 0, false)
+	audit.MarkReason(t.Context(), audit.ReasonOK)
+}
+
+func TestResultReasonCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, outcome string
+		err           error
+		facts         audit.ResultFacts
+		want          audit.Reason
+	}{
+		{"audit error", audit.OutcomeError, audit.ErrLog, audit.ResultFacts{}, audit.ReasonAuditError},
+		{"canceled context", audit.OutcomeError, context.Canceled, audit.ResultFacts{}, audit.ReasonCancelled},
+		{"deadline", audit.OutcomeError, context.DeadlineExceeded, audit.ResultFacts{}, audit.ReasonCancelled},
+		{"cancelled outcome", audit.OutcomeCancelled, nil, audit.ResultFacts{}, audit.ReasonCancelled},
+		{"explicit code", audit.OutcomeError, nil, audit.ResultFacts{Reason: audit.ReasonRefused}, audit.ReasonRefused},
+		{"incomplete", audit.OutcomeError, nil, audit.ResultFacts{ScriptIncomplete: true}, audit.ReasonScriptIncomplete},
+		{"HTTP error", audit.OutcomeError, nil, audit.ResultFacts{Status: 404}, audit.ReasonHTTPError},
+		{"denied", audit.OutcomeDenied, nil, audit.ResultFacts{}, audit.ReasonGateDenied},
+		{"ok", audit.OutcomeOK, nil, audit.ResultFacts{}, audit.ReasonOK},
+		{"unmapped", audit.OutcomeError, errors.New("upstream"), audit.ResultFacts{}, audit.ReasonError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.facts.ReasonCode(tc.outcome, tc.err); got != tc.want {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

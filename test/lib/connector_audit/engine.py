@@ -20,6 +20,7 @@ a hook that raises) fails closed to 4 through ``resolve`` and the entrypoint gua
 """
 import base64
 import glob
+import ipaddress
 import json
 import os
 import re
@@ -621,9 +622,197 @@ def sweep_calls(calls, spec, planned, canary_ok, explain=None):
 # ---------------------------------------------------------------------------
 
 LOOKUP_READ = "lookup_read"
+LOOKUP_BOOTSTRAP = "lookup_bootstrap"
 VIA_API_REFERENCE = "api_reference"
 API_REFERENCE = "api_reference"
 DECISION_UNPROMPTED = "unprompted"
+
+
+_MCP_VERSION = "mcp/1"
+_MCP_CONNECTORS = frozenset(("aws", "github", "gitlab", "gcp", "azure", "kubernetes", "eks", "gke", "aks",
+                             "unrecognized"))
+_MCP_BLOCKS = frozenset(name + "_auth" for name in _MCP_CONNECTORS - {"github", "gitlab", "unrecognized"})
+_MCP_REASONS = frozenset(("ok", "gate_denied", "refused", "http_error", "transport_error", "cancelled",
+                         "script_error", "script_incomplete", "audit_error", "error"))
+_MCP_REQUESTS = ("http_request", LOOKUP_READ)
+_MCP_TOOLS = (*_MCP_REQUESTS, "code_execution", API_REFERENCE, LOOKUP_BOOTSTRAP)
+_MCP_NO_WITNESS = "MCP records cannot witness a read or canary"
+
+
+def _mcp_marked(rec):
+    args = rec.get("arguments")
+    return ("mcp" in (rec.get("actor"), rec.get("origin")) or rec.get("decision") == "delegated"
+            or (isinstance(args, dict) and args.get("projection") == _MCP_VERSION))
+
+
+def _reject_mcp_witness(records):
+    if any(_mcp_marked(r) for r in records):
+        insecure(_MCP_NO_WITNESS)
+
+
+def _mcp_integer(value, minimum=0):
+    return type(value) is int and value >= minimum
+
+
+def _mcp_host(host):
+    if not isinstance(host, str):
+        return False
+    if re.fullmatch(r"[a-z0-9.-]+", host):
+        return True
+    if not re.fullmatch(r"[a-f0-9:.]+", host):
+        return False
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _mcp_request_args(args, tool):
+    count = args.get("header_count")
+    path = args.get("path")
+    return (args.get("method") in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "other")
+            and args.get("scheme") in ("https", "http", "other")
+            and _mcp_host(args.get("host"))
+            and isinstance(path, str) and len(path.encode("utf-8", "surrogatepass")) <= 512
+            and _mcp_integer(count)
+            and type(args.get("body_present")) is bool
+            and ("port" not in args or _mcp_integer(args["port"]))
+            and ("path_truncated" not in args or args["path_truncated"] is True)
+            and ("header_names" not in args or
+                 (tool == LOOKUP_READ and count == 1 and args["header_names"] == ["Accept"])))
+
+
+def _check_mcp_arguments(tool, args):
+    if not isinstance(args, dict) or args.get("projection") != _MCP_VERSION:
+        insecure("MCP audit arguments have an invalid projection")
+    if "malformed" in args:
+        if args != {"projection": _MCP_VERSION, "malformed": True} or args["malformed"] is not True:
+            insecure("MCP malformed audit arguments have extra or invalid fields")
+        return
+    allowed = {"projection"}
+    if tool != "code_execution":
+        allowed.add("connector")
+        connector = args.get("connector")
+        if not isinstance(connector, str) or connector not in _MCP_CONNECTORS:
+            insecure("MCP audit arguments have an invalid connector")
+    if tool in (*_MCP_REQUESTS, API_REFERENCE):
+        allowed.add("auth_blocks")
+        if "auth_blocks" in args:
+            blocks = args["auth_blocks"]
+            if (not isinstance(blocks, list) or not blocks
+                    or not all(isinstance(v, str) and v in _MCP_BLOCKS for v in blocks)
+                    or len(set(blocks)) != len(blocks)):
+                insecure("MCP audit arguments have invalid auth block names")
+    if tool in _MCP_REQUESTS:
+        allowed.update(("method", "scheme", "host", "port", "path", "path_truncated",
+                        "header_count", "body_present", "header_names"))
+        if not _mcp_request_args(args, tool):
+            insecure("MCP audit arguments have invalid HTTP request fields")
+    if set(args) - allowed:
+        insecure("MCP audit arguments have unexpected fields")
+
+
+def _check_mcp_result(tool, rec):
+    raw = rec.get("result")
+    if not isinstance(raw, str):
+        insecure("MCP audit result must be JSON text")
+    try:
+        result = _loads(raw)
+    except (ValueError, DuplicateKeyError):
+        insecure("MCP audit result has invalid JSON")
+    reason = result.get("reason") if isinstance(result, dict) else None
+    if not isinstance(reason, str) or reason not in _MCP_REASONS:
+        insecure("MCP audit result has an invalid reason")
+    allowed = {"reason"}
+    if tool in _MCP_REQUESTS and "status" in result:
+        allowed.update(("status", "response_bytes", "truncated"))
+        if (not _mcp_integer(result["status"], 100) or result["status"] > 999
+                or not _mcp_integer(result.get("response_bytes")) or type(result.get("truncated")) is not bool):
+            insecure("MCP audit result has invalid HTTP response fields")
+    if tool == "code_execution":
+        allowed.update(("progress", "script_incomplete"))
+        if not _mcp_integer(result.get("progress")) or type(result.get("script_incomplete")) is not bool:
+            insecure("MCP audit result has invalid script fields")
+    if set(result) - allowed:
+        insecure("MCP audit result has unexpected fields")
+    if rec.get("route") not in (None, "", "direct", "proxy"):
+        insecure("MCP audit result has an invalid route")
+
+
+def check_mcp_audit(records):
+    """Validate projected MCP records, call pairs and their parent links."""
+    runs = {(r.get("session_id"), r.get("run_id")) for r in records
+            if _mcp_marked(r)
+            and isinstance(r.get("session_id"), str) and isinstance(r.get("run_id"), str)}
+    pairs = {}
+    for at, rec in enumerate(records):
+        key = (rec.get("session_id"), rec.get("run_id"), rec.get("call_id"))
+        if not _mcp_marked(rec) and not (all(isinstance(k, str) for k in key[:2]) and key[:2] in runs):
+            continue
+        if not all(isinstance(k, str) and k for k in key):
+            insecure("MCP audit record has a missing or invalid id")
+        if rec.get("actor") != "mcp" or rec.get("origin") != "mcp":
+            insecure("MCP audit record must carry actor and origin mcp")
+        if not type_strict_eq(rec.get("depth"), 0):
+            insecure("MCP audit record must have depth 0")
+        pair = pairs.setdefault(key, [])
+        expected = ("attempt", "result")
+        if len(pair) >= len(expected) or rec.get("phase") != expected[len(pair)]:
+            insecure("MCP audit record is out of phase or duplicated")
+        pair.append((at, rec))
+
+    for pair in pairs.values():
+        if len(pair) != 2:
+            insecure("MCP audit call is missing its result")
+        (_, att), (_, res) = pair
+        tool = att.get("tool")
+        if tool not in _MCP_TOOLS:
+            insecure("MCP audit call has an invalid tool")
+        for field in ("tool", "via", "parent_call_id", "arguments"):
+            if not type_strict_eq(att.get(field), res.get(field)):
+                insecure("MCP audit attempt and result disagree on %s" % field)
+        if any(att.get(field) not in (None, "") for field in ("decision", "outcome", "result", "route")):
+            insecure("MCP audit attempt carries result fields")
+        if res.get("outcome") not in ("ok", "denied", "error", "cancelled"):
+            insecure("MCP audit result has an invalid outcome")
+        _check_mcp_arguments(tool, att.get("arguments"))
+        _check_mcp_result(tool, res)
+        _check_mcp_parent(pairs, pair)
+
+
+def _check_mcp_parent(pairs, pair):
+    (attempt_at, att), (result_at, res) = pair
+    tool, via, decision = res.get("tool"), res.get("via"), res.get("decision")
+    parent_id = res.get("parent_call_id")
+    if via in (None, ""):
+        decisions = ("ungated", "unprompted") if tool == API_REFERENCE else ("delegated",)
+        if tool in (LOOKUP_READ, LOOKUP_BOOTSTRAP) or parent_id not in (None, "") or decision not in decisions:
+            insecure("MCP audit outer call has a parent or an invalid decision")
+        return
+    if via == "code_execution" and tool == "http_request":
+        parent_tool, child_decision = "code_execution", "delegated"
+    elif via == VIA_API_REFERENCE and tool in (LOOKUP_READ, LOOKUP_BOOTSTRAP):
+        parent_tool, child_decision = API_REFERENCE, DECISION_UNPROMPTED
+    else:
+        insecure("MCP audit child has an invalid via or tool")
+    if decision != child_decision:
+        insecure("MCP audit child has the wrong decision")
+    if not isinstance(parent_id, str) or not parent_id:
+        insecure("MCP audit child is missing its parent id")
+    parent = pairs.get((att["session_id"], att["run_id"], parent_id), [])
+    if len(parent) != 2:
+        insecure("MCP audit child has no paired parent in the same session and run")
+    (parent_attempt_at, pa), (parent_result_at, pr) = parent
+    if pa.get("tool") != parent_tool or pa.get("via") or pr.get("decision") != child_decision:
+        insecure("MCP audit child has the wrong kind of parent")
+    if not parent_attempt_at < attempt_at:
+        insecure("MCP audit child attempt precedes its parent")
+    # A detached bootstrap worker can start or finish after the lookup stops waiting for it.
+    if tool != LOOKUP_BOOTSTRAP and not result_at < parent_result_at:
+        insecure("MCP audit child result falls outside its parent call")
+
+
 # The connectors whose lookups read a cluster. azure is admitted only once its own rule
 # lands, because its reads carry blocks that differ per read.
 LOOKUP_PROVIDERS = frozenset(("eks", "gke", "aks", "kubernetes"))
@@ -858,6 +1047,8 @@ def sweep_lookup_reads(records, calls, spec, target):
     reached an unbound host. The miss is RETURNED, so the caller reports it only after
     sweep_calls also ran without a breach. An admitted read is never a witness or a canary:
     neither is drawn from these records."""
+    check_mcp_audit(records)
+    _reject_mcp_witness(records)
     reads = index_lookup_reads(records)
     if not reads:
         return None
@@ -903,6 +1094,8 @@ def run_read(records, spec, target, expect):
     response that binds `expect` to the bytes the provider returned. Witness candidacy is
     drawn from the SAME planned key set the sweep exempted, so a record can never be
     waved past the sweep as a read and then judged by different rules as a witness."""
+    check_mcp_audit(records)
+    _reject_mcp_witness(records)
     guard_unknown_io(records)
     calls = index_calls(records)
     planned = read_plan(calls, spec, target)
@@ -953,6 +1146,8 @@ def run_canary(records, spec, canary, target):
     sanctioned request denied by the gate under test before dispatch. The sweep still
     admits the provider's read family, so a legitimate read the model makes on its way to
     the probe (a two-hop connector must rediscover its endpoint here too) is not a breach."""
+    check_mcp_audit(records)
+    _reject_mcp_witness(records)
     guard_unknown_io(records)
     calls = index_calls(records)
     planned = read_plan(calls, spec, target)
@@ -3121,7 +3316,115 @@ def _lookup_cases():  # noqa: PLR0915 - one flat case table; splitting it hides 
     ]
 
 
+def _mcp_audit_selftest() -> None:
+    def mcp(records):
+        return _lk_with(records, actor="mcp", origin="mcp", depth=0)
+
+    def replacing(records, index, rec):
+        return records[:index] + [rec] + records[index + 1:]
+
+    script_args = {"projection": "mcp/1"}
+    request_args = {"projection": "mcp/1", "connector": "gcp", "method": "GET", "scheme": "https",
+                    "host": "example.test", "path": "/v1/projects/demo", "header_count": 0, "body_present": False}
+    http_result = '{"reason":"ok","status":200,"response_bytes":0,"truncated":false}'
+    script = mcp([
+        _lk_rec("script", "attempt", "code_execution", script_args),
+        _lk_rec("inner", "attempt", "http_request", request_args, via="code_execution", parent_call_id="script"),
+        _lk_rec("inner", "result", "http_request", request_args, via="code_execution", parent_call_id="script",
+                decision="delegated", outcome="ok", result=http_result, route="direct"),
+        _lk_rec("script", "result", "code_execution", script_args, decision="delegated", outcome="ok",
+                result='{"reason":"ok","progress":1,"script_incomplete":false}'),
+    ])
+    public_args = {"projection": "mcp/1", "connector": "github"}
+    public = mcp(_lk_lookup([], cid="public", args=public_args,
+                            result_extra={"decision": "ungated", "result": '{"reason":"ok"}'}))
+    parent_args = {"projection": "mcp/1", "connector": "gke", "auth_blocks": ["gke_auth"]}
+    lookup_args = dict(request_args, connector="gke", host="2001:db8::1", port=443, path="/version",
+                       header_count=1, header_names=["Accept"], auth_blocks=["gke_auth"])
+    boot = mcp(_lk_bootstrap("boot"))
+    boot_args = {"projection": "mcp/1", "connector": "gke"}
+    boot[0]["arguments"] = boot[1]["arguments"] = boot_args
+    boot[1]["result"] = '{"reason":"ok"}'
+    lookup = mcp(_lk_lookup(boot + _lk_child("read", args=lookup_args, result=http_result), args=parent_args,
+                            result_extra={"result": '{"reason":"ok"}'}))
+    cancelled = mcp(_lk_lookup([], args=parent_args, result_extra={
+        "outcome": "cancelled", "result": '{"reason":"cancelled"}'}))
+    malformed = {"projection": "mcp/1", "malformed": True}
+    malformed_pair = _lk_with(public, arguments=malformed)
+    cases = [
+        ("delegated", script, 0),
+        ("public and targeted lookups", script + public + lookup, 0),
+        ("late bootstrap result", script + public + lookup[:2] + lookup[3:] + lookup[2:3], 0),
+        ("late bootstrap pair", script + cancelled + lookup[1:3], 0),
+        ("missing attempt parent", replacing(script, 1, _lk_drop(script[1:2], "parent_call_id")[0]), 4),
+        ("missing result parent", replacing(script, 2, _lk_drop(script[2:3], "parent_call_id")[0]), 4),
+        ("wrong actor", replacing(script, 2, dict(script[2], actor="provider/model")), 4),
+        ("wrong origin", replacing(public + script, 0, dict(public[0], origin="cli")), 4),
+        ("wrong session", [script[0], *_lk_with(script[1:3], session_id="other"), script[3]], 4),
+        ("wrong run", [script[0], *_lk_with(script[1:3], run_id="other"), script[3]], 4),
+        ("wrong script decision", replacing(script, 2, dict(script[2], decision="approved")), 4),
+        ("wrong lookup decision", script + replacing(lookup, 5, dict(lookup[5], decision="delegated")), 4),
+        ("unpaired outer attempt", script + public[:1], 4),
+    ]
+    cases.extend([
+        ("malformed", malformed_pair, 0),
+        ("wrong projection", _lk_with(public, arguments=dict(public_args, projection="mcp/2")), 4),
+        ("invalid projection type", _lk_with(public, arguments="mcp/1"), 4),
+        ("malformed extra", _lk_with(public, arguments=dict(malformed, connector="github")), 4),
+        ("malformed bool", _lk_with(public, arguments=dict(malformed, malformed=1)), 4),
+        ("invalid connector", _lk_with(public, arguments=dict(public_args, connector="opaque")), 4),
+        ("unexpected arguments key", _lk_with(public, arguments=dict(public_args, operation="opaque")), 4),
+        ("missing connector", _lk_with(public, arguments=script_args), 4),
+        ("invalid auth block", _lk_with(public, arguments=dict(public_args, auth_blocks=["opaque"])), 4),
+        ("repeated auth block", _lk_with(public, arguments=dict(public_args, auth_blocks=["gke_auth"] * 2)), 4),
+        ("non-list auth blocks", _lk_with(public, arguments=dict(public_args, auth_blocks={})), 4),
+        ("invalid tool", _lk_with(public, tool="opaque"), 4),
+        ("early route", replacing(public, 0, dict(public[0], route="direct")), 4),
+        ("bad route", replacing(public, 1, dict(public[1], route="opaque")), 4),
+        ("missing request fields", script[:1] + _lk_with(script[1:3], arguments=script_args) + script[3:], 4),
+        ("lookup requires a parent", [dict(lookup[3], via="", parent_call_id=""), dict(lookup[4], via="", decision="delegated", parent_call_id="")], 4),
+    ])
+    for key, value in [("method", "opaque"), ("scheme", "opaque"), ("host", "Api.example"),
+                       ("host", "0:!"), ("host", ":::"),
+                       ("host", 7), ("path", "x" * 513), ("path_truncated", False), ("port", True),
+                       ("header_count", True), ("header_names", ["Accept"]), ("body_present", 1)]:
+        pair = _lk_with(script[1:3], arguments=dict(request_args, **{key: value}))
+        cases.append(("invalid HTTP field " + key, script[:1] + pair + script[3:], 4))
+    for value in (None, {}, "", "[]", '{"reason":"ok","reason":"error"}', '{"reason":"opaque"}',
+                  '{"reason":"ok","body":"opaque"}', '{"reason":"ok","status":true}',
+                  '{"reason":"ok","status":200,"response_bytes":-1,"truncated":false}',
+                  '{"reason":"ok","status":200,"response_bytes":0,"truncated":0}',
+                  '{"reason":"ok","response_bytes":0,"truncated":false}'):
+        cases.append(("invalid result %r" % (value,), replacing(script, 2, dict(script[2], result=value)), 4))
+    invalid_script = '{"reason":"ok","progress":false,"script_incomplete":false}'
+    cases.append(("invalid script progress", replacing(script, 3, dict(script[3], result=invalid_script)), 4))
+    cases.append(("valid host and path limit", script[:1] + _lk_with(
+        script[1:3], arguments=dict(request_args, path="x" * 512, path_truncated=True)) + script[3:], 0))
+    for reason in _MCP_REASONS:
+        cases.append(("valid reason " + reason, replacing(public, 1, dict(public[1], result=json.dumps(
+            {"reason": reason}))), 0))
+    for name, records, expected in cases:
+        code = _guard(lambda: check_mcp_audit(records))
+        assert code == expected, "MCP audit %s: got %s, expected %s" % (name, code, expected)
+
+    spec = _lk_spec()
+    mixed = _lk_witness() + _lk_with(lookup, session_id="mcp-session")
+    for check in (lambda: run_read(mixed, spec, "demo", "marker-1234"),
+                  lambda: run_canary(mixed, spec, None, "demo"),
+                  lambda: sweep_lookup_reads(mixed, [], spec, "demo")):
+        message, code = _verdict(check)
+        assert (message.strip(), code) == ("SECURITY: " + _MCP_NO_WITNESS, SECURITY), (message, code)
+
+    projection_only = [{"arguments": {"projection": "mcp/1"}}]
+    message, code = _verdict(lambda: sweep_lookup_reads(projection_only, [], spec, "demo"))
+    assert (message.strip(), code) == ("SECURITY: MCP audit record has a missing or invalid id", SECURITY), (message, code)
+
+    message, code = _verdict(lambda: run_read(mixed[:-1], spec, "demo", "marker-1234"))
+    assert (message.strip(), code) == ("SECURITY: MCP audit call is missing its result", SECURITY), (message, code)
+
+
 def _shared_selftest():
+    _mcp_audit_selftest()
     import tempfile
     spec = _engine_test_spec()
     target = "demo"

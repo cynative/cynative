@@ -2,33 +2,22 @@ package agent
 
 import (
 	"fmt"
-	"regexp"
+
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
 // untrustedTag is the delimiter that fences external tool output as untrusted
 // data in the transcript.
 const untrustedTag = "tool_output"
 
-// escapeFence neutralizes any closing delimiter for tag — including whitespace
-// and case variants like "</tag >" or "</TAG>" — so fenced content cannot break
-// out of its boundary. All variants normalize to the single escaped spelling.
-// Shared by wrapUntrusted and the verify.go finding/evidence fences.
+// escapeFence neutralizes closing delimiters in the transcript.
 func escapeFence(s, tag string) string {
-	re := regexp.MustCompile(`(?i)</\s*` + regexp.QuoteMeta(tag) + `\s*>`)
-
-	return re.ReplaceAllString(s, "<\\/"+tag+">")
+	return toolcall.EscapeFence(s, tag)
 }
 
-// wrapUntrusted fences external tool output as untrusted data, tagging it with
-// the producing tool for provenance and escaping the closing delimiter.
+// wrapUntrusted fences external tool output and names the producing tool.
 func wrapUntrusted(toolName, content string) string {
-	return fmt.Sprintf(
-		"<%s tool=%q>\n%s\n</%s>",
-		untrustedTag,
-		toolName,
-		escapeFence(content, untrustedTag),
-		untrustedTag,
-	)
+	return toolcall.WrapUntrusted(toolName, content)
 }
 
 // pipedInputTag fences operator-piped stdin that the cli folds into the task as

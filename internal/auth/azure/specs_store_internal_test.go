@@ -14,9 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const testRawBase = "https://raw.example/Azure/azure-rest-api-specs"
@@ -1174,5 +1176,137 @@ func TestSpecStore_EvictCountsAFailedRemoval(t *testing.T) {
 	}
 	if _, err := os.Stat(paths[0]); err != nil {
 		t.Errorf("the file that failed to go: %v", err)
+	}
+}
+
+type indexValueKey struct{}
+
+func TestSpecStore_IndexLoadDetachedLifetime(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		root, cancelRoot := context.WithCancel(t.Context())
+		defer cancelRoot()
+		caller, cancelCaller := context.WithTimeout(t.Context(), time.Second)
+		defer cancelCaller()
+		gate := workgate.New(root, workgate.Config{DetachedSlots: 1})
+		worker := make(chan context.Context, 1)
+		calls := 0
+		listing := func(ctx context.Context, _ *http.Client, _ string) (*Listing, error) {
+			calls++
+			worker <- ctx
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		}
+		cfg := SpecStoreConfig{
+			Cache: cache.Config{Dir: dir, TTL: time.Hour, Clock: time.Now},
+			Root:  root, WorkGate: gate, Listing: listing,
+		}
+		store := NewSpecStore(cfg)
+		done := make(chan error, 1)
+		go func() {
+			_, err := store.Index(context.WithValue(caller, indexValueKey{}, "lookup"))
+			done <- err
+		}()
+		ctx := <-worker
+		cancelCaller()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("caller wait = %v", err)
+		}
+		if _, ok := ctx.Deadline(); ok || ctx.Err() != nil || ctx.Value(indexValueKey{}) != "lookup" {
+			t.Fatal("Azure load inherited the caller deadline or lost caller values")
+		}
+		if _, err := NewSpecStore(cfg).Index(t.Context()); !errors.Is(err, workgate.ErrDetachedBusy) {
+			t.Fatalf("second store started with no slot: %v", err)
+		}
+		peer := make(chan error, 1)
+		go func() {
+			_, err := store.Index(t.Context())
+			peer <- err
+		}()
+		synctest.Wait()
+		cancelRoot()
+		if err := <-peer; !errors.Is(err, context.Canceled) {
+			t.Fatalf("joiner = %v, want the load's cancellation", err)
+		}
+		if calls != 1 {
+			t.Fatalf("%d Azure index loads started for the same store", calls)
+		}
+	})
+}
+
+func TestSpecStore_IndexLoadCleanup(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		want error
+	}{
+		{"success", nil},
+		{"listing timeout", context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				root := &countedIndexRoot{Context: t.Context()}
+				gate := workgate.New(root, workgate.Config{})
+				worker := make(chan context.Context, 1)
+				store := NewSpecStore(SpecStoreConfig{
+					Cache: cache.Config{Dir: dir, TTL: time.Hour, Clock: time.Now}, Root: root, WorkGate: gate,
+					Listing: func(ctx context.Context, _ *http.Client, _ string) (*Listing, error) {
+						worker <- ctx
+						if tt.want != nil {
+							timed, cancel := context.WithTimeout(ctx, time.Second)
+							defer cancel()
+							<-timed.Done()
+
+							return nil, timed.Err()
+						}
+
+						return listingOf(computeNew), nil
+					},
+				})
+				if _, err := store.Index(t.Context()); !errors.Is(err, tt.want) {
+					t.Fatalf("Index = %v, want %v", err, tt.want)
+				}
+				if err := gate.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ctx := <-worker
+				if root.Err() != nil || root.callbacks.Load() != 0 || !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatal("index load did not remove its root callback and cancel its context")
+				}
+			})
+		})
+	}
+}
+
+// countedIndexRoot exposes cancellation links in the index-load tests.
+type countedIndexRoot struct {
+	context.Context
+
+	callbacks atomic.Int32
+}
+
+func (*countedIndexRoot) Value(any) any { return nil }
+
+func (r *countedIndexRoot) AfterFunc(fn func()) func() bool {
+	r.callbacks.Add(1)
+	stop := context.AfterFunc(r.Context, func() {
+		r.callbacks.Add(-1)
+		fn()
+	})
+
+	return func() bool {
+		if !stop() {
+			return false
+		}
+		r.callbacks.Add(-1)
+
+		return true
 	}
 }

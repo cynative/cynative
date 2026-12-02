@@ -80,7 +80,7 @@ func resolveIdentity(
 		projectID = quotaProjectIDFromJSON(facts.credJSON)
 	}
 
-	if credType == "" && md.OnGCE() {
+	if credType == "" && md != nil && md.OnGCE() {
 		if email, merr := md.Email(ctx); merr == nil {
 			if projectID == "" {
 				projectID, _ = md.ProjectID(ctx)

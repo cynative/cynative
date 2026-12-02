@@ -164,7 +164,7 @@ type gitlabProvider struct {
 	// docs serves api_reference and the unmatched-request hint; set by buildGitLabProvider.
 	docs     openAPIDocs
 	resolver addrResolver
-	// egress routes the registration probe; set by buildGitLabProvider.
+	// egress routes and charges the registration and metadata probes; set by buildGitLabProvider.
 	egress *Egress
 	// handoff passes the table's download to the master docs; nil for bare providers in tests.
 	handoff *openAPIHandoff

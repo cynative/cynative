@@ -25,7 +25,7 @@ const (
 	gcpTokenRefreshOverallTimeout = 30 * time.Second
 )
 
-// withRefreshClient returns ctx carrying the bounded, routed refresh client
+// withRefreshClient returns ctx carrying the bounded, routed and charged refresh client
 // under the [oauth2.HTTPClient] key. A token source constructed with this context
 // (the long-lived ADC credentials from google.FindDefaultCredentials at
 // registration, and every identity prober) issues every OAuth token refresh
@@ -59,5 +59,5 @@ func (e *Egress) refreshClientWithTimeouts(overall, responseHeader time.Duration
 	tr := e.Transport()
 	tr.ResponseHeaderTimeout = responseHeader
 
-	return &http.Client{Transport: tr, Timeout: overall}
+	return &http.Client{Transport: e.ChargeHTTP(tr), Timeout: overall}
 }

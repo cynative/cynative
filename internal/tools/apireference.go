@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/invopop/jsonschema"
 
 	"github.com/cynative/cynative/internal/apiref"
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/transport"
 )
@@ -35,7 +37,8 @@ const apiReferenceDescription = "Look up one connector API operation by exact na
 	"elements, aggregated APIs whose server is not answering, and lookup by resource or verb."
 
 const (
-	apiReferenceNote = "Replace every <placeholder>; percent-encode query and form values and every path value " +
+	kubernetesConnector = "kubernetes"
+	apiReferenceNote    = "Replace every <placeholder>; percent-encode query and form values and every path value " +
 		"(encodeURIComponent, so a '/' inside a path value becomes %2F); only a <Name+> path value spans " +
 		"segments: encode each segment and keep the '/' between them; " +
 		"and in a JSON body replace a quoted string placeholder, quotes included, with JSON.stringify(value) and " +
@@ -88,7 +91,7 @@ type lookupBlocks struct {
 // of returns the block named <name>_auth, nil when the call sent none or null.
 func (b *lookupBlocks) of(name string) json.RawMessage {
 	raw := map[string]json.RawMessage{
-		"aws": b.AWS, "gcp": b.GCP, "eks": b.EKS, "gke": b.GKE, "aks": b.AKS, "kubernetes": b.Kubernetes,
+		"aws": b.AWS, "gcp": b.GCP, "eks": b.EKS, "gke": b.GKE, "aks": b.AKS, kubernetesConnector: b.Kubernetes,
 		"azure": b.Azure,
 	}[name]
 	if string(raw) == "null" {
@@ -122,6 +125,7 @@ type apiReferenceTool struct {
 	sink      audit.Sink
 	newID     func() string
 	execute   readExecutor
+	surface   Surface
 }
 
 // readExecutor performs one credentialed read: transport.Client.ExecuteStructured in production.
@@ -136,23 +140,58 @@ func NewAPIReferenceTool(providers []auth.Provider, egress *auth.Egress, sink au
 	return newAPIReferenceTool(providers, egress, sink)
 }
 
+// NewAPIReferenceToolFor builds api_reference for the selected surface.
+func NewAPIReferenceToolFor(
+	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, surface Surface, r *redact.Redactor,
+) schema.InvokableTool {
+	return newAPIReferenceToolFor(providers, egress, sink, surface, r)
+}
+
 func newAPIReferenceTool(
 	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, opts ...apiReferenceOption,
+) *apiReferenceTool {
+	return newAPIReferenceToolFor(providers, egress, sink, SurfaceCLI, nil, opts...)
+}
+
+func newAPIReferenceToolFor(
+	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, surface Surface, r *redact.Redactor,
+	opts ...apiReferenceOption,
 ) *apiReferenceTool {
 	if egress == nil {
 		egress = auth.NoProxy()
 	}
+	params := schema.ReflectParams[apiReferenceArgs]()
+	desc := apiReferenceDescription
+	if surface == SurfaceMCP {
+		desc += " " + mcpCredentialRule + " " + mcpUntrustedRule
+		for block, member := range params.Properties.FromOldest() {
+			name, isBlock := strings.CutSuffix(block, "_auth")
+			if !isBlock {
+				continue
+			}
+			params.Properties.Set(block, &jsonschema.Schema{Description: member.Description})
+			switch name {
+			case "aws", "azure":
+				requireSelected(params, "connector", name, []string{"service"}, "", nil)
+			case "gcp":
+				// The public catalog can infer service from the operation.
+			default:
+				requireSelected(params, "connector", name, []string{block, "model"}, block, member)
+			}
+		}
+	}
 	t := &apiReferenceTool{
 		info: &schema.ToolInfo{
 			Name:   "api_reference",
-			Desc:   apiReferenceDescription,
-			Params: schema.ReflectParams[apiReferenceArgs](),
+			Desc:   desc,
+			Params: params,
 		},
 		providers: providers,
 		egress:    egress,
 		sink:      sink,
 		newID:     uuid.NewString,
-		execute:   transport.NewClient(transport.WithEgress(egress)).ExecuteStructured,
+		execute:   newHTTPClientFor(egress, surface, r).ExecuteStructured,
+		surface:   surface,
 	}
 	for _, o := range opts {
 		o(t)
@@ -171,6 +210,11 @@ func (t *apiReferenceTool) Info() *schema.ToolInfo { return t.info }
 // Run looks up the operation. Every outcome is a result string; the only Go error is a fatal audit-write failure
 // during a targeted lookup, which must abort the run.
 func (t *apiReferenceTool) Run(ctx context.Context, argumentsInJSON string) (string, error) {
+	if t.surface == SurfaceMCP {
+		if err := schema.ValidateArguments(argumentsInJSON, t.info.Params); err != nil {
+			return rejected(ctx, err.Error()), nil
+		}
+	}
 	var args lookupArgs
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return rejected(ctx, "invalid arguments: "+err.Error()), nil //nolint:nilerr // a result, not a Go error.
@@ -202,7 +246,7 @@ func (t *apiReferenceTool) Run(ctx context.Context, argumentsInJSON string) (str
 
 // missingBlock answers a targeted connector's lookup that sent no block of its own.
 func missingBlock(name string) string {
-	if name == "kubernetes" {
+	if name == kubernetesConnector {
 		return "kubernetes_auth is required for a kubernetes lookup; pass {} as in http_request"
 	}
 
@@ -227,6 +271,7 @@ func (t *apiReferenceTool) answer(ctx context.Context, res apiref.Result) string
 
 func rejected(ctx context.Context, reason string) string {
 	audit.MarkFailed(ctx)
+	audit.MarkReason(ctx, audit.ReasonRefused)
 
 	return capped(referenceOutput{Outcome: apiref.OutcomeNotFound, Reason: reason})
 }

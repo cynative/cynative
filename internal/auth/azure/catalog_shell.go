@@ -19,6 +19,8 @@ const metadataAPIVersion = "2022-09-01"
 // providerOpsAPIVersion is the pinned api-version for providerOperations.
 const providerOpsAPIVersion = "2022-04-01"
 
+const azureCatalogBytes = 64 << 20
+
 // defaultHTTPTimeout is the per-request timeout for Azure metadata HTTPS fetches.
 const defaultHTTPTimeout = 30 * time.Second
 
@@ -84,8 +86,7 @@ func NewCatalog(cfg CatalogConfig) PeekableCatalog {
 
 func fetchCatalog(ctx context.Context, cfg CatalogConfig) (CatalogData, error) {
 	getEndpoints := func(ctx context.Context, mURL string) ([]byte, error) {
-		body, err := cloudauth.GetBytes(ctx, cfg.HTTPClient, withAPIVersion(mURL, metadataAPIVersion), "")
-		return body, err
+		return cloudauth.GetBytes(ctx, cfg.HTTPClient, withAPIVersion(mURL, metadataAPIVersion), "", azureCatalogBytes)
 	}
 	getProviderOps := func(ctx context.Context, armBase string) (map[string]ProviderOps, error) {
 		return fetchAllProviderOps(ctx, cfg, armBase)
@@ -120,8 +121,7 @@ func getAuthedBytes(ctx context.Context, cfg CatalogConfig, rawURL string) ([]by
 			return nil, fmt.Errorf("acquire ARM token: %w", terr)
 		}
 	}
-	body, err := cloudauth.GetBytes(ctx, cfg.HTTPClient, rawURL, tok)
-	return body, err
+	return cloudauth.GetBytes(ctx, cfg.HTTPClient, rawURL, tok, azureCatalogBytes)
 }
 
 func getAuthedJSON(ctx context.Context, cfg CatalogConfig, rawURL string) (allProviderOpsResponse, error) {

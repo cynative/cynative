@@ -21,6 +21,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const (
@@ -69,6 +70,9 @@ type SpecStoreConfig struct {
 	Listing func(ctx context.Context, client *http.Client, repoURL string) (*Listing, error)
 	// Summarize reads a spec file's summary. Required.
 	Summarize func(body []byte) (*FileSummary, error)
+	// Root and WorkGate own the shared index load.
+	Root     context.Context
+	WorkGate *workgate.Gate
 }
 
 // SpecStore serves the specs index and the spec files a lookup needs, verified by blob id and cached on disk by it.
@@ -99,8 +103,10 @@ type SpecStore struct {
 	flights map[string]*flight
 
 	// loadMu guards loading, the index load in flight, or nil when none is.
-	loadMu  sync.Mutex
-	loading *indexLoad
+	loadMu   sync.Mutex
+	loading  *indexLoad
+	root     context.Context
+	workGate *workgate.Gate
 
 	// sizeMu guards cacheSize, the bytes the files dir held at the last scan plus every write since, or -1 before
 	// the first scan; writes, the store's cache writes so far; and rescan, how many writes apart scans are.
@@ -129,6 +135,9 @@ type indexLoad struct {
 
 // NewSpecStore builds the store. Nothing is read until the first Index, File or Summary call.
 func NewSpecStore(cfg SpecStoreConfig) *SpecStore {
+	if cfg.Root == nil {
+		cfg.Root = cfg.WorkGate.Root()
+	}
 	listing := cfg.Listing
 	if listing == nil {
 		listing = FetchListing
@@ -161,6 +170,8 @@ func NewSpecStore(cfg SpecStoreConfig) *SpecStore {
 		clock:     cfg.Cache.Clock,
 		filesDir:  filepath.Join(cfg.Cache.Dir, filesDirName),
 		index:     tc,
+		root:      cfg.Root,
+		workGate:  cfg.WorkGate,
 		failure:   cache.RecordLoadFailure(tc),
 		maxFile:   maxFileBytes,
 		maxCache:  maxFileCacheBytes,
@@ -181,8 +192,8 @@ func NewSpecStore(cfg SpecStoreConfig) *SpecStore {
 //
 // A loaded index is returned without waiting. Otherwise the caller starts the store's one load, or joins the one in
 // flight, and waits for it or for its own context. The load runs in its own goroutine under the context of the caller
-// that started it with the cancellation removed, so no caller's interrupt or deadline stops a load the others share;
-// the listing's own deadline (listingTimeout) bounds it.
+// that started it with cancellation linked to the store's root. The listing's own deadline (listingTimeout)
+// bounds the listing, and callers keep joining that load until it returns.
 func (s *SpecStore) Index(ctx context.Context) (*Index, error) {
 	if ix := s.index.TryPeek(); ix != nil {
 		return ix, nil
@@ -217,15 +228,20 @@ func (s *SpecStore) joinIndexLoad(ctx context.Context) (*indexLoad, error) {
 		return nil, err
 	}
 	l := &indexLoad{done: make(chan struct{})}
-	s.loading = l
-	loadCtx := context.WithoutCancel(ctx)
-	go func() {
+	loadCtx, cleanup := workgate.DetachedContext(ctx, s.root, 0)
+	if err := s.workGate.Spawn(ctx, func() {
+		defer cleanup()
 		l.ix = s.index.Get(loadCtx)
 		s.loadMu.Lock()
 		s.loading = nil
 		s.loadMu.Unlock()
 		close(l.done)
-	}()
+	}); err != nil {
+		cleanup()
+
+		return nil, err
+	}
+	s.loading = l
 
 	return l, nil
 }

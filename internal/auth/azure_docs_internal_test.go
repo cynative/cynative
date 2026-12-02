@@ -56,13 +56,13 @@ func TestNewAzureDocsAnswersWithoutIO(t *testing.T) {
 
 		return nil, context.Canceled
 	})}
-	docs := newAzureDocs(cache.Config{Dir: t.TempDir(), TTL: time.Hour, Clock: time.Now},
+	docs := newAzureDocs(context.Background(), cache.Config{Dir: t.TempDir(), TTL: time.Hour, Clock: time.Now},
 		"https://management.azure.com", client, func(err error) error { return err },
 		func() azurehardening.Catalog {
 			t.Error("the gate was peeked")
 
 			return nil
-		})
+		}, nil)
 	p := newAzureProvider(fakeAzureCatalog{}, "scope", nil)
 	p.docs = docs
 	got := p.Reference(
@@ -108,9 +108,9 @@ func TestNewAzureDocsScrubsIndexFetchErrors(t *testing.T) {
 		return nil, errors.New("fetch failed: hunter2")
 	})}
 	docs := newAzureDocs(
-		cache.Config{Dir: t.TempDir(), TTL: time.Hour, Clock: time.Now},
+		context.Background(), cache.Config{Dir: t.TempDir(), TTL: time.Hour, Clock: time.Now},
 		"https://management.azure.com", client, scrub,
-		func() azurehardening.Catalog { return nil },
+		func() azurehardening.Catalog { return nil }, nil,
 	)
 	p := newAzureProvider(fakeAzureCatalog{}, "scope", nil)
 	p.docs = docs

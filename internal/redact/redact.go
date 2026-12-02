@@ -24,6 +24,7 @@ type Redactor struct {
 	// rounds bounds how many rounds Redact runs, counting the one that changes
 	// nothing.
 	rounds int
+	mcp    bool
 }
 
 // New builds a Redactor with the production rule set and header denylist.
@@ -70,9 +71,14 @@ func (r *Redactor) Redact(s string) string {
 	return placeholder("unstable")
 }
 
-// redact runs the rules over s, then over the decoded content of the JSON strings
-// in s, depth levels deep.
+// redact runs the rules over s and the decoded content of its JSON strings,
+// depth levels deep.
 func (r *Redactor) redact(s string, depth int) string {
+	// In MCP mode a URL can mix literal query bytes with JSON escapes. Scrub
+	// the decoded URL first so a raw pass cannot leave the rest of its query.
+	if r.mcp && depth > 0 {
+		return r.apply(r.encoded(s, depth-1))
+	}
 	s = r.apply(s)
 	if depth > 0 {
 		s = r.encoded(s, depth-1)
@@ -109,8 +115,9 @@ func (ru rule) apply(s string) string {
 // model-egress boundaries; on content with no Location it equals Redact. Content
 // that already holds the sentinel delimiter could steer a restored URL to another
 // place, so it is redacted like any other content, Location included.
+// In MCP mode this method applies full Redact.
 func (r *Redactor) RedactPreservingLocation(s string) string {
-	if strings.ContainsRune(s, sentinelDelim) {
+	if r.mcp || strings.ContainsRune(s, sentinelDelim) {
 		return r.Redact(s)
 	}
 
@@ -154,12 +161,11 @@ func locationSentinel(i int) string {
 	return string(sentinelDelim) + "cynative-loc-" + strconv.Itoa(i) + string(sentinelDelim)
 }
 
-// RedactHeader rewrites h in place. A denylisted header's values become
-// [REDACTED:header]; the Location header is left untouched (redirect-following
-// depends on signed Location URLs); every other header value
-// is content-redacted via Redact (so a token in an arbitrary header is caught).
+// RedactHeader rewrites h in place. Denylisted values become [REDACTED:header].
+// The CLI preserves Location for redirect-following. MCP redacts it like other
+// header values, using Redact.
 func (r *Redactor) RedactHeader(h http.Header) {
-	r.redactFields(h, true)
+	r.redactFields(h, !r.mcp)
 }
 
 // RedactTrailer rewrites trailer fields in place like RedactHeader but WITHOUT

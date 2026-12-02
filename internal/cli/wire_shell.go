@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -97,6 +98,14 @@ func buildController(editor *editorTarget, state *interrupt.State) *ui.TerminalC
 // and newDeps already carries the controller branches; inlining this pushes it
 // past the complexity-6 shell budget.
 func newAuditSinkShell(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error) {
+	return openAuditSinkShell(cfg, prov, auditSinkOptions{
+		actor: cfg.LLM.Provider + "/" + cfg.LLM.Model, diagnostics: os.Stderr,
+	})
+}
+
+func openAuditSinkShell(
+	cfg config.Config, prov *audit.AgentProvenance, settings auditSinkOptions,
+) (audit.Sink, func() error, error) {
 	if !cfg.Audit.Enabled {
 		return nil, func() error { return nil }, nil
 	}
@@ -106,16 +115,17 @@ func newAuditSinkShell(cfg config.Config, prov *audit.AgentProvenance) (audit.Si
 		MaxSizeMB:     cfg.Audit.MaxSizeMB,
 		RetentionDays: cfg.Audit.RetentionDays,
 		Compress:      cfg.Audit.Compress,
+		MaxBackups:    settings.maxBackups,
 	})
 	if err != nil {
 		return nil, nil, err // runResearch wraps with "open audit log:".
 	}
 
 	opts := []audit.Option{
-		audit.WithActor(cfg.LLM.Provider + "/" + cfg.LLM.Model), audit.WithDrain(auth.BootstrapDrainTimeout),
+		audit.WithActor(settings.actor), audit.WithDrain(auth.BootstrapDrainTimeout),
 		audit.WithDrainNotice(func(d time.Duration) {
 			_, _ = fmt.Fprintf(
-				os.Stderr,
+				settings.diagnostics,
 				"cynative: waiting up to %s for a cluster call to write its audit record\n",
 				d,
 			)
@@ -125,7 +135,7 @@ func newAuditSinkShell(cfg config.Config, prov *audit.AgentProvenance) (audit.Si
 		opts = append(opts, audit.WithAgent(*prov))
 	}
 
-	l := audit.New(w, opts...)
+	l := audit.New(w, append(opts, settings.options...)...)
 
 	return l, l.Closer(w.Close), nil
 }
@@ -181,11 +191,14 @@ func resolveHomeDir() (string, error) {
 	return filepath.Clean(raw), nil
 }
 
-// newDeps wires the production collaborators for the cli. It is the composition
-// root: the only place that reads the real environment — [os.LookupEnv] (via the
-// config loader), the auth providers, stdio, and the glamour-backed UI — so it
-// lives in the shell, excluded from the coverage gate.
+// newDeps assembles the production research CLI collaborators.
 func newDeps() *deps {
+	d := newProcessDeps()
+	d.wireCLI()
+	return d
+}
+
+func (d *deps) wireCLI() {
 	stdinIsTTY := term.IsTerminal(int(os.Stdin.Fd()))
 	inR, promptW, hasTerminal, editor := resolveInteraction()
 
@@ -199,13 +212,23 @@ func newDeps() *deps {
 	}
 	installSignalHandler(state, restore)
 
-	d := &deps{
+	d.ui = newUI(inR, promptW, editor, ctrl, state.Interrupted)
+	d.out, d.errOut = os.Stdout, os.Stderr
+	d.stdinIsTTY, d.hasTerminal = stdinIsTTY, hasTerminal
+	d.readStdin, d.interrupter = readStdin, interrupter
+	d.run = d.runResearch
+}
+
+// newProcessDeps wires the shared factories without opening a terminal or
+// installing a signal handler. Cobra selects the process owner after this.
+func newProcessDeps() *deps {
+	return &deps{
 		loadConfig: func(cfgFile string) (config.Config, error) {
 			return config.NewLoader(os.LookupEnv).Load(cfgFile)
 		},
-		run:          nil, // set below to the runResearch method bound to d.
-		getProviders: auth.GetProviders,
-		newEgress:    func() (*auth.Egress, error) { return auth.NewEgress(os.LookupEnv) },
+		getProviders:        auth.GetProviders,
+		getProvidersContext: auth.GetProvidersContext,
+		newEgress:           func() (*auth.Egress, error) { return auth.NewEgress(os.LookupEnv) },
 		newChatModel: func(ctx context.Context, cfg config.Config, recordUsage func(schema.Usage)) (chatModel, error) {
 			return llm.NewBifrostChatModel(
 				ctx,
@@ -214,23 +237,17 @@ func newDeps() *deps {
 				llm.WithLogRedactor(redact.New().Redact),
 			)
 		},
-		newHTTPRequestTool:   tools.NewHTTPRequestTool,
-		newCodeExecutionTool: tools.NewCodeExecutionTool,
+		newHTTPRequestTool:   tools.NewHTTPRequestToolFor,
+		newCodeExecutionTool: tools.NewCodeExecutionToolFor,
 		newAuditSink:         newAuditSinkShell,
 		openAgentCatalog:     openAgentCatalogShell,
 		newAgent:             agent.New,
-		ui:                   newUI(inR, promptW, editor, ctrl, state.Interrupted),
-		out:                  os.Stdout,
-		errOut:               os.Stderr,
-		cfg:                  config.Config{}, //nolint:exhaustruct // populated by PersistentPreRunE.
-		stdinIsTTY:           stdinIsTTY,
-		hasTerminal:          hasTerminal,
-		readStdin:            readStdin,
-		interrupter:          interrupter,
+		ui:                   new(ui.UI), // MCP uses only the stateless inventory renderer.
 		version:              versionString(),
 		newDoctorProbeNonce:  doctorProbeNonce,
+		mcpPorts: mcpPorts{
+			openStreams: openMCPStreams, signals: mcpSignals, exit: exitMCP,
+			openAudit: openAuditSinkShell, newID: rand.Text, connect: connectMCP,
+		},
 	}
-	d.run = d.runResearch
-
-	return d
 }

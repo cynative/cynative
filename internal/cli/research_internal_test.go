@@ -23,6 +23,7 @@ import (
 	"github.com/cynative/cynative/internal/interrupt"
 	"github.com/cynative/cynative/internal/llm"
 	"github.com/cynative/cynative/internal/metrics"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/tools"
 	"github.com/cynative/cynative/internal/ui"
@@ -218,8 +219,8 @@ func testDeps() *deps {
 		newChatModel: func(context.Context, config.Config, func(schema.Usage)) (chatModel, error) {
 			return &fakeChatModel{}, nil //nolint:exhaustruct // benign default; tests override per case
 		},
-		newHTTPRequestTool:   tools.NewHTTPRequestTool,
-		newCodeExecutionTool: tools.NewCodeExecutionTool,
+		newHTTPRequestTool:   tools.NewHTTPRequestToolFor,
+		newCodeExecutionTool: tools.NewCodeExecutionToolFor,
 		newAuditSink: func(config.Config, *audit.AgentProvenance) (audit.Sink, func() error, error) {
 			return nil, func() error { return nil }, nil
 		},
@@ -728,7 +729,9 @@ func TestRunResearch_CodeToolError(t *testing.T) {
 	t.Parallel()
 
 	d := testDeps()
-	d.newCodeExecutionTool = func([]schema.InvokableTool, io.Writer, int, audit.Sink) (schema.InvokableTool, error) {
+	d.newCodeExecutionTool = func(
+		[]schema.InvokableTool, io.Writer, int, audit.Sink, tools.Surface, *redact.Redactor,
+	) (schema.InvokableTool, error) {
 		return nil, errors.New("code boom")
 	}
 
@@ -758,10 +761,12 @@ func TestRunResearch_ThreadsSandboxMaxConcurrency(t *testing.T) {
 		verbose io.Writer,
 		maxConcurrency int,
 		sink audit.Sink,
+		surface tools.Surface,
+		r *redact.Redactor,
 	) (schema.InvokableTool, error) {
 		got = maxConcurrency
 
-		return tools.NewCodeExecutionTool(primitives, verbose, maxConcurrency, sink)
+		return tools.NewCodeExecutionToolFor(primitives, verbose, maxConcurrency, sink, surface, r)
 	}
 
 	cfg := validCfg()
@@ -2396,10 +2401,12 @@ func TestBuildToolSet_RegistersAPIReferenceWithoutApproval(t *testing.T) {
 		verbose io.Writer,
 		maxConcurrency int,
 		sink audit.Sink,
+		surface tools.Surface,
+		r *redact.Redactor,
 	) (schema.InvokableTool, error) {
 		inner = primitives
 
-		return tools.NewCodeExecutionTool(primitives, verbose, maxConcurrency, sink)
+		return tools.NewCodeExecutionToolFor(primitives, verbose, maxConcurrency, sink, surface, r)
 	}
 
 	set, err := d.buildToolSet(nil, auth.NoProxy(), validCfg(), researchFlags{}, io.Discard, nil)

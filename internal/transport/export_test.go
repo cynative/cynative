@@ -1,5 +1,15 @@
 package transport
 
+import "net/http"
+
+// DialGuardForTest exposes the pre-connect address check without opening a socket.
+var DialGuardForTest = dialGuard //nolint:gochecknoglobals // Test export.
+
+// WithResponseTransport wraps the request's wire transport for tests.
+func WithResponseTransport(wrap func(http.RoundTripper) http.RoundTripper) Option {
+	return func(c *Client) { c.wrapResponseTransport = wrap }
+}
+
 // WithSystemCertPool returns an Option that replaces the system certificate pool
 // function. Used in tests to inject a failing function and cover the fallback path.
 func WithSystemCertPool(fn certPoolFunc) Option {

@@ -209,3 +209,84 @@ func TestClassifyRequest_DotSegmentsFailClosed(t *testing.T) {
 		})
 	}
 }
+
+// best exposes the route-only result to the existing rank test.
+func (t *Table) best(tmpls []Templ, segs []string) []Route {
+	routes, _ := t.bestWithTemplates(tmpls, segs)
+	return routes
+}
+
+func TestGitHub_RouteTemplates(t *testing.T) {
+	t.Parallel()
+
+	const base = "/repos/{owner}/{repo}/tarball/"
+	const api = `{"components":{"parameters":{"ref":{"name":"ref","x-multi-segment":true}}},"paths":{
+		"` + base + `{ref}":{"get":{"x-github":{"category":"repos","subcategory":"contents"}}},
+		"` + base + `{tag}":{"get":{"x-github":{"category":"repos","subcategory":"contents"}}},
+		"` + base + `stable/":{"get":{"x-github":{"category":"repos","subcategory":"archives"}}},
+		"` + base + `{ref}/test":{"get":{"x-github":{"category":"checks","subcategory":"runs"}}}
+	}}`
+	table, err := DistillOpenAPI([]byte(api))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := UnmarshalTable(table.Serialize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, path string
+		templates  []string
+		routes     []Route
+	}{
+		{
+			name: "ties with same ceiling", path: "/repos/sample/example/tarball/revision",
+			templates: []string{base + "{ref}", base + "{tag}"},
+			routes:    []Route{{"repos", "contents"}},
+		},
+		{
+			name: "escaped winner and trimmed ties", path: "/repos/sample/example/tarball/stable/",
+			templates: []string{base + "stable/", base + "{ref}", base + "{tag}"},
+			routes:    []Route{{"repos", "archives"}, {"repos", "contents"}},
+		},
+		{
+			name: "double slash uses only wire reading", path: "/repos/sample/example/tarball/stable//",
+			templates: []string{base + "{ref}"},
+			routes:    []Route{{"repos", "contents"}},
+		},
+		{
+			name: "escaped slash remains in one segment", path: "/repos/sample/example/tarball/a%2Fb",
+			templates: []string{base + "{ref}", base + "{tag}"},
+			routes:    []Route{{"repos", "contents"}},
+		},
+		{
+			name: "only top rank", path: "/repos/sample/example/tarball/revision/test",
+			templates: []string{base + "{ref}/test"},
+			routes:    []Route{{"checks", "runs"}},
+		},
+		{
+			name: "no wire match remains unmatched", path: "/repos/sample/example/zipball/revision/",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			routes, templates := cached.LookupWithTemplates(http.MethodGet, tc.path)
+			if !slices.Equal(routes, tc.routes) || !slices.Equal(templates, tc.templates) {
+				t.Fatalf("LookupWithTemplates = %v, %v, want %v, %v", routes, templates, tc.routes, tc.templates)
+			}
+			if legacy := cached.Lookup(http.MethodGet, tc.path); !slices.Equal(routes, legacy) {
+				t.Fatalf("LookupWithTemplates routes = %v, legacy Lookup = %v", routes, legacy)
+			}
+			if len(routes) != 0 {
+				access, classifyErr := ClassifyRequest(cached, http.MethodGet, tc.path)
+				if classifyErr != nil || !slices.Equal(access.Routes, routes) ||
+					!slices.Equal(access.Templates, templates) {
+					t.Fatalf("ClassifyRequest = %+v, %v, want %v, %v", access, classifyErr, routes, templates)
+				}
+			}
+		})
+	}
+}

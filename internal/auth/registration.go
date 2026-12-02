@@ -2,9 +2,9 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -17,6 +17,7 @@ import (
 	gitlabclass "github.com/cynative/cynative/internal/auth/gitlab"
 	"github.com/cynative/cynative/internal/auth/openapidoc"
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // registrationDeps carries every external I/O seam used to register the cloud /
@@ -29,16 +30,15 @@ type registrationDeps struct {
 	fileExists             func(string) bool
 	homeDir                string
 	awsDefaultProfileCreds bool
-	// scopeNotifyOut receives the one-line startup credential-scope degrade notice
-	// for AWS. Set to os.Stderr in buildRegistrationDeps and io.Discard in stubDeps.
-	scopeNotifyOut io.Writer
+	// diagnostics receives connector warnings.
+	diagnostics io.Writer
 	// egress is the operator's routing policy, threaded to every bootstrap client and provider.
 	egress *Egress
 
 	tokenForHost   func(ctx context.Context) (token string, present bool, err error)
 	validateGithub func(ctx context.Context, token string) (login string, err error)
 
-	discoverGitLab      func(loginHost, apiHost string) (cred glabCredential, err error)
+	discoverGitLab      func(context.Context, string, string, *workgate.Gate) (glabCredential, error)
 	buildGitLab         func(cfg GitLabHardeningConfig, host string, cred glabCredential) (*gitlabProvider, error)
 	validateGitLab      func(ctx context.Context, p *gitlabProvider) (username string, err error)
 	fetchGitLabMetadata func(ctx context.Context, p *gitlabProvider) metadataOutcome
@@ -100,25 +100,39 @@ func availStatus(name, posture, identity string, warn bool) ConnectorStatus {
 	return ConnectorStatus{Name: name, Available: true, Warn: warn, Posture: posture, Identity: identity, Reason: ""}
 }
 
-// boundedIdentity runs a display-only identity capture under a HARD wall-clock
-// bound: fn runs in a goroutine and, if it does not return within timeout,
-// boundedIdentity returns "" immediately (the goroutine is abandoned and its
-// result discarded — acceptable for a best-effort display probe). This does not
-// rely on fn honoring ctx, so a token-source acquisition without a context
-// parameter cannot stall startup. The timeout is a parameter so tests
-// can use a tiny one; production callers pass identityProbeTimeout.
-func boundedIdentity(ctx context.Context, timeout time.Duration, fn func(context.Context) string) string {
-	ictx, cancel := context.WithTimeout(ctx, timeout)
+// boundedIdentity caps the wait for display-only identity, even if the probe
+// is blocked in a contextless token source.
+func boundedIdentity(
+	ctx context.Context, gate *workgate.Gate, timeout time.Duration, fn func(context.Context) string,
+) string {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	done := make(chan string, 1) // buffered so the abandoned goroutine never blocks.
-	go func() { done <- fn(ictx) }()
+	id, _ := awaitStartupProbe(ctx, gate, fn) // Identity is best effort.
 
+	return id
+}
+
+// awaitStartupProbe waits independently of the worker so an opaque SDK call
+// cannot hold up discovery after cancellation. The worker retains its slot.
+func awaitStartupProbe[T any](
+	ctx context.Context, gate *workgate.Gate, probe func(context.Context) T,
+) (T, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(gate.Root(), cancel)
+	defer stop()
+
+	done := make(chan T, 1)
+	var zero T
+	if err := gate.Spawn(ctx, func() { done <- probe(ctx) }); err != nil {
+		return zero, err
+	}
 	select {
-	case id := <-done:
-		return id
-	case <-ictx.Done():
-		return ""
+	case result := <-done:
+		return result, nil
+	case <-ctx.Done():
+		return zero, ctx.Err()
 	}
 }
 
@@ -133,6 +147,12 @@ func boundedIdentity(ctx context.Context, timeout time.Duration, fn func(context
 // explicit/verbose: the credential is confirmed present, so it is never ambient.
 func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connectorOutcome {
 	cfg, loadErr := d.loadAWS(ctx)
+	switch {
+	case errors.Is(loadErr, ErrMCPCredentialHelper):
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+	case errors.Is(loadErr, ErrMCPAWSCA):
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPAWSCA.Error())
+	}
 
 	var (
 		credErr     error
@@ -181,7 +201,7 @@ func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connec
 	}
 
 	if msg, emit := awsScopeDegraded(awshardening.DetectCredScope(rawARN), scopeResult); emit {
-		fmt.Fprint(d.scopeNotifyOut, msg)
+		fmt.Fprint(d.diagnostics, msg)
 	}
 
 	awsProv, eks := d.buildAWS(cfg, scoped)
@@ -232,6 +252,9 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 
 		probeErr = retryProbe(func() error { return d.probeGCP(pctx) })
 	}
+	if errors.Is(cmpErr(findErr, probeErr), ErrMCPCredentialHelper) {
+		return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+	}
 
 	if skipped, msg := gcpSkipResult(findErr, probeErr); skipped {
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
@@ -243,6 +266,9 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
 	defer vcancel()
 	if verr := retryProbe(func() error { return d.validateGCPRole(vctx, d.gcpRole) }); verr != nil {
+		if errors.Is(verr, ErrMCPCredentialHelper) {
+			return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+		}
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
 
 		return skipOutcome(gcpProviderName, explicit, verbose,
@@ -250,7 +276,7 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 			fmt.Sprintf("gcp_hardening: skipped (role validation failed): %v", verr))
 	}
 
-	identity := boundedIdentity(ctx, identityProbeTimeout, func(ictx context.Context) string {
+	identity := boundedIdentity(ctx, d.egress.WorkGate(), identityProbeTimeout, func(ictx context.Context) string {
 		return d.gcpIdentity(ictx, creds)
 	})
 	gcpProv, gke := d.buildGCP(creds)
@@ -308,7 +334,7 @@ func (d *registrationDeps) registerAzure(ctx context.Context, verbose bool) conn
 			fmt.Sprintf("azure_hardening: skipped (role definition validation failed): %v", verr))
 	}
 
-	identity := boundedIdentity(ctx, identityProbeTimeout, func(ictx context.Context) string {
+	identity := boundedIdentity(ctx, d.egress.WorkGate(), identityProbeTimeout, func(ictx context.Context) string {
 		return d.azureIdentity(ictx, cred)
 	})
 	azureProv, aks := d.buildAzure(cred)
@@ -336,7 +362,7 @@ func (d *registrationDeps) registerAzure(ctx context.Context, verbose bool) conn
 // loud when transient. The display identity is the API-server authority, port
 // included, because "https://" plus that value is the base URL the model has to
 // call (cynative#308).
-func (d *registrationDeps) registerKube(verbose bool) connectorOutcome {
+func (d *registrationDeps) registerKube(ctx context.Context, verbose bool) connectorOutcome {
 	rc, loadErr, postErr := d.loadKube()
 
 	if skipped, policy, msg := kubeSkipResult(loadErr, postErr); skipped {
@@ -347,7 +373,7 @@ func (d *registrationDeps) registerKube(verbose bool) connectorOutcome {
 
 	p := d.buildKube(rc)
 
-	pctx, cancel := context.WithTimeout(context.Background(), credentialProbeTimeout)
+	pctx, cancel := context.WithTimeout(ctx, credentialProbeTimeout)
 	defer cancel()
 
 	if err := retryProbe(func() error { return d.probeKube(pctx, p) }); err != nil {
@@ -416,7 +442,7 @@ func (d *registrationDeps) githubOutcome(
 	gh.docs.cache = cache.NewNamedCache(ghCfg.Config, "docs", handoff.take(fetch),
 		githubhardening.DistillDocs, (*openapidoc.OperationDocs).Serialize,
 		openapidoc.Unmarshal, openapidoc.Admit)
-	gh.errOut = os.Stderr
+	gh.errOut = d.diagnostics
 
 	return connectorOutcome{
 		providers: []Provider{gh},
@@ -454,7 +480,7 @@ func (d *registrationDeps) gitlabOutcome(
 	loginHost := glabLoginHost(glCfg.Host, glCfg.APIHost)
 	// Pass the served authority (api_host when set, else host, including any :port) as the
 	// glab API host so an expired OAuth token refreshes against the configured port/endpoint.
-	cred, err := d.discoverGitLab(loginHost, served)
+	cred, err := d.discoverGitLab(ctx, loginHost, served, d.egress.WorkGate())
 	if err != nil {
 		return skipOutcome(gitlabProviderName, true, verbose, emitAlways,
 			fmt.Sprintf("gitlab_hardening: skipped (token resolution failed): %v", err))
@@ -491,7 +517,9 @@ func (d *registrationDeps) gitlabOutcome(
 	mctx, mcancel := context.WithTimeout(ctx, credentialProbeTimeout)
 	defer mcancel()
 
-	md := awaitMetadata(mctx, func() metadataOutcome { return d.fetchGitLabMetadata(mctx, gl) })
+	md := awaitMetadata(mctx, d.egress.WorkGate(), func(ctx context.Context) metadataOutcome {
+		return d.fetchGitLabMetadata(ctx, gl)
+	})
 
 	// BELOW_FLOOR is the only metadata outcome that affects registration. Every
 	// other outcome only selects the document api_reference reads.
@@ -517,17 +545,14 @@ func (d *registrationDeps) gitlabOutcome(
 	}
 }
 
-// awaitMetadata runs fetch and returns its outcome, or a failure once ctx is done. The fetch resolves the token
-// before any request, and a glab refresh does not see ctx, so only waiting on ctx here bounds the whole step. A
-// fetch still running when ctx ends finishes in the background (glab's own timeout bounds it) and its outcome is
-// dropped.
-func awaitMetadata(ctx context.Context, fetch func() metadataOutcome) metadataOutcome {
-	done := make(chan metadataOutcome, 1)
-	go func() { done <- fetch() }()
-	select {
-	case md := <-done:
-		return md
-	case <-ctx.Done():
-		return metadataOutcome{ok: false, reason: "metadata read did not finish: " + ctx.Err().Error()}
+// awaitMetadata bounds the wait for GitLab metadata, including token resolution.
+func awaitMetadata(
+	ctx context.Context, gate *workgate.Gate, fetch func(context.Context) metadataOutcome,
+) metadataOutcome {
+	md, err := awaitStartupProbe(ctx, gate, fetch)
+	if err != nil {
+		return metadataOutcome{ok: false, reason: "metadata read did not finish: " + err.Error()}
 	}
+
+	return md
 }

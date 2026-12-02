@@ -1,0 +1,440 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/auth/authtest"
+	"github.com/cynative/cynative/internal/config"
+	"github.com/cynative/cynative/internal/mcpserver"
+	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/workgate"
+)
+
+const (
+	mcpFixtureToken = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	mcpInitialize   = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}`
+	mcpInitialized  = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	mcpList         = `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	mcpTestTimeout  = 10 * time.Second
+)
+
+type firstRead struct {
+	io.Reader
+
+	once    sync.Once
+	started chan struct{}
+}
+
+func (r *firstRead) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	return r.Reader.Read(p)
+}
+
+type mcpTestPorts struct {
+	d       *deps
+	in, out *io.PipeWriter
+	input   *firstRead
+	read    *bufio.Reader
+	diag    *bytes.Buffer
+	signals chan func()
+	exits   chan int
+	closed  chan struct{}
+}
+
+func newMCPTestPorts(t *testing.T) *mcpTestPorts {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+	})
+	d := newProcessDeps()
+	d.newEgress = func() (*auth.Egress, error) { return auth.NoProxy(), nil }
+	d.getProvidersContext = func(context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus)) []auth.Provider {
+		return nil
+	}
+	d.loadConfig = func(string) (config.Config, error) { return config.Config{}, nil }
+	p := &mcpTestPorts{
+		d: d, in: inW, out: outW, read: bufio.NewReader(outR), diag: new(bytes.Buffer),
+		input: &firstRead{Reader: inR, started: make(chan struct{})}, closed: make(chan struct{}),
+		signals: make(chan func(), 1), exits: make(chan int, 1),
+	}
+	d.mcpPorts.openStreams = func() (mcpStreams, error) {
+		return mcpStreams{
+			In: p.input, Out: p.out, PeerDiag: p.diag,
+			RouteDiagnostics: func() error { return nil },
+			Close: func() error {
+				close(p.closed)
+				return errors.Join(inR.Close(), outW.Close())
+			},
+		}, nil
+	}
+	d.mcpPorts.signals = func(stop func()) func() { p.signals <- stop; return func() {} }
+	d.mcpPorts.exit = func(code int) { p.exits <- code }
+	return p
+}
+
+func (p *mcpTestPorts) execute(t *testing.T, args ...string) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- executeCommand(args, p.d, func(*deps) { t.Error("research CLI was wired for MCP") })
+	}()
+	return done
+}
+
+func awaitMCP[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(mcpTestTimeout):
+		t.Fatal("MCP fixture timed out")
+		var zero T
+		return zero
+	}
+}
+
+func TestMCP_CommandWiring(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	d := p.d
+	var gotGate *workgate.Gate
+	var gotRedactor *redact.Redactor
+	report := make(chan struct{})
+	d.loadConfig = func(path string) (config.Config, error) {
+		if path != "local.yaml" {
+			t.Errorf("config path = %q", path)
+		}
+		awaitMCP(t, p.input.started)
+		cfg := validCfg()
+		cfg.LLM = config.Config{}.LLM
+		cfg.Audit.Enabled = true
+		return cfg, nil
+	}
+	d.getProvidersContext = func(
+		ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
+	) []auth.Provider {
+		gotGate = hc.Egress.WorkGate()
+		if gotGate == nil || gotGate.Root() != ctx || !verbose || hc.Diagnostics == nil {
+			t.Error("discovery did not receive MCP context, work gate, diagnostics and verbose flag")
+		}
+		fmt.Fprintln(hc.Diagnostics, "diagnostic token", mcpFixtureToken)
+		status(auth.ConnectorStatus{Name: "github", Available: true, Identity: "@octocat", Posture: "read-only"})
+		return []auth.Provider{&authtest.LoopbackProvider{ProviderName: "github"}}
+	}
+	d.mcpPorts.openAudit = func(
+		_ config.Config, prov *audit.AgentProvenance, opts auditSinkOptions,
+	) (audit.Sink, func() error, error) {
+		if prov != nil || opts.actor != "mcp" || opts.maxBackups != 10 || len(opts.options) != 4 ||
+			opts.diagnostics != d.errOut {
+			t.Errorf("MCP sink options = %#v, provenance = %v", opts, prov)
+		}
+		sink := audit.New(io.Discard, opts.options...)
+		return sink, func() error { close(report); return nil }, nil
+	}
+	d.newHTTPRequestTool = func(
+		providers []auth.Provider, egress *auth.Egress, surface tools.Surface, r *redact.Redactor,
+	) schema.InvokableTool {
+		if egress.WorkGate() != gotGate || surface != tools.SurfaceMCP {
+			t.Error("HTTP tool did not receive MCP surface and work gate")
+		}
+		gotRedactor = r
+		return tools.NewHTTPRequestToolFor(providers, egress, surface, r)
+	}
+	d.newCodeExecutionTool = func(
+		inner []schema.InvokableTool, verbose io.Writer, concurrency int, sink audit.Sink,
+		surface tools.Surface, r *redact.Redactor,
+	) (schema.InvokableTool, error) {
+		if r != gotRedactor || verbose != nil || sink == nil || surface != tools.SurfaceMCP {
+			t.Error("script factory did not receive shared MCP collaborators")
+		}
+		return tools.NewCodeExecutionToolFor(inner, verbose, concurrency, sink, surface, r)
+	}
+
+	done := p.execute(t, "--config", "local.yaml", "mcp", "--verbose")
+	writeMCPFrame(t, p.in, mcpInitialize)
+	assertMCPFrame(t, p.read, "@octocat")
+	writeMCPFrame(t, p.in, mcpInitialized)
+	writeMCPFrame(t, p.in, mcpList)
+	assertMCPFrame(t, p.read, "http_request", "code_execution", "api_reference")
+	_ = p.in.Close()
+	if err := awaitMCP(t, done); err != nil || awaitMCP(t, p.exits) != 0 {
+		t.Fatalf("clean EOF: %v", err)
+	}
+	awaitMCP(t, report)
+	awaitMCP(t, p.closed)
+	const wantDiagnostics = "cynative mcp: connector_warning\n" +
+		"cynative mcp: connector connector=github state=available reason=ok\n"
+	if diag := p.diag.String(); diag != wantDiagnostics {
+		t.Fatalf("diagnostics = %q", diag)
+	}
+}
+
+func TestMCP_StartupFailures(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("fixture startup error")
+	for _, tc := range []struct {
+		name   string
+		change func(*mcpTestPorts)
+		ok     bool
+	}{
+		{name: "open streams", change: func(p *mcpTestPorts) {
+			p.d.mcpPorts.openStreams = func() (mcpStreams, error) { return mcpStreams{}, boom }
+		}},
+		{name: "route streams", change: func(p *mcpTestPorts) {
+			open := p.d.mcpPorts.openStreams
+			p.d.mcpPorts.openStreams = func() (mcpStreams, error) {
+				streams, err := open()
+				streams.RouteDiagnostics = func() error { return boom }
+				return streams, err
+			}
+		}},
+		{name: "config", change: func(p *mcpTestPorts) {
+			p.d.loadConfig = func(string) (config.Config, error) { return config.Config{}, boom }
+		}},
+		{name: "egress", change: func(p *mcpTestPorts) {
+			p.d.newEgress = func() (*auth.Egress, error) { return nil, boom }
+		}},
+		{name: "audit", change: func(p *mcpTestPorts) {
+			p.d.loadConfig = func(string) (config.Config, error) {
+				cfg := config.Config{}
+				cfg.Audit.Enabled = true
+				return cfg, nil
+			}
+			p.d.mcpPorts.openAudit = func(config.Config, *audit.AgentProvenance, auditSinkOptions) (audit.Sink, func() error, error) {
+				return nil, nil, boom
+			}
+		}},
+		{name: "tools", change: func(p *mcpTestPorts) {
+			p.d.newCodeExecutionTool = func(
+				[]schema.InvokableTool, io.Writer, int, audit.Sink, tools.Surface, *redact.Redactor,
+			) (schema.InvokableTool, error) {
+				return nil, boom
+			}
+		}},
+		{name: "connect", change: func(p *mcpTestPorts) {
+			p.d.mcpPorts.connect = func(context.Context, *mcpserver.Server, *mcpserver.Stdio) (mcpSession, error) {
+				return mcpSession{}, boom
+			}
+		}},
+		{name: "stop before configure", ok: true, change: func(p *mcpTestPorts) {
+			p.d.loadConfig = func(string) (config.Config, error) {
+				stopMCPTestProcess(t, p)
+				return config.Config{}, nil
+			}
+		}},
+		{name: "stop before attach", ok: true, change: func(p *mcpTestPorts) {
+			build := p.d.newCodeExecutionTool
+			p.d.newCodeExecutionTool = func(
+				inner []schema.InvokableTool, verbose io.Writer, n int, sink audit.Sink, s tools.Surface, r *redact.Redactor,
+			) (schema.InvokableTool, error) {
+				stopMCPTestProcess(t, p)
+				return build(inner, verbose, n, sink, s, r)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newMCPTestPorts(t)
+			tc.change(p)
+			if err := awaitMCP(t, p.execute(t, "mcp")); (err == nil) != tc.ok {
+				t.Fatalf("startup result = %v", err)
+			}
+		})
+	}
+}
+
+func stopMCPTestProcess(t *testing.T, p *mcpTestPorts) {
+	t.Helper()
+	awaitMCP(t, p.signals)()
+	awaitMCP(t, p.d.mcp.root.Done())
+}
+
+func TestMCP_CobraErrors(t *testing.T) {
+	t.Parallel()
+	for _, argument := range []string{"unexpected", "--unexpected"} {
+		t.Run(argument, func(t *testing.T) {
+			t.Parallel()
+			p := newMCPTestPorts(t)
+			p.d.loadConfig = func(string) (config.Config, error) {
+				t.Error("loaded config for an invalid invocation")
+				return config.Config{}, nil
+			}
+			done := p.execute(t, "mcp", argument)
+			if err := awaitMCP(t, done); err == nil || p.diag.String() != "cynative mcp: session failed\n" {
+				t.Fatalf("argument error = %v, diagnostics = %q", err, p.diag.String())
+			}
+		})
+	}
+}
+
+func TestMCP_SessionSettlement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		closeErr, waitErr, want error
+	}{
+		{name: "close error", closeErr: io.ErrUnexpectedEOF, want: io.ErrUnexpectedEOF},
+		{name: "clean SDK write during EOF", waitErr: io.ErrClosedPipe, want: io.EOF},
+		{name: "SDK reply during own close", waitErr: &jsonrpc.Error{Code: -32004, Message: "connection is closing"}, want: io.EOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &mcpProcess{session: mcpSession{
+				close: func() error { return tc.closeErr },
+				wait:  func() error { return tc.waitErr },
+			}}
+			if err := p.closeSession(t.Context()); !errors.Is(err, tc.want) {
+				t.Fatalf("closeSession = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func writeMCPFrame(t *testing.T, w io.Writer, frame string) {
+	t.Helper()
+	if _, err := fmt.Fprintln(w, frame); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertMCPFrame(t *testing.T, r *bufio.Reader, want ...string) {
+	t.Helper()
+	line, err := r.ReadString('\n')
+	if err != nil || !json.Valid([]byte(line)) {
+		t.Fatalf("expected protocol frame, got %q, %v", line, err)
+	}
+	for _, text := range want {
+		if !strings.Contains(line, text) {
+			t.Fatalf("frame missing %q: %s", text, line)
+		}
+	}
+}
+
+func TestMCP_InvalidCommandStreamFailure(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	boom := errors.New("stream setup failed")
+	p.d.mcpPorts.openStreams = func() (mcpStreams, error) { return mcpStreams{}, boom }
+	if err := awaitMCP(t, p.execute(t, "mcp", "--unexpected")); !errors.Is(err, boom) {
+		t.Fatalf("invalid command with stream setup failure = %v", err)
+	}
+}
+
+func TestMCP_ParentCancellation(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	root := NewRootCmd(p.d)
+	root.SetArgs([]string{"mcp", "--verbose=false"})
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	writeMCPFrame(t, p.in, mcpInitialize)
+	assertMCPFrame(t, p.read, "cynative")
+	cancel()
+	if err := awaitMCP(t, done); err != nil || awaitMCP(t, p.exits) != 0 {
+		t.Fatalf("parent cancellation = %v", err)
+	}
+}
+
+type barrierMCPWriter struct {
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (w barrierMCPWriter) Write([]byte) (int, error) {
+	close(w.entered)
+	<-w.release
+	return 0, io.ErrClosedPipe
+}
+
+func TestMCP_DrainReportsFailureAfterEOF(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	release := make(chan struct{})
+	releaseWriter := sync.OnceFunc(func() { close(release) })
+	defer releaseWriter()
+	writer := barrierMCPWriter{entered: make(chan struct{}), release: release}
+	open := p.d.mcpPorts.openStreams
+	p.d.mcpPorts.openStreams = func() (mcpStreams, error) {
+		streams, err := open()
+		streams.Out = writer
+		return streams, err
+	}
+	done := p.execute(t, "mcp")
+	writeMCPFrame(t, p.in, mcpInitialize)
+	awaitMCP(t, writer.entered)
+	_ = p.in.Close()
+	awaitMCP(t, p.d.mcp.root.Done())
+	releaseWriter()
+	if err := awaitMCP(t, done); err == nil || awaitMCP(t, p.exits) != 1 ||
+		!strings.Contains(p.diag.String(), "cynative mcp: stdout write failed") {
+		t.Fatalf("failed stdout during drain: %v, diagnostics = %q", err, p.diag.String())
+	}
+}
+
+func TestMCP_StopWhileConnecting(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	cfg := config.Config{}
+	cfg.Audit.Enabled = true
+	p.d.loadConfig = func(string) (config.Config, error) { return cfg, nil }
+	auditClosed := make(chan struct{})
+	p.d.mcpPorts.openAudit = func(
+		config.Config, *audit.AgentProvenance, auditSinkOptions,
+	) (audit.Sink, func() error, error) {
+		return audit.New(io.Discard), func() error { close(auditClosed); return nil }, nil
+	}
+	connecting, release := make(chan struct{}), make(chan struct{})
+	releaseConnect := sync.OnceFunc(func() { close(release) })
+	defer releaseConnect()
+	p.d.mcpPorts.connect = func(
+		_ context.Context, _ *mcpserver.Server, stdio *mcpserver.Stdio,
+	) (mcpSession, error) {
+		close(connecting)
+		<-release
+		return mcpSession{
+			close: func() error {
+				select {
+				case <-auditClosed:
+				default:
+					t.Error("session closed before audit")
+				}
+				return stdio.Close()
+			},
+			wait: func() error { return nil },
+		}, nil
+	}
+
+	done := p.execute(t, "mcp")
+	awaitMCP(t, connecting)
+	stopMCPTestProcess(t, p)
+	select {
+	case <-p.d.mcp.startupDone:
+		t.Fatal("startup completed before Connect returned")
+	default:
+	}
+	releaseConnect()
+	if err := awaitMCP(t, done); err != nil || awaitMCP(t, p.exits) != 0 {
+		t.Fatalf("clean shutdown during Connect: %v", err)
+	}
+}

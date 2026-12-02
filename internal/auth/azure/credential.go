@@ -6,6 +6,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 // unavailableOnError wraps an azcore.TokenCredential so that any GetToken error
@@ -35,4 +37,22 @@ func (u unavailableOnError) GetToken(
 		return azcore.AccessToken{}, azidentity.NewCredentialUnavailableError(u.name + ": " + err.Error())
 	}
 	return tok, nil
+}
+
+// developerCredential accounts for an SDK acquisition that can start a subprocess.
+type developerCredential struct {
+	inner azcore.TokenCredential
+	gate  *workgate.Gate
+}
+
+func (d developerCredential) GetToken(
+	ctx context.Context, opts policy.TokenRequestOptions,
+) (azcore.AccessToken, error) {
+	release, err := d.gate.Begin(ctx)
+	if err != nil {
+		return azcore.AccessToken{}, err
+	}
+	defer release()
+
+	return d.inner.GetToken(ctx, opts)
 }

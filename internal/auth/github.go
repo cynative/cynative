@@ -167,6 +167,7 @@ func (p *githubProvider) AuthorizeAction(ctx context.Context, v authreq.View, _ 
 				exposure.LevelName(access.Level), r.Category, exposure.LevelName(ceiling))
 		}
 	}
+	p.rememberRedirectTable(ctx, v, table)
 	return nil
 }
 
