@@ -79,7 +79,8 @@ func TestGitHub_SignedRedirectValueBounds(t *testing.T) {
 		{"JWT at upper bound", "jwt", "A." + strings.Repeat("B", 602) + ".C", true},
 		{"JWT above upper bound", "jwt", "A." + strings.Repeat("B", 603) + ".C", false},
 	}
-	sas := slices.Concat(lowerBoundCases("sig", "A", 44), lowerBoundCases("se", "2", sasTimestampMin))
+	sas := slices.Concat(lowerBoundCases("sig", "A", 44), lowerBoundCases("se", "2", sasTimestampMin),
+		lowerBoundCases("skt", "2", sasTimestampMin), lowerBoundCases("ske", "2", sasTimestampMin))
 	release = slices.Concat(release, sas,
 		redirectResponseValueCases("rscd", disposition, dispositionMin, 76),
 		redirectResponseValueCases("response-content-disposition", disposition, dispositionMin, 80),

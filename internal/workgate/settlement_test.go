@@ -66,7 +66,7 @@ func TestWorkGate_AppendSettlement(t *testing.T) {
 
 		testOverlappingAppends(t)
 	})
-	t.Run("first of two appends does not wake the waiter", func(t *testing.T) {
+	t.Run("waiter returns only after the last of two appends settles", func(t *testing.T) {
 		t.Parallel()
 
 		synctest.Test(t, testOverlappingWakeup)
@@ -74,7 +74,8 @@ func TestWorkGate_AppendSettlement(t *testing.T) {
 }
 
 // testOverlappingWakeup parks a commit on the first append's settlement, then
-// starts a second append. The waiter must stay parked until both settle.
+// starts a second append. Begin must not return until both settle. It may wake
+// and park again in between; the test observes only that it has not returned.
 func testOverlappingWakeup(t *testing.T) {
 	t.Helper()
 

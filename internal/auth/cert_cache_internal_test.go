@@ -208,30 +208,38 @@ func TestSyncCache_CallerGivingUpDoesNotFailPeer(t *testing.T) {
 	}
 }
 
-// TestSyncCache_InvalidateDropsInsertionOrder pins that invalidate removes the
-// key from the eviction order. A stale order entry would make the refetched
-// value the oldest entry and evict it before the entry added after it.
+// TestSyncCache_InvalidateDropsInsertionOrder pins that invalidate removes only
+// the invalidated key from the eviction order. A stale slot for A makes the cache
+// look full when B arrives, so the refetched A is evicted. Clearing the whole
+// order instead hides X from eviction, so the cache grows past its capacity.
 func TestSyncCache_InvalidateDropsInsertionOrder(t *testing.T) {
 	t.Parallel()
 
 	c := &syncCache[string]{capacity: 2}
-	put := func(key, value string) {
+	fetches := 0
+	get := func(key, value string) {
 		t.Helper()
-		got, err := c.get(t.Context(), key, func(context.Context) (string, error) { return value, nil })
+		got, err := c.get(t.Context(), key, func(context.Context) (string, error) {
+			fetches++
+
+			return value, nil
+		})
 		if err != nil || got != value {
 			t.Fatalf("get %s = %q, %v, want %q", key, got, err, value)
 		}
 	}
-	put("A", "old")
+	get("X", "x")
+	get("A", "old")
 	c.invalidate("A")
-	put("A", "new")
-	put("B", "b")
-	got, err := c.get(t.Context(), "A", func(context.Context) (string, error) {
-		t.Error("A was evicted: invalidate left it in the insertion order")
-
-		return "", nil
-	})
-	if err != nil || got != "new" {
-		t.Fatalf("get A = %q, %v, want the refetched value", got, err)
+	get("A", "new")
+	get("B", "b")
+	fetches = 0
+	get("A", "new")
+	if fetches != 0 {
+		t.Fatal("A was evicted: invalidate left it in the insertion order")
+	}
+	get("X", "x")
+	if fetches != 1 {
+		t.Fatal("X survived past capacity: invalidate dropped other keys from the insertion order")
 	}
 }

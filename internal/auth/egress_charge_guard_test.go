@@ -12,9 +12,18 @@ import (
 	"testing"
 )
 
-// The guard is syntactic. It does not see a method value such as f := e.Transport
-// called later, or a client built by a helper outside internal/. A type-aware
-// version would need golang.org/x/tools/go/packages as a direct dependency.
+// The guard is a syntactic inventory of the places that build or reach an HTTP
+// client or transport. It does not prove a site is charged: removing a
+// ChargeHTTP call leaves the inventory unchanged, and each reason below is a
+// reviewer's record. What it catches is a new site, or a new shape in a listed
+// function, so a reviewer decides whether that site is charged.
+//
+// It does not see a method value such as f := e.Transport called later, a copy
+// of a client through a pointer (c := *base in azure NewSpecsHTTPClient), a
+// named zero-value result, a local type alias, an elided literal inside a
+// composite of clients, or a client built by a helper outside internal/. It
+// flags every zero-argument Transport() call by name, HTTP or not. Closing
+// those gaps needs type information from go/types.
 const (
 	netHTTPPath = "net/http"
 	oauth2Path  = "golang.org/x/oauth2"
@@ -67,7 +76,10 @@ func declName(decl ast.Decl) string {
 	if star, isStar := recv.(*ast.StarExpr); isStar {
 		recv = star.X
 	}
-	if generic, isGeneric := recv.(*ast.IndexExpr); isGeneric {
+	switch generic := recv.(type) {
+	case *ast.IndexExpr:
+		recv = generic.X
+	case *ast.IndexListExpr:
 		recv = generic.X
 	}
 
@@ -195,6 +207,10 @@ func TestUnchargedDetector(t *testing.T) {
 		"other package": {
 			"package p\n\nimport http \"example.com/http\"\n\nfunc f() any { return &http.Client{} }", nil,
 		},
+		"two type parameters": {
+			header + "type C[K, V any] struct{}\n\nfunc (c *C[K, V]) f() any { return http.DefaultClient }",
+			[]string{"C.f: http.DefaultClient"},
+		},
 		"value receiver": {
 			header + "type T struct{}\n\nfunc (T) f() any { return http.Client{} }",
 			[]string{"T.f: http.Client literal"},
@@ -220,9 +236,10 @@ type chargedSite struct {
 	reason string
 }
 
-// chargedClientSites lists every function under internal/ allowed to build or
-// reach an HTTP client, with the exact shapes it holds and why each is charged
-// or exempt. A new site, or a new shape in a listed function, fails the guard.
+// chargedClientSites lists every function under internal/ that builds or
+// reaches an HTTP client, with the exact shapes it holds and why a reviewer
+// found it charged or exempt. A new site, or a new shape in a listed function,
+// fails the guard until it is reviewed and listed.
 func chargedClientSites() map[string]chargedSite {
 	return map[string]chargedSite{
 		"auth/egress_route.go:Egress.Transport": {
@@ -241,7 +258,8 @@ func chargedClientSites() map[string]chargedSite {
 			[]string{"Transport() call", "http.Client literal"}, "charged in place",
 		},
 		"auth/mcp_aws.go:Egress.awsChargedClient": {
-			[]string{"GetTransport() call", "http.Client literal"}, "charged in place",
+			[]string{"GetTransport() call", "http.Client literal"},
+			"wraps the transport taken from the AWS builder in ChargeHTTP",
 		},
 		"auth/egress_sdk.go:Egress.awsHTTPClient": {
 			[]string{"awshttp.NewBuildableClient call"},
@@ -263,19 +281,31 @@ func chargedClientSites() map[string]chargedSite {
 			[]string{"http.Client literal", "http.Transport literal"}, "charged in place",
 		},
 		"auth/azure/catalog.go:applyDefaults": {
-			[]string{"http.Client literal"}, "fallback when no client is supplied; production passes a charged one",
+			[]string{
+				"http.Client literal",
+			},
+			"fallback when no client is supplied; with a work gate attached the caller supplies a charged one",
 		},
 		"auth/azure/specs_git.go:cappedClient": {
 			[]string{"http.Client literal"}, "wraps the supplied client's transport",
 		},
 		"auth/gcp/catalog.go:applyDefaults": {
-			[]string{"http.Client literal"}, "fallback when no client is supplied; production passes a charged one",
+			[]string{
+				"http.Client literal",
+			},
+			"fallback when no client is supplied; with a work gate attached the caller supplies a charged one",
 		},
 		"auth/gcp/identity_shell.go:NewIdentityProber": {
-			[]string{"http.Client literal"}, "fallback when no client is supplied; production passes a charged one",
+			[]string{
+				"http.Client literal",
+			},
+			"fallback when no client is supplied; with a work gate attached the caller supplies a charged one",
 		},
 		"transport/transport.go:noRedirectClient": {
-			[]string{"http.Client literal"}, "wraps the charged transport the caller passes",
+			[]string{
+				"http.Client literal",
+			},
+			"nil Transport; the caller installs the charged one through configureTransport before sending",
 		},
 		"transport/transport.go:Client.configureTransport": {
 			[]string{"http.Transport literal"}, "charged at the end of the same function",
@@ -286,7 +316,7 @@ func chargedClientSites() map[string]chargedSite {
 	}
 }
 
-func TestEgress_EveryHTTPClientIsCharged(t *testing.T) {
+func TestEgress_HTTPClientSitesAreReviewed(t *testing.T) {
 	t.Parallel()
 
 	const root = ".."
@@ -325,9 +355,18 @@ func TestEgress_EveryHTTPClientIsCharged(t *testing.T) {
 		slices.Sort(shapes)
 		site, ok := sites[key]
 		if !ok {
-			t.Errorf("%s builds or reaches an HTTP client %q: wrap it in Egress.ChargeHTTP or list it", key, shapes)
+			t.Errorf(
+				"%s builds or reaches an HTTP client %q: charge it with Egress.ChargeHTTP, then list it with the reason",
+				key,
+				shapes,
+			)
 		} else if !slices.Equal(shapes, site.shapes) {
-			t.Errorf("%s holds %q, the guard allows %q", key, shapes, site.shapes)
+			t.Errorf(
+				"%s holds %q, the reviewed list has %q: review the change, then update the entry",
+				key,
+				shapes,
+				site.shapes,
+			)
 		}
 	}
 	for key := range sites {
