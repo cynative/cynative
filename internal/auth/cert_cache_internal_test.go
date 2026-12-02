@@ -207,3 +207,31 @@ func TestSyncCache_CallerGivingUpDoesNotFailPeer(t *testing.T) {
 		t.Fatalf("leader got %d, want 42 (a peer giving up must not fail the leader)", v)
 	}
 }
+
+// TestSyncCache_InvalidateDropsInsertionOrder pins that invalidate removes the
+// key from the eviction order. A stale order entry would make the refetched
+// value the oldest entry and evict it before the entry added after it.
+func TestSyncCache_InvalidateDropsInsertionOrder(t *testing.T) {
+	t.Parallel()
+
+	c := &syncCache[string]{capacity: 2}
+	put := func(key, value string) {
+		t.Helper()
+		got, err := c.get(t.Context(), key, func(context.Context) (string, error) { return value, nil })
+		if err != nil || got != value {
+			t.Fatalf("get %s = %q, %v, want %q", key, got, err, value)
+		}
+	}
+	put("A", "old")
+	c.invalidate("A")
+	put("A", "new")
+	put("B", "b")
+	got, err := c.get(t.Context(), "A", func(context.Context) (string, error) {
+		t.Error("A was evicted: invalidate left it in the insertion order")
+
+		return "", nil
+	})
+	if err != nil || got != "new" {
+		t.Fatalf("get A = %q, %v, want the refetched value", got, err)
+	}
+}
