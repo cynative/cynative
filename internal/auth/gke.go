@@ -71,6 +71,7 @@ func newGKEProvider(tokenSource oauth2.TokenSource, policies ...*Egress) *gkePro
 	p.clusterRole = defaultClusterRole
 	p.bindEgress(bootstrapEgress(policies))
 	p.cluster.bind(p.egress.WorkGate())
+	p.cluster.onEvict = p.viewPolicy.invalidate
 	p.expectedPort = httpsPort // the endpoint this connector resolves is reached on the https default.
 	p.connector = gkeProviderName
 	p.refs = &kubeRefCache{}

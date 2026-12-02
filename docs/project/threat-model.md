@@ -21,11 +21,12 @@ credentials the operator supplies.
 1. **Model to agent** - every tool call crosses the action gate.
 2. **Sandbox to host** - scripts get the exposed tools only. No network,
    filesystem or packages.
-3. **Agent to provider** - credentials attach only after the gate
-   authorizes and the host and resolved IP are verified. When the operator
-   configures a proxy, the connection goes only to that proxy and the
-   resolved IP is verified by the proxy, not by cynative; see
-   [docs/proxy.md](../proxy.md).
+3. **Agent to provider.** The host and action gates authorize the request
+   before the connector attaches credentials. On a direct route, the dial
+   guard checks the resolved IP when the transport connects, after credentials
+   attach and before the request is sent. When the operator configures a
+   proxy for the destination, Cynative connects only to that proxy and the
+   proxy handles destination address verification. See [docs/proxy.md](../proxy.md).
 4. **MCP client to server.** The client chooses which calls to send and
    supplies arguments. The server owns the policy, credentials, redaction,
    and audit. The process is the credential boundary for all chats using it.

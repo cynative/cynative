@@ -123,8 +123,10 @@ the tool, outcome, reason code, and HTTP status when available.
 
 MCP refuses AWS profiles that select `credential_process`, including through
 a source profile, and Google executable ADC sources. AWS and EKS also refuse
-custom AWS CA bundles from `AWS_CA_BUNDLE` or `ca_bundle`. It can invoke the bounded `gh` and `glab` helpers for
-eligible credentials. Azure's developer credential chain can invoke its
+custom AWS CA bundles from `AWS_CA_BUNDLE` or `ca_bundle`. MCP can use `gh` and
+`glab` for eligible credentials. The `glab` command has a 30-second timeout.
+Cynative can stop waiting for the `gh` credential lookup, which runs without
+a cancellation context. Azure's developer credential chain can invoke its
 configured helpers as well. Cynative accounts for each opaque helper invocation
 until it returns. It cannot count or cancel each network action inside a
 helper. AWS SDK refreshes can continue beyond the caller's cancellation, under
@@ -134,12 +136,17 @@ latch can still finish remotely.
 ### Download redirects
 
 Eligible signed redirects appear as a
-`cynative-location:<nonce>:<index>:<host>` placeholder in tool output and
-in corresponding verbose and audit text. The outer MCP reply includes the
-exact URLs under **Signed download URLs**. A script can follow its placeholder
-within the same call through `http_request`. That request still passes every
-gate and may be denied. The client can fetch the exact URL with its own tools
-outside Cynative's audit. Treat the exact URLs as sensitive returned data.
+`cynative-location:<nonce>:<index>:<host>` placeholder in tool output. The outer
+MCP reply includes the exact URLs under **Signed download URLs**. A script can
+follow its placeholder within the same call through `http_request`. That
+request still passes every gate and may be denied. For a follow-up using the
+placeholder, the `mcp/1` audit records a child `http_request` with scheme
+`other`, host `unrecognized`, and an empty path. Its result carries the
+outcome and reason, the route if selected, and HTTP status, response size,
+and truncation when available.
+Verbose output reports the tool, outcome, reason, and status when available.
+The client can fetch the exact URL with its own tools outside Cynative's
+audit. Treat the exact URLs as sensitive returned data.
 
 Cynative strips query and fragment data from other `Location` values before
 returning them. Signed URLs are subject to the operation and destination checks

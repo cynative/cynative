@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -10,6 +12,8 @@ import (
 )
 
 const mcpBootstrapCapacity = 128
+
+var errClusterResolutionEvicted = errors.New("k8s_hardening: cluster resolution evicted during policy fetch")
 
 // syncCache shares cache-owned Kubernetes bootstrap flights and keeps successful
 // results in insertion order when a capacity is configured.
@@ -23,6 +27,7 @@ type syncCache[T any] struct {
 	gate     *workgate.Gate
 	clock    workgate.Clock
 	capacity int
+	onEvict  func(string)
 }
 
 type bootstrapFlight[T any] struct {
@@ -158,10 +163,26 @@ func (c *syncCache[T]) finish(key string, f *bootstrapFlight[T], value T, err er
 		f.value = value
 		c.retain(key, value)
 	}
+	c.completeLocked(key, f, err)
+}
+
+func (c *syncCache[T]) completeLocked(key string, f *bootstrapFlight[T], err error) {
 	f.err = err
 	delete(c.flights, key)
 	f.cleanup()
 	close(f.done)
+}
+
+// invalidate drops a dependent policy and retires any fetch from the old resolution.
+func (c *syncCache[T]) invalidate(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.items, key)
+	c.order = slices.DeleteFunc(c.order, func(entry string) bool { return entry == key })
+	if f := c.flights[key]; f != nil {
+		c.completeLocked(key, f, errClusterResolutionEvicted)
+	}
 }
 
 func (c *syncCache[T]) retain(key string, value T) {
@@ -170,9 +191,14 @@ func (c *syncCache[T]) retain(key string, value T) {
 	}
 	if c.capacity > 0 {
 		if len(c.order) == c.capacity {
-			delete(c.items, c.order[0])
+			evicted := c.order[0]
+			delete(c.items, evicted)
 			c.order[0] = ""
 			c.order = c.order[1:]
+			// Invalidate dependent entries before another resolution can start.
+			if c.onEvict != nil {
+				c.onEvict(evicted)
+			}
 		}
 		c.order = append(c.order, key)
 	}

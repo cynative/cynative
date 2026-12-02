@@ -76,6 +76,7 @@ func newAKSProvider(credential azcore.TokenCredential, sdkCloud cloud.Configurat
 	p.clusterRole = defaultClusterRole
 	p.bindEgress(bootstrapEgress(policies))
 	p.creds.bind(p.egress.WorkGate())
+	p.creds.onEvict = p.viewPolicy.invalidate
 	p.expectedPort = httpsPort // the endpoint this connector resolves is reached on the https default.
 	p.resolver = defaultResolveAddrs
 	p.connector = aksProviderName
