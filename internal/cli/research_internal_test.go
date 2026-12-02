@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -347,11 +348,11 @@ func TestRunResearch_PassesHardeningConfig(t *testing.T) {
 		t.Errorf("EKS cluster_role not threaded: %q", rec.cfg.EKS.ClusterRole)
 	case !reflect.DeepEqual(rec.cfg.Github.Permissions, map[string]string{"issues": "write"}):
 		t.Errorf("github permissions not threaded: %+v", rec.cfg.Github.Permissions)
-	case !strings.HasSuffix(rec.cfg.Github.Config.Dir, "/github"):
+	case filepath.Base(rec.cfg.Github.Config.Dir) != "github":
 		t.Errorf("github cache dir not namespaced: %q", rec.cfg.Github.Config.Dir)
 	case !rec.verbose:
 		t.Errorf("verbose not threaded")
-	case !strings.HasSuffix(rec.cfg.AWS.Config.Dir, "/aws"):
+	case filepath.Base(rec.cfg.AWS.Config.Dir) != "aws":
 		t.Errorf("aws cache dir not namespaced: %q", rec.cfg.AWS.Config.Dir)
 	}
 }
