@@ -86,11 +86,9 @@ func testOverlappingWakeup(t *testing.T) {
 	<-c.timers
 
 	result := make(chan error, 1)
-	sent := false
 	go func() {
 		release, err := g.Begin(caller)
 		if err == nil {
-			sent = true
 			release()
 		}
 		result <- err
@@ -103,7 +101,7 @@ func testOverlappingWakeup(t *testing.T) {
 		t.Fatalf("first append = %v", err)
 	}
 	synctest.Wait()
-	if sent || len(result) != 0 {
+	if len(result) != 0 {
 		t.Fatal("the first of two pending appends released the waiter")
 	}
 	if err := second(nil); err != nil {
@@ -112,8 +110,8 @@ func testOverlappingWakeup(t *testing.T) {
 	synctest.Wait()
 	select {
 	case err := <-result:
-		if err != nil || !sent {
-			t.Fatalf("Begin = %v, sent = %t", err, sent)
+		if err != nil {
+			t.Fatalf("Begin = %v", err)
 		}
 	default:
 		t.Fatal("the last append to settle did not wake the waiter")

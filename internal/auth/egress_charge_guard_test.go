@@ -31,8 +31,8 @@ const (
 	fileScope   = "<file scope>"
 )
 
-// uncharged lists every site in file that builds or reaches an HTTP client or
-// transport, as "<function>: <shape>" in source order.
+// uncharged lists each site the detector finds in file, as "<function>: <shape>"
+// in source order.
 func uncharged(file *ast.File) []string {
 	imports := importNames(file)
 	var hits []string
@@ -73,17 +73,20 @@ func declName(decl ast.Decl) string {
 		return fn.Name.Name
 	}
 	recv := fn.Recv.List[0].Type
-	if star, isStar := recv.(*ast.StarExpr); isStar {
-		recv = star.X
+	for {
+		switch expr := recv.(type) {
+		case *ast.ParenExpr:
+			recv = expr.X
+		case *ast.StarExpr:
+			recv = expr.X
+		case *ast.IndexExpr:
+			recv = expr.X
+		case *ast.IndexListExpr:
+			recv = expr.X
+		default:
+			return recv.(*ast.Ident).Name + "." + fn.Name.Name
+		}
 	}
-	switch generic := recv.(type) {
-	case *ast.IndexExpr:
-		recv = generic.X
-	case *ast.IndexListExpr:
-		recv = generic.X
-	}
-
-	return recv.(*ast.Ident).Name + "." + fn.Name.Name
 }
 
 // qualified returns the selector name when expr is pkg.Name for the package at path.
@@ -211,6 +214,12 @@ func TestUnchargedDetector(t *testing.T) {
 			header + "type C[K, V any] struct{}\n\nfunc (c *C[K, V]) f() any { return http.DefaultClient }",
 			[]string{"C.f: http.DefaultClient"},
 		},
+		"parenthesized receiver": {
+			header + "type C[K, V any] struct{}\n\n" +
+				"func (c *(C[K, V])) f() any { return http.DefaultClient }\n" +
+				"func (c (*C[K, V])) g() any { return http.DefaultClient }",
+			[]string{"C.f: http.DefaultClient", "C.g: http.DefaultClient"},
+		},
 		"value receiver": {
 			header + "type T struct{}\n\nfunc (T) f() any { return http.Client{} }",
 			[]string{"T.f: http.Client literal"},
@@ -236,10 +245,10 @@ type chargedSite struct {
 	reason string
 }
 
-// chargedClientSites lists every function under internal/ that builds or
-// reaches an HTTP client, with the exact shapes it holds and why a reviewer
-// found it charged or exempt. A new site, or a new shape in a listed function,
-// fails the guard until it is reviewed and listed.
+// chargedClientSites lists each site the detector finds under internal/, with
+// the exact shapes it holds and why a reviewer found it charged or exempt. A
+// new site, or a new shape in a listed function, fails the guard until it is
+// reviewed and listed.
 func chargedClientSites() map[string]chargedSite {
 	return map[string]chargedSite{
 		"auth/egress_route.go:Egress.Transport": {
@@ -356,7 +365,7 @@ func TestEgress_HTTPClientSitesAreReviewed(t *testing.T) {
 		site, ok := sites[key]
 		if !ok {
 			t.Errorf(
-				"%s builds or reaches an HTTP client %q: charge it with Egress.ChargeHTTP, then list it with the reason",
+				"%s matched %q: charge it with Egress.ChargeHTTP and list it, or list it as exempt with the reason",
 				key,
 				shapes,
 			)
