@@ -9,10 +9,10 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +22,7 @@ import (
 
 // ErrScript signals that a Run failed — a compile/syntax error, an uncatchable
 // runtime error, a timeout/cancellation, or an uncaught rejection. The returned
-// result string still carries the full diagnostic for the model; the error lets
+// result string carries a diagnostic for the model; the error lets
 // the caller record the failure (e.g. in an audit log) without parsing the text.
 var ErrScript = errors.New("sandbox: script execution failed")
 
@@ -40,6 +40,7 @@ const (
 	emptyObject       = "{}"
 	verboseClipLimit  = 200
 	interruptReason   = "sandbox: execution interrupted"
+	scriptErrorSuffix = "\n[error] script execution failed"
 )
 
 // DefaultMaxConcurrency is the default cap on how many inner tool calls run
@@ -50,13 +51,15 @@ const DefaultMaxConcurrency = 16
 // Sandbox is a persistent JavaScript runtime guarded by a mutex. Build it with
 // New; drive it with Run.
 type Sandbox struct {
-	mu        sync.Mutex
-	vm        *sobek.Runtime
-	out       *bytes.Buffer
-	maxOutput int
-	verbose   io.Writer
-	redact    func(string) string
-	sem       chan struct{}
+	mu           sync.Mutex
+	vm           *sobek.Runtime
+	out          *bytes.Buffer
+	maxOutput    int
+	verbose      io.Writer
+	redact       func(string) string
+	sem          chan struct{}
+	pendingLimit int
+	converter    sobek.Callable
 
 	// funcs is retained so a runtime left unusable by an interrupted Run can be
 	// rebuilt; build is the runtime factory, defaulted branch-free to the
@@ -72,26 +75,32 @@ type Sandbox struct {
 	// deadline until the script has reached a known point.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
+	// Capture the VM's WeakMap operations before scripts can replace them.
+	weakMapConstructor sobek.Value
+	getRejection       sobek.Callable
+	setRejection       sobek.Callable
+
 	// Per-run state, owned by the loop goroutine (set under mu at the start of
-	// each Run). runCtx is the in-flight Run's timeout context; pending carries
-	// worker postbacks to the loop; done is closed when the Run finishes, always
-	// after runCtx is cancelled, so a worker reading a cancelled context knows
-	// the run is over; inFlight counts outstanding tool calls; workers
-	// tracks spawned worker goroutines so Run can wait for them all to escape
-	// before it returns (and before the next Run rewrites these fields).
-	runCtx   context.Context
-	pending  chan func() error
-	done     chan struct{}
-	inFlight int
-	workers  sync.WaitGroup
+	// each Run). runCtx is the worker context, cancelled before done is closed.
+	// pending carries worker postbacks to the loop; inFlight counts outstanding
+	// calls; workers tracks their goroutines so they all leave before Run returns.
+	// rejections holds the weak association for errors created during this run.
+	runCtx          context.Context
+	pending         chan func() error
+	done            chan struct{}
+	inFlight        int
+	workers         sync.WaitGroup
+	rejections      *sobek.Object
+	converting      bool
+	outputTruncated bool
 }
 
 // New builds a sandbox whose runtime exposes console.log/console.error plus one
 // JS function per entry in funcs. verbose, when non-nil, receives a line per
-// inner tool call. maxOutput caps the bytes returned by Run; when output exceeds
-// maxOutput, the returned string is the first maxOutput bytes plus a short
-// truncation marker, so the result can slightly exceed maxOutput. redact is
-// applied to every tool result and error message at the sandbox boundary (ahead
+// inner tool call. maxOutput caps console capture and the host diagnostic
+// separately. Each section that exceeds the cap adds a truncation marker. The
+// diagnostic follows the console section. redact is applied to the final output
+// and to every tool result and error message at the sandbox boundary (ahead
 // of the verbose log, resolve, and reject) and MUST be non-nil: it is a security
 // boundary, so a nil redact is a programming error that panics on first use
 // rather than silently leaking unredacted content.
@@ -106,14 +115,15 @@ func New(
 	}
 
 	s := &Sandbox{ //nolint:exhaustruct // per-run fields are set in Run.
-		out:         &bytes.Buffer{},
-		maxOutput:   maxOutput,
-		verbose:     verbose,
-		redact:      redact,
-		sem:         make(chan struct{}, maxConcurrency),
-		funcs:       funcs,
-		build:       buildRuntime,
-		withTimeout: context.WithTimeout,
+		out:          &bytes.Buffer{},
+		maxOutput:    max(maxOutput, 0),
+		pendingLimit: max(maxPendingTools, maxConcurrency),
+		verbose:      verbose,
+		redact:       redact,
+		sem:          make(chan struct{}, maxConcurrency),
+		funcs:        funcs,
+		build:        buildRuntime,
+		withTimeout:  context.WithTimeout,
 	}
 
 	return s, s.build(s, funcs)
@@ -133,11 +143,13 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	}
 
 	s.out.Reset()
+	s.outputTruncated = false
 
 	runCtx, cancel := s.withTimeout(ctx, timeout)
 	defer cancel()
 
-	s.runCtx = runCtx
+	workerCtx, cancelWorkers := context.WithCancel(runCtx)
+	s.runCtx = workerCtx
 	s.pending = make(chan func() error)
 	s.done = make(chan struct{})
 	s.inFlight = 0
@@ -145,13 +157,15 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 
 	var watch sync.WaitGroup
 
-	// Interrupts a script still running when the run context ends. Run cancels
-	// that context as it tears down, so this retires on every run, including the
-	// ones where the interrupt lands on a runtime that has already stopped and is
-	// cleared again below before anything reads the value it produced.
+	stopWatch := make(chan struct{})
+	// Keep the original deadline active through result inspection. Worker
+	// teardown uses its own cancellation because the VM is still in use.
 	watch.Go(func() {
-		<-runCtx.Done()
-		s.vm.Interrupt(interruptReason)
+		select {
+		case <-runCtx.Done():
+			s.vm.Interrupt(interruptReason)
+		case <-stopWatch:
+		}
 	})
 
 	var (
@@ -159,56 +173,34 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		execErr error
 	)
 
-	prog, runErr := compileWrapped(code)
-	if runErr == nil {
-		value, execErr = s.vm.RunProgram(prog)
-		if execErr == nil {
-			execErr = s.loop()
-		}
-
-		runErr = execErr
+	prog, compileErr := compileWrapped(code)
+	if compileErr == nil {
+		value, execErr = s.execute(prog)
 	}
 
-	// Why the run ended. Read before the cancel below, which would otherwise make
-	// every run look cancelled; assemble reports from this, not from runCtx.
-	runEnd := runCtx.Err()
-
-	// Cancel first and with nothing between, because the run is over the moment
-	// the script is: a script can end its run with the context still live by
-	// throwing out of the async IIFE wrapper, and every statement spent before
-	// this one is a chance for a call queued behind a slot to be handed that slot
-	// and start on a live context. Closing done then releases the calls still
-	// parked for a slot, and the wait lets every worker leave before the next Run
-	// rewrites the per-run fields they read.
-	cancel()
+	// Cancel immediately so a worker that wins a slot during teardown sees the
+	// ended context. Closing done releases the workers still parked for a slot
+	// or trying to post back to the loop.
+	cancelWorkers()
 	close(s.done)
 	s.workers.Wait()
 
-	// The cancel retires the watchdog. Wait for it before clearing, so no
-	// interrupt can land on the runtime after the clear and strand the next Run.
+	suffix, rebuild := s.inspectResult(value, compileErr, execErr)
+	s.dirty = rebuild
+	s.rejections = nil
+
+	// Join the watchdog before clearing, so no late interrupt can reach a
+	// runtime being reused.
+	close(stopWatch)
 	watch.Wait()
 	s.vm.ClearInterrupt()
 
-	// Pass the parent ctx (not runCtx) so assemble/ctxSuffix can distinguish
-	// caller cancellation from an expiring internal timeout.
-	out, failed, suspendedScript := s.assemble(ctx, value, runErr, runEnd, timeout)
+	if runCtx.Err() != nil {
+		suffix = ctxSuffix(ctx, timeout)
+	}
 
-	// Rebuild unless the script actually finished. Two distinct things strand a
-	// runtime and both are caught here. An error out of RunProgram or the loop
-	// means an interrupt unwound without unwinding sobek's own call stack, after
-	// which sobek treats every later RunProgram as a nested call and stops
-	// draining the promise job queue: awaits never resume, so every later Run
-	// quietly returns no output. A still-pending IIFE promise means the script
-	// is suspended inside the runtime, where a later Run could resume it. Only a
-	// script that ran to a settled promise, or one that never ran at all (a
-	// compile error), keeps globalThis. The error arm is deliberately a superset
-	// of the errors that really strand the call stack (a top-level throw that
-	// escaped the IIFE wrapper is catchable and harmless), because the two
-	// mistakes are not symmetric: rebuilding needlessly costs one script's
-	// globalThis, while not rebuilding strands every later Run of the session.
-	s.dirty = execErr != nil || suspendedScript
-
-	if failed {
+	out := strings.ToValidUTF8(s.redact(s.finalize(s.out.String(), suffix)), "�")
+	if suffix != "" {
 		return out, ErrScript
 	}
 
@@ -233,53 +225,55 @@ func (s *Sandbox) refresh() error {
 	return nil
 }
 
-// assemble builds the result string from the output buffer plus a trailing
-// diagnostic, reports whether the run failed, and reports whether the runtime is
-// left holding a suspended script. It reports a timeout/cancellation first
-// (runEnd, the run context's error as Run read it before ending the run's
-// calls), then an uncatchable run error, then an IIFE promise that did not
-// fulfil: either rejected (an uncaught script or tool error) or still pending
-// (the script awaited something that can never settle). A
-// fulfilled promise contributes nothing and is not a failure: only console
-// output returns.
-func (s *Sandbox) assemble(
-	ctx context.Context, value sobek.Value, runErr, runEnd error, timeout time.Duration,
-) (string, bool, bool) {
-	out := s.out.String()
-	failed := false
-
-	switch {
-	case runEnd != nil:
-		out += ctxSuffix(ctx, timeout)
-		failed = true
-	case runErr != nil:
-		out += "\n[error] " + runErr.Error()
-		failed = true
-	default:
-		if p, ok := value.Export().(*sobek.Promise); ok && p.State() != sobek.PromiseStateFulfilled {
-			out += promiseFailure(p)
-			failed = true
-		}
+func (s *Sandbox) execute(prog *sobek.Program) (sobek.Value, error) {
+	// The captured native constructor cannot throw with no initializer.
+	s.rejections, _ = s.vm.New(s.weakMapConstructor)
+	value, err := s.vm.RunProgram(prog)
+	if err != nil {
+		return nil, err
 	}
 
-	return s.finalize(out), failed, suspended(value)
+	return value, s.loop()
 }
 
-// suspended reports whether the script is still parked inside the runtime. It is
-// asked of every Run, not only the ones that reach the promise branch: a Run that
-// times out while the worker loop is parked reports no error at all, and a script
-// can hold exactly that state open on purpose with a fire-and-forget tool call
-// (which keeps the loop waiting) while it awaits a promise whose resolver it
-// stashed on globalThis. A nil value is a Run that never produced one, i.e. a
-// compile error or an interrupt out of RunProgram, so nothing is parked.
-func suspended(value sobek.Value) bool {
-	if value == nil {
-		return false
+// inspectResult returns a diagnostic suffix and whether the runtime needs a
+// rebuild. A VM error can leave Sobek's call stack stranded. A result other
+// than a settled wrapper promise can leave a script suspended for a later run.
+func (s *Sandbox) inspectResult(value sobek.Value, compileErr, execErr error) (string, bool) {
+	if compileErr != nil {
+		return "\n[error] " + compileErr.Error(), false
 	}
 
-	p, ok := value.Export().(*sobek.Promise)
+	if execErr != nil {
+		// Sobek returns the exception directly. Its Unwrap reads script properties.
+		if ex, ok := execErr.(*sobek.Exception); ok { //nolint:errorlint // Avoid exception unwrapping.
+			return s.rejectionSuffix(ex.Value()), true
+		}
 
-	return ok && p.State() == sobek.PromiseStatePending
+		return scriptErrorSuffix, true
+	}
+
+	p := wrapperPromise(value)
+	switch {
+	case p == nil || p.State() == sobek.PromiseStatePending:
+		return "\n" + incompleteMessage, true
+	case p.State() == sobek.PromiseStateRejected:
+		return s.rejectionSuffix(p.Result()), false
+	default:
+		return "", false
+	}
+}
+
+// wrapperPromise verifies the native type before Export. Only native promises
+// export their pointer without walking script properties or invoking traps.
+func wrapperPromise(value sobek.Value) *sobek.Promise {
+	obj, ok := value.(*sobek.Object)
+	if !ok || obj.ExportType() != reflect.TypeFor[*sobek.Promise]() {
+		return nil
+	}
+
+	promise, _ := obj.Export().(*sobek.Promise)
+	return promise
 }
 
 // ctxSuffix renders a timeout vs. a parent cancellation.
@@ -291,31 +285,31 @@ func ctxSuffix(ctx context.Context, timeout time.Duration) string {
 	return fmt.Sprintf("\n[execution timed out after %s]", timeout)
 }
 
-// promiseFailure renders why the IIFE promise did not fulfil. Pending means the
-// worker loop drained with the script still suspended; reporting that keeps an
-// unfinishable script from being mistaken for one that simply printed nothing.
-func promiseFailure(p *sobek.Promise) string {
-	if p.State() == sobek.PromiseStatePending {
-		return "\n" + incompleteMessage
+// finalize caps the console and diagnostic sections independently.
+func (s *Sandbox) finalize(console, suffix string) string {
+	console, consoleClipped := s.clipOutput(console)
+	suffix, suffixClipped := s.clipOutput(suffix)
+
+	if s.outputTruncated || consoleClipped {
+		console += s.truncationMarker()
 	}
-
-	return "\n[error] " + p.Result().String()
-}
-
-// finalize truncates to maxOutput, repairs invalid UTF-8, and substitutes a
-// placeholder for empty output.
-func (s *Sandbox) finalize(out string) string {
-	if len(out) > s.maxOutput {
-		out = out[:s.maxOutput] + fmt.Sprintf("\n... [output truncated at %d bytes]", s.maxOutput)
+	if suffixClipped {
+		suffix += s.truncationMarker()
 	}
-
-	out = strings.ToValidUTF8(out, "�")
-
-	if out == "" {
+	if console == "" && suffix == "" {
 		return noOutputMessage
 	}
 
-	return out
+	return console + suffix
+}
+
+func (s *Sandbox) clipOutput(text string) (string, bool) {
+	text = strings.ToValidUTF8(text, "�")
+	return truncateUTF8(text, s.maxOutput), len(text) > s.maxOutput
+}
+
+func (s *Sandbox) truncationMarker() string {
+	return fmt.Sprintf("\n... [output truncated at %d bytes]", s.maxOutput)
 }
 
 // registerAll sets each entry on the runtime via set, wrapping the first failure
@@ -331,54 +325,56 @@ func registerAll(set func(name string, value any) error, entries map[string]any)
 	return nil
 }
 
-// consoleLog appends its arguments to the per-run output buffer.
+// consoleLog appends arguments with the remaining console byte budget.
 func (s *Sandbox) consoleLog(call sobek.FunctionCall) sobek.Value {
-	parts := make([]string, len(call.Arguments))
-	for i, arg := range call.Arguments {
-		parts[i] = formatValue(arg)
+	if !s.converting && !s.outputTruncated {
+		s.captureConsole(call.Arguments)
 	}
-
-	s.out.WriteString(strings.Join(parts, " "))
-	s.out.WriteByte('\n')
 
 	return sobek.Undefined()
 }
 
-// marshalArg encodes a JS value as a JSON object string. Undefined/null and
-// unmarshalable values become an empty object so tools always get valid JSON.
-func marshalArg(v sobek.Value) string {
-	if v == nil || sobek.IsUndefined(v) || sobek.IsNull(v) {
-		return emptyObject
-	}
+func (s *Sandbox) captureConsole(args []sobek.Value) {
+	for i, arg := range args {
+		if i > 0 && !s.writeConsoleByte(' ') {
+			return
+		}
+		if s.out.Len() == s.maxOutput {
+			s.outputTruncated = true
 
-	if b, err := json.Marshal(v.Export()); err == nil {
-		return string(b)
-	}
+			return
+		}
 
-	return emptyObject
-}
+		text, err := s.convert(arg, consoleConversion, s.maxOutput-s.out.Len())
+		s.out.WriteString(text)
 
-// formatValue renders a JS value for console output: strings raw, objects and
-// arrays as JSON, everything else via its JS string form.
-func formatValue(v sobek.Value) string {
-	if v == nil || sobek.IsUndefined(v) {
-		return "undefined"
-	}
+		//nolint:errorlint // These are direct sentinels or an interrupt. Do not unwrap VM errors.
+		switch err {
+		case nil:
+		case errConversionLimit:
+			s.outputTruncated = true
 
-	if sobek.IsNull(v) {
-		return "null"
-	}
-
-	switch v.Export().(type) {
-	case string:
-		return v.String()
-	case map[string]any, []any:
-		if b, err := json.Marshal(v.Export()); err == nil {
-			return string(b)
+			return
+		case errConversionFailed:
+			panic(s.hostError(err.Error()))
+		default:
+			panic(err) // A watchdog interrupt must escape through the VM.
 		}
 	}
 
-	return v.String()
+	s.writeConsoleByte('\n')
+}
+
+func (s *Sandbox) writeConsoleByte(b byte) bool {
+	if s.out.Len() == s.maxOutput {
+		s.outputTruncated = true
+
+		return false
+	}
+
+	s.out.WriteByte(b)
+
+	return true
 }
 
 // clip shortens a string to a single line for verbose logging.

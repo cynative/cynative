@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,7 +41,7 @@ func (s *Sandbox) loop() error {
 	for s.inFlight > 0 {
 		select {
 		case <-s.runCtx.Done():
-			return nil // Timeout/cancel; Run captures runCtx.Err() for assemble.
+			return nil // Run reports the timeout or cancellation from its deadline context.
 		case pb := <-s.pending:
 			if err := pb(); err != nil {
 				return err
@@ -51,25 +52,62 @@ func (s *Sandbox) loop() error {
 	return nil
 }
 
+var errPendingTools = errors.New("sandbox: too many pending tool calls")
+
 // toolFunc adapts a ToolFunc into an async sobek function returning a Promise.
-// It runs on the loop goroutine: it creates the promise, increments the
-// in-flight count, and spawns a worker; it never blocks.
+// It reserves and converts on the VM goroutine. Only admitted, converted
+// calls spawn a worker, which handles waiting for a concurrency slot.
 func (s *Sandbox) toolFunc(name string, fn ToolFunc) func(sobek.FunctionCall) sobek.Value {
 	return func(call sobek.FunctionCall) sobek.Value {
-		argsJSON := marshalArg(call.Argument(0))
+		promise, resolve, reject := s.vm.NewPromise()
+		if err := s.reserveTool(); err != nil {
+			s.rejectAdmission(reject, err)
+
+			return s.vm.ToValue(promise)
+		}
+
+		argsJSON, err := s.convert(call.Argument(0), argumentConversion, maxArgumentBytes)
+		if err != nil {
+			s.inFlight--
+			s.rejectAdmission(reject, err)
+
+			return s.vm.ToValue(promise)
+		}
 
 		if s.verbose != nil {
 			fmt.Fprintf(s.verbose, "\u2192 %s %s\n", name, clip(argsJSON))
 		}
-
-		promise, resolve, reject := s.vm.NewPromise()
-		s.inFlight++
 
 		s.workers.Go(func() {
 			s.runWorker(s.runCtx, name, fn, argsJSON, resolve, reject)
 		})
 
 		return s.vm.ToValue(promise)
+	}
+}
+
+// reserveTool holds one pending entry from before conversion until settlement.
+func (s *Sandbox) reserveTool() error {
+	switch {
+	case s.converting:
+		return errConversionReentry
+	case s.inFlight >= s.pendingLimit:
+		return errPendingTools
+	}
+
+	s.inFlight++
+
+	return nil
+}
+
+func (s *Sandbox) rejectAdmission(reject func(any) error, err error) {
+	//nolint:errorlint // These are direct sentinels or an interrupt. Unwrapping a VM error can execute script code.
+	switch err {
+	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools:
+		// The promise is still private and has no continuations to run.
+		_ = s.rejectHost(reject, err.Error())
+	default:
+		panic(err) // Preserve an interrupt raised during argument conversion.
 	}
 }
 
@@ -131,7 +169,7 @@ func (s *Sandbox) runWorker(
 		}
 
 		if err != nil {
-			return reject(s.vm.NewGoError(err))
+			return s.rejectHost(reject, err.Error())
 		}
 
 		return resolve(toJSResult(s.vm, result))
@@ -141,6 +179,30 @@ func (s *Sandbox) runWorker(
 	case s.pending <- settle:
 	case <-s.done:
 	}
+}
+
+// rejectHost records the redacted diagnostic before JavaScript sees the error.
+func (s *Sandbox) rejectHost(reject func(any) error, message string) error {
+	return reject(s.hostError(message))
+}
+
+func (s *Sandbox) hostError(message string) *sobek.Object {
+	obj := s.vm.NewGoError(sanitizedError{msg: message})
+	// The captured WeakMap.set receives its private map and a native object key.
+	_, _ = s.setRejection(s.rejections, obj, s.vm.ToValue(message))
+	return obj
+}
+
+// rejectionSuffix reads only the host-owned association. WeakMap.get compares
+// object identity without reading properties and returns undefined for primitives.
+func (s *Sandbox) rejectionSuffix(value sobek.Value) string {
+	// The captured WeakMap.get with its private map cannot throw.
+	stored, _ := s.getRejection(s.rejections, value)
+	if message, ok := stored.(sobek.String); ok {
+		return "\n[error] " + message.String()
+	}
+
+	return scriptErrorSuffix
 }
 
 // toJSResult resolves a tool's string result to a JS value: if it looks like a

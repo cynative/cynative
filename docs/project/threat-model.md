@@ -46,6 +46,26 @@ cannot move any of these lines.
 
 - **Command injection** - model output never reaches a shell or the host
   process; scripts run in the JS sandbox.
+- **Sandbox resource use** - each run reserves a pending entry before reading
+  a tool argument, up to the larger of 64 or the configured tool concurrency.
+  Conversion refuses reentry and visits up to 4,096 nodes or enumerated
+  candidates at depth up to 32. Tool argument JSON is limited to 64 KiB.
+  Console and host diagnostics each use the caller's output cap (32 KiB for
+  `code_execution`) plus at most one truncation marker per section. Once
+  console capture reaches its cap, subsequent console values are ignored.
+  Teardown cancels the child worker context before closing the stop channel
+  and waiting for workers. A worker checks that context again after taking a
+  slot. The watchdog remains armed through result inspection and is joined
+  before its interrupt is cleared. No script value can trigger host conversion
+  after the watchdog is removed.
+- **Residual sandbox resource risks** - Sobek observes interrupts between
+  JavaScript operations. Native Go code inside built-ins such as string repeat,
+  sorting and regular expressions can outlast the deadline. Enumeration can
+  sort and copy a key list or skip many deleted or hidden keys in one step.
+  Scripts can exhaust process memory. In a shared MCP process, native work can
+  hold the active slot beyond the deadline, and memory exhaustion can end the
+  server for every chat. Process isolation would be needed to enforce a hard
+  execution deadline and memory cap.
 - **Request redirection** - hosts pinned, ports bound, and the resolved IP
   verified before connect. A proxied connection (operator-configured through
   the standard proxy variables, never through a tool argument) dials only the

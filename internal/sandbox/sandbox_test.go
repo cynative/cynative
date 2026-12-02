@@ -90,11 +90,17 @@ func TestRun_ConsoleLogNullUndefined(t *testing.T) {
 func TestRun_ConsoleLogObjectMarshalFallback(t *testing.T) {
 	t.Parallel()
 
-	// An object holding a function cannot be JSON-marshaled, so console formatting
-	// falls back to the JS string form.
-	got := run(t, newSandbox(t, nil, nil), `console.log({f: function(){}})`)
-	if !strings.Contains(got, "[object Object]") {
-		t.Errorf("expected fallback string form, got %q", got)
+	got := run(t, newSandbox(t, nil, nil), `
+		let coercions = 0;
+		const array = [];
+		array.push(array);
+		array.toString = () => { coercions++; throw new Error("toString called"); };
+		array[Symbol.toPrimitive] = () => { coercions++; throw new Error("Symbol.toPrimitive called"); };
+		console.log({f: function(){}}, array);
+		console.log(coercions);
+	`)
+	if want := "[object Object] [object Object]\n0\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -142,9 +148,15 @@ func TestRun_Truncation(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	got := run(t, s, `console.log("0123456789ABCDEF")`)
-	if !strings.Contains(got, "truncated at 10 bytes") {
-		t.Errorf("expected truncation marker, got %q", got)
+	const marker = "\n... [output truncated at 10 bytes]"
+	got := run(t, s, `console.log("0123456789ABCDEF"); console.error("discarded")`)
+	if want := "0123456789" + marker; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	got = runFailed(t, s, `console.log("0123456789ABCDEF"); throw new Error("failed")`)
+	if want := "0123456789" + marker + "\n[error] s" + marker; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -307,7 +319,7 @@ func TestRun_ScriptError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `throw new Error("boom")`)
-	if !strings.Contains(got, "[error]") || !strings.Contains(got, "boom") {
+	if got != scriptFailure {
 		t.Errorf("got %q", got)
 	}
 }
@@ -316,7 +328,7 @@ func TestRun_SyntaxError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `this is not js`)
-	if !strings.Contains(got, "[error]") {
+	if !strings.Contains(got, "[error] SyntaxError: <code_execution>") {
 		t.Errorf("got %q", got)
 	}
 }
@@ -505,12 +517,8 @@ func TestRun_ConsoleOutputBeforeError(t *testing.T) {
 	t.Parallel()
 
 	got := runFailed(t, newSandbox(t, nil, nil), `console.log("start"); throw new Error("boom")`)
-	if !strings.Contains(got, "start") {
-		t.Errorf("expected pre-error console output, got %q", got)
-	}
-
-	if !strings.Contains(got, "boom") || !strings.Contains(got, "[error]") {
-		t.Errorf("expected error suffix, got %q", got)
+	if got != "start\n"+scriptFailure {
+		t.Errorf("expected console output followed by the diagnostic, got %q", got)
 	}
 }
 

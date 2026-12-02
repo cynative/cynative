@@ -1,0 +1,360 @@
+package sandbox_test
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cynative/cynative/internal/sandbox"
+)
+
+func TestRun_InnerAdmission(t *testing.T) {
+	t.Parallel()
+
+	var started atomic.Int32
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	s, err := sandbox.New(map[string]sandbox.ToolFunc{
+		"probe": func(ctx context.Context, args string) (string, error) {
+			started.Add(1)
+			if args == `{"hold":true}` {
+				close(inside)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+
+			return "ok", nil
+		},
+	}, nil, 1024, 1, identityRedact)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if setErr := sandbox.SetGlobal(s, "waitForWorker", func() {
+		select {
+		case <-inside:
+		case <-time.After(time.Second):
+			t.Error("worker never held the slot")
+		}
+	}); setErr != nil {
+		t.Fatal(setErr)
+	}
+
+	if setErr := sandbox.SetGlobal(s, "releaseWorker", func() { close(release) }); setErr != nil {
+		t.Fatal(setErr)
+	}
+
+	got := run(t, s, `
+		let reads = 0;
+		const pending = [probe({hold: true})];
+		waitForWorker();
+		for (let i = 1; i < 64; i++) pending.push(probe({}));
+		const overflow = probe({get value() { reads++; }}).then(() => "accepted", e => e.message);
+		releaseWorker();
+		const finished = (await Promise.all(pending)).filter(x => x === "ok").length;
+		console.log(await overflow, reads, finished);
+	`)
+	if want := "sandbox: too many pending tool calls 0 64\n"; got != want || started.Load() != 64 {
+		t.Errorf("output %q, want %q; workers started %d, want 64", got, want, started.Load())
+	}
+}
+
+func TestRun_BoundedConversion(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		expr string
+	}{
+		{"nodes", `const arg = [];
+			arg.length = 4097;
+			Object.defineProperty(arg, "0", {get() { reads++; }});`},
+		{"depth", `let arg = {get unread() { reads++; }};
+			for (let i = 0; i < 33; i++) arg = {child: arg};`},
+		{"bytes", `const arg = {value: "é".repeat(32768), get unread() { reads++; }};`},
+		{"escaped bytes", `const arg = {value: "\n".repeat(32768), get unread() { reads++; }};`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var started atomic.Int32
+
+			s := newSandbox(t, map[string]sandbox.ToolFunc{
+				"probe": func(context.Context, string) (string, error) {
+					started.Add(1)
+
+					return "", nil
+				},
+			}, nil)
+
+			got := run(t, s, "let reads = 0;\n"+tc.expr+`
+				let result = "accepted";
+				try { await probe(arg); } catch (e) { result = e.message; }
+				console.log(result, reads);
+			`)
+			if want := "sandbox: value exceeds conversion limit 0\n"; got != want || started.Load() != 0 {
+				t.Errorf("output %q, want %q; workers started %d, want 0", got, want, started.Load())
+			}
+		})
+	}
+
+	t.Run("console", func(t *testing.T) {
+		t.Parallel()
+
+		s, err := sandbox.New(nil, nil, 64, 1, identityRedact)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := run(t, s, `
+			globalThis.reads = 0;
+			const unread = {get value() { reads++; }};
+			console.log("start");
+			console.log("😀".repeat(32), unread);
+			console.error(unread);
+		`)
+		if !utf8.ValidString(got) || strings.Count(got, "[output truncated at 64 bytes]") != 1 ||
+			!strings.HasPrefix(got, "start\n") || run(t, s, "console.log(reads)") != "0\n" {
+			t.Errorf("output %q, want valid UTF-8 with one marker and no getter reads", got)
+		}
+	})
+
+	t.Run("console deadline in getter", func(t *testing.T) {
+		t.Parallel()
+
+		testConversionDeadline(t, "console.log")
+	})
+	t.Run("argument deadline in getter", func(t *testing.T) {
+		t.Parallel()
+
+		testConversionDeadline(t, "probe")
+	})
+}
+
+func testConversionDeadline(t *testing.T, call string) {
+	t.Helper()
+
+	var expire context.CancelFunc
+
+	entered := false
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(context.Context, string) (string, error) {
+			t.Error("started a worker after interruption")
+
+			return "", nil
+		},
+	}, nil)
+	sandbox.WithRunTimeout(s, func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		expire = cancel
+
+		return runCtx, cancel
+	})
+
+	if setErr := sandbox.SetGlobal(s, "expire", func() {
+		entered = true
+
+		expire()
+	}); setErr != nil {
+		t.Fatal(setErr)
+	}
+
+	got := runFailed(t, s, `console.log("prefix"); `+call+`({get value() { expire(); while (true) {} }});`)
+	if !entered || !strings.Contains(got, "[execution timed out after ") || !strings.HasPrefix(got, "prefix\n") {
+		t.Errorf("getter entered %t, output %q", entered, got)
+	}
+}
+
+func TestRun_ArgumentOwnEnumerableKeys(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, args string) (string, error) { return "json:" + args, nil },
+	}, nil)
+
+	got := run(t, s, `
+		let inherited = 0, hidden = 0;
+		const proto = {get inherited() { inherited++; }, get shadowed() { inherited++; }};
+		const arg = Object.create(proto);
+		Object.defineProperties(arg, {
+			a: {value: 1, enumerable: true},
+			shadowed: {value: 2, enumerable: true},
+			hidden: {get() { hidden++; }},
+			[Symbol("ignored")]: {get() { hidden++; }, enumerable: true}
+		});
+		const flood = {};
+		for (let i = 0; i < 4097; i++) flood["key" + i] = i;
+		const over = Object.create(flood);
+		let result = "accepted";
+		try { await probe(over); } catch (e) { result = e.message; }
+			Object.prototype.propertyIsEnumerable = () => { throw new Error("overridden"); };
+		WeakSet.prototype.has = WeakSet.prototype.add = WeakSet.prototype.delete =
+			() => { throw new Error("overridden"); };
+		Array.isArray = Function.prototype.call = JSON.stringify = () => { throw new Error("overridden"); };
+		console.log(await probe(arg), inherited, hidden, result);
+	`)
+	want := "json:{\"a\":1,\"shadowed\":2} 0 0 sandbox: value exceeds conversion limit\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConversionReentry(t *testing.T) {
+	t.Parallel()
+
+	var started atomic.Int32
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(context.Context, string) (string, error) {
+			started.Add(1)
+
+			return "ok", nil
+		},
+	}, nil)
+
+	sandbox.WithPendingLimit(s, 1)
+
+	got := run(t, s, `
+		let nested, reads = 0, outerError = "accepted";
+		try {
+			await probe({get fail() {
+				nested = probe({get unread() { reads++; }}).then(() => "accepted", e => e.message);
+				console.log({get unread() { reads++; return "nested output"; }});
+				throw new Error("untrusted text");
+			}});
+		} catch (e) { outerError = e.message; }
+		console.log(outerError, await nested, reads, await probe({}));
+	`)
+	want := "sandbox: value conversion failed sandbox: conversion already in progress 0 ok\n"
+	if got != want || started.Load() != 1 {
+		t.Errorf("output %q, want %q; workers started %d, want 1", got, want, started.Load())
+	}
+}
+
+func TestRun_PendingEntryReleasedBeforeContinuation(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, args string) (string, error) { return args, nil },
+	}, nil)
+	sandbox.WithPendingLimit(s, 1)
+
+	got := run(t, s, `console.log(await probe("first"), await probe("second"));`)
+	if want := "\"first\" \"second\"\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConversionRepresentations(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, args string) (string, error) { return "json:" + args, nil },
+	}, nil)
+
+	got := run(t, s, `
+		let reads = 0;
+		const array = [, null, undefined, "😀", Symbol("desc"), 10n ** 19n];
+		Object.setPrototypeOf(array, {get 0() { reads++; }});
+		const circular = {get self() { return this; }};
+		console.log(await probe(array), reads, await probe(circular), await probe(NaN));
+		console.log(NaN, Infinity, "x", Symbol("s"), 2n);
+		console.log(await probe("\"\\\b\f\n\r\t\u0001<>&\u2028\u2029"));
+	`)
+	want := "json:[null,null,null,\"😀\",\"desc\",10000000000000000000] 0 json:{} json:{}\n" +
+		"NaN Infinity x s 2\n" + `json:"\"\\\b\f\n\r\t\u0001\u003c\u003e\u0026\u2028\u2029"` + "\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ThrowingConversionPropertyCheck(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(context.Context, string) (string, error) {
+			t.Error("started a worker after the property check threw")
+
+			return "unexpected", nil
+		},
+	}, nil)
+
+	got := run(t, s, `
+		let checks = 0, reads = 0;
+		const arg = new Proxy({value: true}, {
+			getOwnPropertyDescriptor() { checks++; throw new Error("untrusted"); },
+			get() { reads++; }
+		});
+		try { await probe(arg); } catch (e) { console.log(e.message, checks, reads); }
+		try { console.log(arg); } catch (e) { console.log(e.message, checks, reads); }
+	`)
+	want := "sandbox: value conversion failed 1 0\nsandbox: value conversion failed 2 0\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConsoleDiagnosticAndRedaction(t *testing.T) {
+	t.Parallel()
+
+	const limit = 64
+
+	s, err := sandbox.New(nil, nil, limit, 1, func(s string) string {
+		return strings.ReplaceAll(s, "SECRET", "hidden")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var expire context.CancelFunc
+
+	sandbox.WithRunTimeout(s, func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		runCtx, cancel := context.WithCancel(ctx)
+		expire = cancel
+
+		return runCtx, cancel
+	})
+	if setErr := sandbox.SetGlobal(s, "expire", func() { expire() }); setErr != nil {
+		t.Fatal(setErr)
+	}
+
+	got := runFailed(t, s, `console.log("SECRET" + "😀".repeat(32)); expire(); while (true) {}`)
+	want := "hidden" + strings.Repeat("😀", 14) + "\n... [output truncated at 64 bytes]\n[execution timed out after 5s]"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConsoleBudgetEdges(t *testing.T) {
+	t.Parallel()
+
+	const marker = "\n... [output truncated at 2 bytes]"
+
+	for _, tc := range []struct{ name, code, prefix string }{
+		{"no room for separator", `console.log("AB", unread)`, "AB"},
+		{"no room after separator", `console.log("A", unread)`, "A "},
+		{"no room for JSON quotes", `console.log({a: 1})`, "{"},
+		{"fallback exceeds cap", `console.log([function () {}])`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := sandbox.New(nil, nil, 2, 1, identityRedact)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := run(t, s, `const unread = {get a() { throw new Error("read"); }};`+tc.code)
+			if want := tc.prefix + marker; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}

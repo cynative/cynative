@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/sobek"
@@ -205,7 +206,7 @@ func TestLoop_TeardownUnderContention(t *testing.T) {
 // synchronous host function, so it runs on the loop goroutine inside pb. The
 // loop is not at its select when the run context ends, so the runCtx.Done()
 // arm cannot win, and the spin that follows can end only by the interrupt
-// (#372). assemble still reports the timeout, because runCtx fired, so the
+// (#372). Run still reports the timeout, because its deadline fired, so the
 // error the loop returns is asserted by TestLoop_PostbackErrorStopsLoop.
 func TestLoop_InterruptDuringDrain(t *testing.T) {
 	t.Parallel()
@@ -260,7 +261,7 @@ func TestLoop_InterruptDuringDrain(t *testing.T) {
 // TestLoop_PostbackErrorStopsLoop pins what loop does when a postback fails:
 // it returns that error and applies no further postback, even with calls still
 // in flight. Run does not show it: the interrupt that makes a postback fail
-// comes from an ended run context, and assemble reports that ahead of the
+// comes from an ended run context, and Run reports that ahead of the
 // loop's error. The run context here is never done, so the pending arm is the
 // only one that can be ready.
 func TestLoop_PostbackErrorStopsLoop(t *testing.T) {
@@ -385,8 +386,8 @@ func TestRun_ScriptThrowRejects(t *testing.T) {
 		t.Fatalf("Run: want ErrScript, got %v", err)
 	}
 
-	if !strings.Contains(out, "boom") {
-		t.Errorf("out = %q, want error boom", out)
+	if out != scriptErrorSuffix {
+		t.Errorf("out = %q, want %q", out, scriptErrorSuffix)
 	}
 }
 
@@ -411,8 +412,8 @@ func TestRun_ToolErrorRejects(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if !strings.Contains(out, "caught:") {
-		t.Errorf("out = %q, want caught error", out)
+	if want := "caught:" + errTest.Error() + "\n"; out != want {
+		t.Errorf("out = %q, want %q", out, want)
 	}
 }
 
@@ -554,50 +555,52 @@ func TestRunWorker_QueuedCallIsAbandoned(t *testing.T) {
 // that has already ended must not reach the tool. Winning that arm proves nothing on
 // its own, because the slot a call is queued behind is released by a worker the
 // run's teardown just woke, so both arms can be ready at once and Go picks
-// between them uniformly. Here s.done stays open and the semaphore starts
-// empty, which leaves the acquire select exactly one ready arm, so the slot is
-// taken on every schedule and the run's cancelled context is the only thing
-// that can still stop the call.
+// between them uniformly. Here s.done stays open, and synctest ensures the
+// worker is queued before cancellation. Releasing the slot after cancellation
+// leaves exactly one ready arm, so only the context recheck can stop the call.
 func TestRunWorker_AcquiredCallIsAbandonedWhenRunEnded(t *testing.T) {
 	t.Parallel()
 
-	const capacity = 1
+	synctest.Test(t, func(t *testing.T) {
+		var started int
 
-	var started atomic.Int32
+		fn := func(ctx context.Context, _ string) (string, error) {
+			started++
 
-	fn := func(context.Context, string) (string, error) {
-		started.Add(1)
+			return "", ctx.Err()
+		}
 
-		return "", nil
-	}
+		s, err := New(map[string]ToolFunc{"queued": fn}, nil, testMaxOutput, 1, identityRedact)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
 
-	s, err := New(map[string]ToolFunc{"queued": fn}, nil, testMaxOutput, capacity, identityRedact)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+		s.done = make(chan struct{})
+		// A regression can post its result instead of blocking the test.
+		s.pending = make(chan func() error, 1)
+		s.sem <- struct{}{}
 
-	// Open for the whole test, so the semaphore is the acquire select's only
-	// ready arm; buffered, so a call that wrongly reaches the tool posts its
-	// result here instead of parking on an unread channel.
-	s.done = make(chan struct{})
-	s.pending = make(chan func() error, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		s.workers.Go(func() {
+			s.runWorker(ctx, "queued", fn, emptyObject, nil, nil)
+		})
+		synctest.Wait()
+		cancel()
+		<-s.sem
+		s.workers.Wait()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // The run is over before this call gets its slot.
+		if started != 0 {
+			t.Errorf("the tool ran %d time(s) on a run that had already ended, want 0", started)
+		}
 
-	s.runWorker(ctx, "queued", fn, emptyObject, nil, nil)
+		if n := len(s.pending); n != 0 {
+			t.Errorf("the abandoned call posted %d result(s), want 0", n)
+		}
 
-	if n := started.Load(); n != 0 {
-		t.Errorf("the tool ran %d time(s) on a run that had already ended, want 0", n)
-	}
-
-	if n := len(s.pending); n != 0 {
-		t.Errorf("the abandoned call posted %d result(s), want 0", n)
-	}
-
-	if n := len(s.sem); n != 0 {
-		t.Errorf("the abandoned call held on to %d slot(s), want 0", n)
-	}
+		if n := len(s.sem); n != 0 {
+			t.Errorf("the abandoned call held on to %d slot(s), want 0", n)
+		}
+	})
 }
 
 // TestRun_TopLevelThrowEndsCallsInFlight covers the run that ends with its
@@ -606,8 +609,8 @@ func TestRunWorker_AcquiredCallIsAbandonedWhenRunEnded(t *testing.T) {
 // skipped and the run tears down while its calls are still in flight, with the
 // run's own deadline minutes away. Run has to end those calls itself: it waits
 // for every worker before it returns, and the tools here return only when the
-// run's context is done. The error the script threw must survive that teardown,
-// because Run captures why the run ended before it cancels.
+// worker context is done. The script diagnostic must survive that teardown
+// because cancelling the workers leaves the deadline context live.
 //
 // The script waits for a call to be inside the tool before it throws, so the
 // shape is a fact rather than a matter of scheduling. It waits through a
@@ -693,11 +696,7 @@ func TestRun_TopLevelThrowEndsCallsInFlight(t *testing.T) {
 		t.Fatalf("Run: want ErrScript, got %v", got.err)
 	}
 
-	if !strings.Contains(got.out, "boom") {
-		t.Errorf("out = %q, want the thrown error", got.out)
-	}
-
-	if strings.Contains(got.out, "timed out") || strings.Contains(got.out, "cancelled") {
-		t.Errorf("out = %q, want the thrown error rather than an ended-context suffix", got.out)
+	if got.out != scriptErrorSuffix {
+		t.Errorf("out = %q, want %q", got.out, scriptErrorSuffix)
 	}
 }
