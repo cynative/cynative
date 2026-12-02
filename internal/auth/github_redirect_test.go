@@ -74,24 +74,27 @@ func TestGitHub_SignedRedirectValueBounds(t *testing.T) {
 		{"base64url JWT", "jwt", "AQ-_." + strings.Repeat("B", 240) + ".Aw", true},
 		{"two JWT parts", "jwt", "A." + strings.Repeat("B", 240), false},
 		{"padded JWT", "jwt", "AQ=." + strings.Repeat("B", 240) + ".Aw", false},
+		{"JWT at lower bound", "jwt", "A." + strings.Repeat("B", 236) + ".C", true},
 		{"JWT below lower bound", "jwt", "A." + strings.Repeat("B", 235) + ".C", false},
 		{"JWT at upper bound", "jwt", "A." + strings.Repeat("B", 602) + ".C", true},
 		{"JWT above upper bound", "jwt", "A." + strings.Repeat("B", 603) + ".C", false},
 	}
-	release = append(release, redirectResponseValueCases("rscd", disposition, 76)...)
-	release = append(release, redirectResponseValueCases("response-content-disposition", disposition, 80)...)
-	release = append(release, redirectResponseValueCases("rsct", contentType, 52)...)
-	release = append(release, redirectResponseValueCases("response-content-type", contentType, 52)...)
-	artifact := redirectResponseValueCases("rscd", disposition, 118)
-	artifact = append(artifact, redirectResponseValueCases("rsct", contentType, 34)...)
+	sas := slices.Concat(lowerBoundCases("sig", "A", 44), lowerBoundCases("se", "2", sasTimestampMin),
+		lowerBoundCases("skt", "2", sasTimestampMin), lowerBoundCases("ske", "2", sasTimestampMin))
+	release = slices.Concat(release, sas,
+		redirectResponseValueCases("rscd", disposition, dispositionMin, 76),
+		redirectResponseValueCases("response-content-disposition", disposition, dispositionMin, 80),
+		redirectResponseValueCases("rsct", contentType, contentTypeMin, 52),
+		redirectResponseValueCases("response-content-type", contentType, contentTypeMin, 52))
+	blob := slices.Concat(sas, lowerBoundCases("st", "2", sasTimestampMin))
 	cases := map[string][]redirectValueCase{
-		"repo-tarball": {
-			{"archive token at lower bound", "token", strings.Repeat("A", 24), true},
-			{"archive token below lower bound", "token", strings.Repeat("A", 23), false},
-		},
-		"release-asset":    release,
-		"actions-artifact": artifact,
-		"job-logs":         redirectResponseValueCases("rsct", contentType, 24),
+		"repo-tarball":  lowerBoundCases("token", "A", 24),
+		"release-asset": release,
+		"actions-artifact": slices.Concat(blob,
+			redirectResponseValueCases("rscd", disposition, dispositionMin, 118),
+			redirectResponseValueCases("rsct", contentType, contentTypeMin, 34)),
+		"run-logs": slices.Concat(lowerBoundCases("filename", "a", 14), lowerBoundCases("signature", "a", 60)),
+		"job-logs": slices.Concat(blob, redirectResponseValueCases("rsct", contentType, contentTypeMin, 24)),
 	}
 
 	fixtures := readRedirectFixtures(t)
@@ -127,17 +130,32 @@ func TestGitHub_SignedRedirectValueBounds(t *testing.T) {
 	}
 }
 
-func redirectResponseValueCases(key, sample string, maxBytes int) []redirectValueCase {
+// Lower bounds in raw bytes for the SAS timestamps and response overrides.
+const (
+	sasTimestampMin = 20
+	dispositionMin  = 12
+	contentTypeMin  = 5
+)
+
+func redirectResponseValueCases(key, sample string, minBytes, maxBytes int) []redirectValueCase {
 	atLimit := sample + strings.Repeat("x", maxBytes-len(sample))
-	return []redirectValueCase{
+	return append([]redirectValueCase{
 		{key + " response value", key, sample, true},
 		{key + " at upper bound", key, atLimit, true},
 		{key + " above upper bound", key, atLimit + "x", false},
 		{key + " invalid escape", key, strings.Replace(sample, "%", "%X", 1), false},
+	}, lowerBoundCases(key, "x", minBytes)...)
+}
+
+// lowerBoundCases builds the shortest accepted value and one byte less from one repeated byte.
+func lowerBoundCases(key, unit string, minBytes int) []redirectValueCase {
+	return []redirectValueCase{
+		{key + " at lower bound", key, strings.Repeat(unit, minBytes), true},
+		{key + " below lower bound", key, strings.Repeat(unit, minBytes-1), false},
 	}
 }
 
-func readRedirectFixtures(t *testing.T) []redirectFixture {
+func readRedirectFixtures(t testing.TB) []redirectFixture {
 	t.Helper()
 
 	raw, err := os.ReadFile("testdata/github_redirects.json")

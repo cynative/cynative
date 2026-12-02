@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cynative/cynative/internal/workgate"
@@ -65,6 +66,58 @@ func TestWorkGate_AppendSettlement(t *testing.T) {
 
 		testOverlappingAppends(t)
 	})
+	t.Run("waiter returns only after the last of two appends settles", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, testOverlappingWakeup)
+	})
+}
+
+// testOverlappingWakeup parks a commit on the first append's settlement, then
+// starts a second append. Begin must not return until both settle. It may wake
+// and park again in between; the test observes only that it has not returned.
+func testOverlappingWakeup(t *testing.T) {
+	t.Helper()
+
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g, c := newGate(t.Context(), 1)
+	first := startAppend(caller, t, g)
+	<-c.timers
+
+	result := make(chan error, 1)
+	sent := false
+	go func() {
+		release, err := g.Begin(caller)
+		if err == nil {
+			sent = true
+			release()
+		}
+		result <- err
+	}()
+	synctest.Wait()
+	second := startAppend(caller, t, g)
+	<-c.timers
+
+	if err := first(nil); err != nil {
+		t.Fatalf("first append = %v", err)
+	}
+	synctest.Wait()
+	if sent || len(result) != 0 {
+		t.Fatal("the first of two pending appends released the waiter")
+	}
+	if err := second(nil); err != nil {
+		t.Fatalf("second append = %v", err)
+	}
+	synctest.Wait()
+	select {
+	case err := <-result:
+		if err != nil || !sent {
+			t.Fatalf("Begin = %v, sent = %t", err, sent)
+		}
+	default:
+		t.Fatal("the last append to settle did not wake the waiter")
+	}
 }
 
 func testOverlappingAppends(t *testing.T) {

@@ -207,3 +207,39 @@ func TestSyncCache_CallerGivingUpDoesNotFailPeer(t *testing.T) {
 		t.Fatalf("leader got %d, want 42 (a peer giving up must not fail the leader)", v)
 	}
 }
+
+// TestSyncCache_InvalidateDropsInsertionOrder pins that invalidate removes only
+// the invalidated key from the eviction order. A stale slot for A makes the cache
+// look full when B arrives, so the refetched A is evicted. Clearing the whole
+// order instead hides X from eviction, so the cache grows past its capacity.
+func TestSyncCache_InvalidateDropsInsertionOrder(t *testing.T) {
+	t.Parallel()
+
+	c := &syncCache[string]{capacity: 2}
+	fetches := 0
+	get := func(key, value string) {
+		t.Helper()
+		got, err := c.get(t.Context(), key, func(context.Context) (string, error) {
+			fetches++
+
+			return value, nil
+		})
+		if err != nil || got != value {
+			t.Fatalf("get %s = %q, %v, want %q", key, got, err, value)
+		}
+	}
+	get("X", "x")
+	get("A", "old")
+	c.invalidate("A")
+	get("A", "new")
+	get("B", "b")
+	fetches = 0
+	get("A", "new")
+	if fetches != 0 {
+		t.Fatal("A was evicted: invalidate left it in the insertion order")
+	}
+	get("X", "x")
+	if fetches != 1 {
+		t.Fatal("X survived past capacity: invalidate dropped other keys from the insertion order")
+	}
+}
