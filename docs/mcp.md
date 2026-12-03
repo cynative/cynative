@@ -122,8 +122,12 @@ and a fixed event for each completed outer or child call. The event carries
 the tool, outcome, reason code, and HTTP status when available.
 
 MCP refuses AWS profiles that select `credential_process`, including through
-a source profile, and Google executable ADC sources. AWS and EKS also refuse
-custom AWS CA bundles from `AWS_CA_BUNDLE` or `ca_bundle`. MCP can use `gh` and
+a source profile, and Google executable ADC sources. AWS and EKS honor a
+custom CA bundle from `AWS_CA_BUNDLE` or the selected profile's `ca_bundle` for
+their own control calls, as the research CLI does. MCP reads the bundle once,
+caps it at 1 MiB and skips the connector when it cannot be read or parsed. The
+bundle does not reach the guarded transport or the container credential
+endpoint. MCP can use `gh` and
 `glab` for eligible credentials. The `glab` command has a 30-second timeout.
 Cynative can stop waiting for the `gh` credential lookup, which runs without
 a cancellation context. Azure's developer credential chain can invoke its

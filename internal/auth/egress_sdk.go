@@ -35,15 +35,12 @@ func (e *Egress) awsLoadOptions() []func(*awsconfig.LoadOptions) error {
 	}
 }
 
-// awsConfigOptions is the full option list LoadDefaultConfig gets: the silent
-// logger, then the routed clients. Every AWS client the resulting aws.Config
-// produces (STS, IAM, EKS, assume-role and the credential providers) inherits
-// them, so the composition is core rather than shell.
+// awsConfigOptions is the full option list the research CLI's LoadDefaultConfig
+// gets: the silent logger, then the routed clients. Every AWS client the
+// resulting aws.Config produces (STS, IAM, EKS, assume-role and the credential
+// providers) inherits them, so the composition is core rather than shell. MCP
+// loads through loadMCPAWS instead.
 func (e *Egress) awsConfigOptions() []func(*awsconfig.LoadOptions) error {
-	if e.WorkGate() != nil {
-		return e.mcpAWSOptions()
-	}
-
 	return append(
 		[]func(*awsconfig.LoadOptions) error{awsconfig.WithLogger(logging.Nop{})},
 		e.awsLoadOptions()...,

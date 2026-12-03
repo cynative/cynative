@@ -33,7 +33,7 @@ The EKS connector inherits AWS credentials via the AWS SDK default credential ch
 - `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` — static or temporary credentials for the inherited identity.
 - `AWS_ROLE_ARN` / `AWS_WEB_IDENTITY_TOKEN_FILE` — web-identity role to assume — changes which identity (and reachable clusters) cynative inherits.
 - `AWS_CONFIG_FILE` / `AWS_SHARED_CREDENTIALS_FILE` — override the AWS config/credentials file paths.
-- `AWS_CA_BUNDLE` — TLS CA bundle for HTTPS validation (transport trust only — not a credential or a target).
+- `AWS_CA_BUNDLE`, or the selected profile's `ca_bundle`: TLS CA bundle for cynative's own AWS control calls (credential retrieval, IAM policy fetch, EKS `DescribeCluster`), in the research CLI and under `cynative mcp` alike. It is not applied to the guarded transport that reaches the cluster API or to the container credential endpoint. Under `cynative mcp` a bundle over 1 MiB, or one that cannot be read or parsed, skips the connector. It sets transport trust only and is not a credential or a target.
 
 See the [AWS connector](aws.md) for the full chain and variable set.
 

@@ -608,9 +608,17 @@ func TestEKSProvider_InjectAuth_CredRetrieveError(t *testing.T) {
 func TestEKSProvider_InjectAuth_Success(t *testing.T) {
 	t.Parallel()
 
+	// Presigning sends nothing, so both clients fail the test if either is called.
+	failing := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("EKS presign sent a request")
+
+		return nil, errors.New("unexpected send")
+	})}
 	p := newEKSProvider(aws.Config{
 		Region:      "us-west-2",
 		Credentials: aws.CredentialsProviderFunc(fakeAWSCreds),
+		HTTPClient:  failing,
+		APIOptions:  []func(*smithymiddleware.Stack) error{addMCPChargedSend(failing)},
 	})
 	rawArgs := marshalArgs(t, eksProviderName, map[string]any{
 		"eks_auth": map[string]string{"cluster_name": "test-cluster", "region": "eu-west-1"},

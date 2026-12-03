@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -53,14 +52,14 @@ func mcpAWSGate(t *testing.T, wire mcpAWSWire) (*workgate.Gate, *auth.Egress) {
 		func(*http.Transport, *net.Dialer) http.RoundTripper { return wire })
 }
 
-func awsSDKOptions(t *testing.T, e *auth.Egress, sources ...any) awsconfig.LoadOptions {
+func awsSDKOptions(t *testing.T, e *auth.Egress, sources ...any) (awsconfig.LoadOptions, *http.Client) {
 	t.Helper()
-	opts, err := auth.AWSLoadOptionsForTest(e, sources...)
+	opts, main, err := auth.AWSMCPOptionsForTest(e, nil, nil, sources...)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return opts
+	return opts, main
 }
 
 func TestMCP_AWSHTTPBoundary(t *testing.T) {
@@ -74,7 +73,7 @@ func TestMCP_AWSHTTPBoundary(t *testing.T) {
 		{"container and IMDS", testMCPAWSMetadataClients},
 		{"redirects", testMCPAWSRedirects},
 		{"timeouts and refresh", testMCPAWSRefresh},
-		{"CA refusal", testMCPAWSCA},
+		{"CA bundles", testMCPAWSCA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,9 +105,9 @@ func testMCPAWSServiceClients(t *testing.T) {
 	})
 	e := auth.WithAWSTransport(auth.NoProxy().WithWorkGate(gate),
 		func(*http.Transport, *net.Dialer) http.RoundTripper { return wire })
-	opts := awsSDKOptions(t, e)
+	opts, main := awsSDKOptions(t, e)
 	cfg := aws.Config{
-		Region: "us-east-1", HTTPClient: opts.HTTPClient,
+		Region: "us-east-1", HTTPClient: main, APIOptions: opts.APIOptions,
 		Credentials: credentials.NewStaticCredentialsProvider("fixture-key", "fixture-secret", ""),
 		Retryer: func() aws.Retryer {
 			return retry.NewStandard(func(o *retry.StandardOptions) {
@@ -164,19 +163,22 @@ func testMCPAWSMetadataClients(t *testing.T) {
 				return mcpAWSMetadataReply(req.URL.Path), nil
 			})
 		})
-	opts := awsSDKOptions(t, e, awsconfig.EnvConfig{
+	opts, main := awsSDKOptions(t, e, awsconfig.EnvConfig{
 		EC2IMDSClientEnableState: imds.ClientEnabled,
 		EC2IMDSEndpoint:          "http://metadata.test",
 	})
-	client, ok := opts.HTTPClient.(*http.Client)
-	if !ok || client.Timeout != 20*time.Second {
-		t.Fatalf("MCP HTTP client = %T, want 20s standard client", opts.HTTPClient)
+	if _, ok := opts.HTTPClient.(*awshttp.BuildableClient); !ok {
+		t.Fatalf("SDK HTTP client = %T, want the placeholder", opts.HTTPClient)
 	}
-	t.Cleanup(client.CloseIdleConnections)
+	if main.Timeout != 20*time.Second {
+		t.Fatalf("charged service client timeout = %v, want 20s", main.Timeout)
+	}
+	t.Cleanup(main.CloseIdleConnections)
 	var endpoint endpointcreds.Options
 	opts.EndpointCredentialOptions(&endpoint)
-	if endpoint.HTTPClient != client {
-		t.Fatal("container credential client differs from the service client")
+	container, ok := endpoint.HTTPClient.(*http.Client)
+	if !ok || container == main || container.Timeout != 20*time.Second {
+		t.Fatalf("container credential client = %T, want its own 20s charged client", endpoint.HTTPClient)
 	}
 	var ec2 ec2rolecreds.Options
 	opts.EC2RoleCredentialOptions(&ec2)
@@ -248,7 +250,7 @@ func testMCPAWSRedirects(t *testing.T) {
 
 				return res, nil
 			})
-			client := awsSDKOptions(t, egress).HTTPClient
+			_, client := awsSDKOptions(t, egress)
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://sts.test/", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -391,7 +393,7 @@ func TestMCP_DeclinesCredentialHelpers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			env := awsProfileFixture(t, config, "chosen")
+			env := awsProfileFixture(t, config)
 			reject := auth.WithAWSFinalLoader(awsPreflight(t, env),
 				func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
 					t.Fatal("preflight handed a process profile to the SDK loader")
@@ -420,7 +422,7 @@ func TestMCP_DeclinesCredentialHelpers(t *testing.T) {
 	})
 }
 
-func awsProfileFixture(t *testing.T, content, selected string) awsconfig.EnvConfig {
+func awsProfileFixture(t *testing.T, content string) awsconfig.EnvConfig {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config")
@@ -429,7 +431,7 @@ func awsProfileFixture(t *testing.T, content, selected string) awsconfig.EnvConf
 	}
 
 	return awsconfig.EnvConfig{
-		SharedConfigProfile: selected, SharedConfigFile: path, SharedCredentialsFile: filepath.Join(dir, "credentials"),
+		SharedConfigProfile: "chosen", SharedConfigFile: path, SharedCredentialsFile: filepath.Join(dir, "credentials"),
 	}
 }
 
@@ -454,33 +456,9 @@ func assertAWSRegistrationRefused(t *testing.T, e *auth.Egress, sentinel error, 
 	}
 }
 
-func testMCPAWSCA(t *testing.T) {
-	const diagnostic = "cynative mcp: custom AWS CA bundles are unavailable"
-	env := awsProfileFixture(t, "[profile chosen]\nca_bundle = /unavailable/private-ca.pem\n", "chosen")
-	assertAWSRegistrationRefused(t, awsPreflight(t, env), auth.ErrMCPAWSCA, diagnostic)
-	env.CustomCABundle = "/private/environment-ca.pem"
-	if err := auth.ValidateAWSProfileForTest(env, nil); !errors.Is(err, auth.ErrMCPAWSCA) {
-		t.Fatalf("ambient profile with AWS_CA_BUNDLE returned %v", err)
-	}
-	assertAWSRegistrationRefused(t, awsPreflight(t, env), auth.ErrMCPAWSCA, diagnostic)
-	e := awsPreflight(t, awsProfileFixture(t, "", ""))
-	for _, err := range []error{
-		&fs.PathError{Op: "open", Path: "/private/late-ca.pem", Err: fs.ErrNotExist},
-		errors.New("unable to add custom RootCAs HTTPClient, has no WithTransportOptions, *http.Client"),
-	} {
-		withError := auth.WithAWSFinalLoader(
-			e,
-			func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
-				return aws.Config{}, err
-			},
-		)
-		assertAWSRegistrationRefused(t, withError, auth.ErrMCPAWSCA, diagnostic)
-	}
-}
-
 func testMCPAWSProfileChange(t *testing.T) {
 	const diagnostic = "cynative mcp: executable credential helpers are unavailable"
-	e := awsPreflight(t, awsProfileFixture(t, "[profile chosen]\nregion = us-east-1\n", "chosen"))
+	e := awsPreflight(t, awsProfileFixture(t, "[profile chosen]\nregion = us-east-1\n"))
 	for _, process := range []bool{false, true} {
 		checked := auth.WithAWSFinalLoader(
 			e,
@@ -510,7 +488,7 @@ func testMCPAWSProfileChange(t *testing.T) {
 
 func testMCPAWSUnusedProfiles(t *testing.T, helper string) {
 	env := awsProfileFixture(t, "[profile unused]\ncredential_process = "+helper+"\n"+
-		"[profile chosen]\nregion = us-east-1\n", "chosen")
+		"[profile chosen]\nregion = us-east-1\n")
 	profile, parseErr := auth.LoadAWSSharedProfileForTest(t.Context(), env)
 	if parseErr != nil || profile == nil || profile.Profile != "chosen" {
 		t.Fatalf("loaded profile = %v, %v", profile, parseErr)
@@ -525,10 +503,6 @@ func testMCPAWSUnusedProfiles(t *testing.T, helper string) {
 	env.Credentials = aws.Credentials{AccessKeyID: "fixture-key", SecretAccessKey: "fixture-secret"}
 	if err := auth.ValidateAWSProfileForTest(env, &awsconfig.SharedConfig{CredentialProcess: helper}); err != nil {
 		t.Fatalf("environment credentials take precedence: %v", err)
-	}
-	cli := awsSDKOptions(t, auth.NoProxy())
-	if client, ok := cli.HTTPClient.(*awshttp.BuildableClient); !ok || client.GetTimeout() != 0 {
-		t.Fatalf("CLI changed its default AWS HTTP client %T", cli.HTTPClient)
 	}
 	t.Run("sanitized errors", func(t *testing.T) {
 		t.Parallel()
@@ -576,7 +550,7 @@ func TestWorkGate_CachedCredentials(t *testing.T) {
 				return mcpAWSReply(http.StatusOK, `{"AccessKeyId":"fixture","SecretAccessKey":"test"}`), nil
 			})
 		})
-	opts := awsSDKOptions(t, e)
+	opts, main := awsSDKOptions(t, e)
 	base := aws.NewCredentialsCache(endpointcreds.New("http://container.test/token", opts.EndpointCredentialOptions))
 	creds := auth.AWSBoundCredentialsForTest(e, base, 0)
 	if _, err := creds.Retrieve(t.Context()); err != nil {
@@ -588,7 +562,7 @@ func TestWorkGate_CachedCredentials(t *testing.T) {
 		t.Fatalf("cache hit consumed a work unit: %v", err)
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://wire.test/", nil)
-	if _, err := opts.HTTPClient.Do(req); !errors.Is(err, context.DeadlineExceeded) || sends.Load() != 1 {
+	if _, err := main.Do(req); !errors.Is(err, context.DeadlineExceeded) || sends.Load() != 1 {
 		t.Fatalf("next wire request returned %v, total sends = %d", err, sends.Load())
 	}
 	cancelRoot()

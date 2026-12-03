@@ -36,7 +36,7 @@ Cynative loads AWS config through the AWS SDK default config chain and probes cr
 - `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` — static or temporary credentials.
 - `AWS_ROLE_ARN` / `AWS_WEB_IDENTITY_TOKEN_FILE` — web-identity role to assume.
 - `AWS_CONFIG_FILE` / `AWS_SHARED_CREDENTIALS_FILE` — override the `~/.aws/config` and `~/.aws/credentials` paths.
-- `AWS_CA_BUNDLE` — TLS CA bundle the AWS SDK uses for cynative's **own** AWS control calls (credential retrieval, STS `AssumeRole` (assumed-role identities), IAM policy fetch). It is **not** applied to the guarded transport that serves the model's AWS `http_request` calls, so a TLS-intercepted environment can still fail those — it is neither a credential nor a target.
+- `AWS_CA_BUNDLE`, or the selected profile's `ca_bundle`: TLS CA bundle the AWS SDK uses for cynative's **own** AWS control calls (credential retrieval, STS `AssumeRole` (assumed-role identities), IAM policy fetch), in the research CLI and under `cynative mcp` alike. The bundle replaces the system roots for those calls. It is **not** applied to the guarded transport that serves the model's AWS `http_request` calls, so a TLS-intercepted environment can still fail those, and it is not applied to the container credential endpoint, which keeps the system roots. Under `cynative mcp` a bundle over 1 MiB, or one that cannot be read or parsed, skips the connector. It is neither a credential nor a target.
 
 ### Registration and validation
 
