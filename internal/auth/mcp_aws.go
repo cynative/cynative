@@ -1,11 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
-	"io/fs"
+	"io"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -15,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/smithy-go/logging"
+	"github.com/aws/smithy-go/middleware"
 )
 
 const (
@@ -27,7 +31,7 @@ const (
 
 var (
 	ErrMCPCredentialHelper = errors.New("cynative mcp: executable credential helpers are unavailable")
-	ErrMCPAWSCA            = errors.New("cynative mcp: custom AWS CA bundles are unavailable")
+	ErrMCPAWSCA            = errors.New("cynative mcp: the custom AWS CA bundle could not be loaded")
 	errMCPAWSConfig        = errors.New("cynative mcp: AWS configuration could not be loaded")
 )
 
@@ -36,37 +40,58 @@ type awsConfigSources struct {
 	profile func(context.Context, awsconfig.EnvConfig) (*awsconfig.SharedConfig, error)
 	load    func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error)
 	newIMDS func(aws.Config, ...func(*imds.Options)) *imds.Client
+	// openCA opens the selected CA bundle for the preflight read.
+	openCA func(string) (io.ReadCloser, error)
+	// placeholderCA returns a throwaway bundle when none is selected, so the
+	// SDK never opens a CA file itself.
+	placeholderCA func() ([]byte, error)
 }
 
-func (e *Egress) mcpAWSOptions() []func(*awsconfig.LoadOptions) error {
-	return e.awsMCPOptions(nil)
-}
-
-func (e *Egress) awsMCPOptions(sources []any) []func(*awsconfig.LoadOptions) error {
-	client := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout)
+// awsMCPOptions returns the MCP load options and the charged client every
+// service call sends through. The SDK's own HTTP client during the load is the
+// placeholder; the shim routes service sends to main, and the IMDS and
+// container credential providers get their own charged clients. caPEM is
+// handed to the SDK as a reader so it never opens the CA file, and pool is the
+// trust the charged clients use.
+func (e *Egress) awsMCPOptions(
+	sources []any, pool *x509.CertPool, caPEM []byte,
+) ([]func(*awsconfig.LoadOptions) error, *http.Client) {
+	main := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, pool)
+	// The SDK never applies the custom bundle to the container credential
+	// endpoint, which may be HTTPS on any host, so it keeps system roots as in
+	// the research CLI.
+	container := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, nil)
 	metadata := e.awsSources.newIMDS(aws.Config{
-		HTTPClient:    e.awsChargedClient(mcpIMDSDialTimeout, mcpIMDSHeaderTimeout, mcpIMDSHTTPTimeout),
+		HTTPClient:    e.awsChargedClient(mcpIMDSDialTimeout, mcpIMDSHeaderTimeout, mcpIMDSHTTPTimeout, pool),
 		Logger:        logging.Nop{},
 		ConfigSources: sources,
 	})
 
 	return []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithLogger(logging.Nop{}),
-		awsconfig.WithHTTPClient(client),
-		awsconfig.WithEndpointCredentialOptions(func(o *endpointcreds.Options) { o.HTTPClient = client }),
+		awsconfig.WithHTTPClient(e.awsPlaceholderClient()),
+		awsconfig.WithCustomCABundle(bytes.NewReader(caPEM)),
+		awsconfig.WithAPIOptions([]func(*middleware.Stack) error{addMCPChargedSend(main)}),
+		awsconfig.WithEndpointCredentialOptions(func(o *endpointcreds.Options) {
+			o.HTTPClient = container
+			o.APIOptions = append(slices.Clip(o.APIOptions), removeMCPChargedSend)
+		}),
 		awsconfig.WithEC2RoleCredentialOptions(func(o *ec2rolecreds.Options) { o.Client = metadata }),
 		// An empty mode leaves the SDK's environment and shared-profile selection intact.
 		awsconfig.WithDefaultsMode("", func(o *awsconfig.DefaultsModeOptions) { o.IMDSClient = metadata }),
-	}
+	}, main
 }
 
-func (e *Egress) awsChargedClient(dial, headers, overall time.Duration) *http.Client {
+func (e *Egress) awsChargedClient(dial, headers, overall time.Duration, pool *x509.CertPool) *http.Client {
 	builder := e.awsHTTPClient()
 	if dial > 0 {
 		builder = builder.WithDialerOptions(func(d *net.Dialer) { d.Timeout = dial })
 	}
 	tr := builder.GetTransport()
 	tr.ResponseHeaderTimeout = headers
+	if pool != nil {
+		tr.TLSClientConfig.RootCAs = pool
+	}
 
 	return &http.Client{
 		Timeout: overall,
@@ -96,9 +121,6 @@ func (tr awsRedirectTransport) CloseIdleConnections() { tr.closeIdle() }
 
 func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.Config, error) {
 	env, err := sources.env()
-	if env.CustomCABundle != "" {
-		return aws.Config{}, ErrMCPAWSCA
-	}
 	if err != nil {
 		return aws.Config{}, errMCPAWSConfig
 	}
@@ -110,8 +132,17 @@ func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.
 	if policyErr := validateAWSProfile(env, profile); policyErr != nil {
 		return aws.Config{}, policyErr
 	}
+	caPEM, pool, err := readMCPAWSRoots(sources.openCA, env, profile)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if caPEM == nil {
+		if caPEM, err = sources.placeholderCA(); err != nil {
+			return aws.Config{}, errMCPAWSConfig
+		}
+	}
 
-	return e.loadCheckedAWS(ctx, sources.load, env, profile)
+	return e.loadCheckedAWS(ctx, sources.load, env, profile, pool, caPEM)
 }
 
 func (e *Egress) loadCheckedAWS(
@@ -119,6 +150,8 @@ func (e *Egress) loadCheckedAWS(
 	load func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error),
 	env awsconfig.EnvConfig,
 	profile *awsconfig.SharedConfig,
+	pool *x509.CertPool,
+	caPEM []byte,
 ) (aws.Config, error) {
 	configSources := []any{env}
 	var profileName string
@@ -128,8 +161,9 @@ func (e *Egress) loadCheckedAWS(
 	}
 
 	processSelected := false
-	opts := append(
-		e.awsMCPOptions(configSources),
+	opts, main := e.awsMCPOptions(configSources, pool, caPEM)
+	opts = append(
+		opts,
 		awsconfig.WithSharedConfigFiles(awsSharedFiles(env.SharedConfigFile, awsconfig.DefaultSharedConfigFiles)),
 		awsconfig.WithSharedCredentialsFiles(
 			awsSharedFiles(env.SharedCredentialsFile, awsconfig.DefaultSharedCredentialsFiles),
@@ -141,11 +175,17 @@ func (e *Egress) loadCheckedAWS(
 		return aws.Config{}, ErrMCPCredentialHelper
 	}
 	if err != nil {
-		return aws.Config{}, normalizeMCPAWSLoadError(err)
+		return aws.Config{}, errMCPAWSConfig
 	}
 	if loadedAWSProfile(cfg) != profileName {
 		return aws.Config{}, ErrMCPCredentialHelper
 	}
+	if caErr := checkAWSCASelection(cfg, env, profile); caErr != nil {
+		return aws.Config{}, caErr
+	}
+	// The shim stays in cfg.APIOptions, so a client built later from cfg also
+	// sends through main, an IMDS client included.
+	cfg.HTTPClient = main
 
 	cfg.Credentials = e.boundAWSCredentials(cfg.Credentials)
 
@@ -170,28 +210,8 @@ func loadedAWSProfile(cfg aws.Config) string {
 	return ""
 }
 
-func normalizeMCPAWSLoadError(err error) error {
-	// v1.33.22 returns CA file read errors directly. Its shared-file parser
-	// wraps parse failures in SharedConfigLoadError. A readable late CA
-	// reaches the SDK's untyped unsupported-client error.
-	const unsupportedCA = "unable to add custom RootCAs HTTPClient, has no WithTransportOptions, *http.Client"
-	//nolint:errorlint // SharedConfigLoadError is not a direct CA file read error.
-	if _, directRead := err.(*fs.PathError); directRead || err.Error() == unsupportedCA {
-		return ErrMCPAWSCA
-	}
-
-	return errMCPAWSConfig
-}
-
 func validateAWSProfile(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) error {
-	if env.CustomCABundle != "" {
-		return ErrMCPAWSCA
-	}
-
 	for ; profile != nil; profile = profile.Source {
-		if profile.CustomCABundle != "" {
-			return ErrMCPAWSCA
-		}
 		// Env keys and web identity precede the shared credential chain.
 		// Source profiles precede credential settings on their parent.
 		if profile.Source == nil && profile.CredentialProcess != "" &&

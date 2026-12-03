@@ -35,8 +35,8 @@ func TestAWSConfigOptions_CarryTheSilentLoggerAndTheRoutedClients(t *testing.T) 
 	}
 
 	bc, ok := lo.HTTPClient.(*awshttp.BuildableClient)
-	if !ok {
-		t.Fatalf("LoadOptions.HTTPClient is %T, want *awshttp.BuildableClient", lo.HTTPClient)
+	if !ok || bc.GetTimeout() != 0 {
+		t.Fatalf("LoadOptions.HTTPClient is %T, want the SDK's default *awshttp.BuildableClient", lo.HTTPClient)
 	}
 	tr := bc.GetTransport()
 	if tr.Proxy == nil {

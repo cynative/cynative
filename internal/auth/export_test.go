@@ -2,13 +2,18 @@ package auth
 
 import (
 	"context"
+	"crypto/x509"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
@@ -164,25 +169,55 @@ func WithAWSTransport(e *Egress, wire func(*http.Transport, *net.Dialer) http.Ro
 	return &out
 }
 
-// AWSLoadOptionsForTest applies the same options as the registration loader.
-func AWSLoadOptionsForTest(e *Egress, sources ...any) (awsconfig.LoadOptions, error) {
-	options := e.awsConfigOptions()
-	if len(sources) != 0 {
-		options = e.awsMCPOptions(sources)
-	}
+// WithAWSCAOpener injects the opener that reads the selected CA bundle.
+func WithAWSCAOpener(e *Egress, open func(string) (io.ReadCloser, error)) *Egress {
+	out := *e
+	out.awsSources.openCA = open
+
+	return &out
+}
+
+// WithAWSPlaceholderCA injects the throwaway bundle used when none is selected.
+func WithAWSPlaceholderCA(e *Egress, placeholder func() ([]byte, error)) *Egress {
+	out := *e
+	out.awsSources.placeholderCA = placeholder
+
+	return &out
+}
+
+// AWSMCPOptionsForTest applies the MCP load options and returns the charged main client.
+func AWSMCPOptionsForTest(
+	e *Egress, pool *x509.CertPool, caPEM []byte, sources ...any,
+) (awsconfig.LoadOptions, *http.Client, error) {
+	options, main := e.awsMCPOptions(sources, pool, caPEM)
 	var opts awsconfig.LoadOptions
 	for _, option := range options {
 		if err := option(&opts); err != nil {
-			return opts, err
+			return opts, main, err
 		}
 	}
 
-	return opts, nil
+	return opts, main, nil
 }
 
 // AWSChargedClientForTest exercises the finished transport without a socket.
 func AWSChargedClientForTest(e *Egress, timeout time.Duration) *http.Client {
-	return e.awsChargedClient(0, 0, timeout)
+	return e.awsChargedClient(0, 0, timeout, nil)
+}
+
+// AWSPlaceholderClientForTest returns the client the SDK holds but never sends through.
+func AWSPlaceholderClientForTest(e *Egress) *awshttp.BuildableClient {
+	return e.awsPlaceholderClient()
+}
+
+// NewMCPChargedSendForTest builds the terminal send middleware over client.
+func NewMCPChargedSendForTest(client smithyhttp.ClientDo) middleware.DeserializeMiddleware {
+	return mcpChargedSend{client: client}
+}
+
+// AddMCPChargedSendForTest returns the API option that installs the shim.
+func AddMCPChargedSendForTest(client *http.Client) func(*middleware.Stack) error {
+	return addMCPChargedSend(client)
 }
 
 // AWSBoundCredentialsForTest uses the same wait wrapper as registration.
@@ -260,3 +295,19 @@ func GlabCredentialsForTest(
 			return newTokenSource(&gitlabProvider{egress: egress}, cred)
 		}
 }
+
+// ReadMCPAWSRoots reads the selected CA bundle into a pool.
+//
+//nolint:gochecknoglobals // test export.
+var ReadMCPAWSRoots = readMCPAWSRoots
+
+// RemoveMCPChargedSendForTest strips the shim from one stack.
+//
+//nolint:gochecknoglobals // test export.
+var RemoveMCPChargedSendForTest = removeMCPChargedSend
+
+// MCPChargedSendID names the shim in the deserialize step.
+const MCPChargedSendID = mcpChargedSendID
+
+// ErrMCPAWSPlaceholderSendForTest is the placeholder client's refusal.
+var ErrMCPAWSPlaceholderSendForTest = errMCPAWSPlaceholderSend

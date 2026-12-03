@@ -272,7 +272,11 @@ func chargedClientSites() map[string]chargedSite {
 		},
 		"auth/egress_sdk.go:Egress.awsHTTPClient": {
 			[]string{"awshttp.NewBuildableClient call"},
-			"raw builder; awsChargedClient charges it, awsLoadOptions runs only without a work gate",
+			"raw builder; awsChargedClient charges it, and the CLI's awsLoadOptions never carries a work gate",
+		},
+		"auth/mcp_aws_send.go:Egress.awsPlaceholderClient": {
+			[]string{"awshttp.NewBuildableClient call"},
+			"placeholder; its Proxy refuses every request and the shim sends through awsChargedClient",
 		},
 		"auth/egress_sdk.go:Egress.apiClient": {
 			[]string{"oauth2.NewClient call"}, "base client is the charged HTTPClient from withAPIClient",

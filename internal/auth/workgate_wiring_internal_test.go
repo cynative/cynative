@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"golang.org/x/oauth2"
 
 	"github.com/cynative/cynative/internal/workgate"
@@ -88,14 +87,9 @@ type workGateClientCase struct {
 func workGateHTTPClients() []workGateClientCase {
 	return []workGateClientCase{
 		{"AWS SDK client", func(ctx context.Context, e *Egress) error {
-			var opts awsconfig.LoadOptions
-			for _, option := range e.awsConfigOptions() {
-				if err := option(&opts); err != nil {
-					return err
-				}
-			}
+			_, main := e.awsMCPOptions(nil, nil, nil)
 
-			return sendWorkGateProbe(ctx, opts.HTTPClient)
+			return sendWorkGateProbe(ctx, main)
 		}},
 		{"generic and public catalog client", func(ctx context.Context, e *Egress) error {
 			return sendWorkGateProbe(ctx, e.HTTPClient(0))
