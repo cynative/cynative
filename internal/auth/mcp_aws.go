@@ -48,15 +48,18 @@ type awsConfigSources struct {
 }
 
 // awsMCPOptions returns the MCP load options and the charged client every
-// service call sends through. The SDK holds only the placeholder client; the
-// shim routes its sends to main. caPEM is handed to the SDK as a reader so it
-// never opens the CA file, and pool is the trust the charged clients use.
+// service call sends through. The SDK's own HTTP client during the load is the
+// placeholder; the shim routes service sends to main, and the IMDS and
+// container credential providers get their own charged clients. caPEM is
+// handed to the SDK as a reader so it never opens the CA file, and pool is the
+// trust the charged clients use.
 func (e *Egress) awsMCPOptions(
 	sources []any, pool *x509.CertPool, caPEM []byte,
 ) ([]func(*awsconfig.LoadOptions) error, *http.Client) {
 	main := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, pool)
-	// The container endpoint is plain HTTP or a link-local address and never
-	// uses the custom bundle, so it gets its own client with system roots.
+	// The SDK never applies the custom bundle to the container credential
+	// endpoint, which may be HTTPS on any host, so it keeps system roots as in
+	// the research CLI.
 	container := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, nil)
 	metadata := e.awsSources.newIMDS(aws.Config{
 		HTTPClient:    e.awsChargedClient(mcpIMDSDialTimeout, mcpIMDSHeaderTimeout, mcpIMDSHTTPTimeout, pool),
@@ -180,6 +183,8 @@ func (e *Egress) loadCheckedAWS(
 	if caErr := checkAWSCASelection(cfg, env, profile); caErr != nil {
 		return aws.Config{}, caErr
 	}
+	// The shim stays in cfg.APIOptions, so a client built later from cfg also
+	// sends through main, an IMDS client included.
 	cfg.HTTPClient = main
 
 	cfg.Credentials = e.boundAWSCredentials(cfg.Credentials)

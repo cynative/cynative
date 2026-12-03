@@ -123,10 +123,11 @@ replace the platform store rather than extend it, so a bundle named there must
 contain the public roots too. `GODEBUG=x509sslcertoverrideplatform=0` restores
 the earlier macOS and Windows behaviour, where the platform verifier ignores
 those two variables. `AWS_CA_BUNDLE` and a profile's `ca_bundle` cover the AWS
-SDK's own control calls in the research CLI and under `cynative mcp` (see the
-[AWS connector](connectors/aws.md)); they do not reach the guarded transport,
-so `SSL_CERT_FILE` remains the way to trust a proxy CA for everything else. No
-cynative option adds a CA; the existing mechanisms cover the cases.
+SDK's own control calls in the research CLI and under `cynative mcp`, except
+the container credential endpoint, which keeps the system roots (see the
+[AWS connector](connectors/aws.md)). They do not reach the guarded transport,
+so `SSL_CERT_FILE` remains the way to trust a proxy CA for the other calls. No
+cynative option adds a proxy CA; the existing mechanisms cover the cases.
 
 ## Startup and audit
 
