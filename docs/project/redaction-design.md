@@ -4,11 +4,10 @@ Repository commit: `de8dfde`.
 
 > **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
 >
-> 1. D14 gives the 11 JSON-via-`http_request` rows no composition owner. It also gives the D9 row to item 5, although item 1a owns D9. Item 5's acceptance still requires the whole composition column to pass, even for rows D14 gives to later items. Holds items 2 and 5.
-> 2. D3 step 1 still says "try YAML if declared" for units that start with `{`, `[` or `"` and for all other units. The Declared types paragraph limits first-byte dispatch to undeclared units, so the two disagree for a declared YAML body that starts with `{`. Holds items 4 and 7b.
-> 3. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
-> 4. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
-> 5. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
+> 1. D3 step 1 still says "try YAML if declared" for units that start with `{`, `[` or `"` and for all other units. The Declared types paragraph limits first-byte dispatch to undeclared units, so the two disagree for a declared YAML body that starts with `{`. Holds items 4 and 7b.
+> 2. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
+> 3. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
+> 4. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
 
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
@@ -219,12 +218,32 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 ### D14. Contract and corpus
 
 - A disclosure spec defines what each layer preserves, omits, and bounds.
-- A Go corpus of the 42 rows below holds planted secrets and must-survive values, with two columns: the new sanitizer, and the deployed composition at the current wiring step. There is no frozen legacy column. Today's legacy redact tests that pin a real-path shape move into the corpus, structure and encoded fixtures that parse stay as absence-only seeds, and the rest are deleted with the code they pin.
+- A Go corpus of the 43 rows below holds planted secrets and must-survive values, with two columns: the new sanitizer, and the deployed composition at the current wiring step. There is no frozen legacy column. Today's legacy redact tests that pin a real-path shape move into the corpus, structure and encoded fixtures that parse stay as absence-only seeds, and the rest are deleted with the code they pin.
 - Other cases that meet B1 (non-HTTP sandbox results, rejected promises, reasoning replay, #492 and #504 caller-text variants) are plain unit tests in the item that owns the code, not corpus rows. Cases outside B1 are dropped.
-- Every row records its expected outcome per column: pass, accepted limitation, or the item that fixes it. New-sanitizer column: layer B rows by item 3, embedded-JSON and JSON rows by item 4, XML rows by 7a, YAML rows by 7b. Composition column: #490 and D12 rows by 1b, D11 rows by 1a, D10 handle rows by 6; the console rows, header-value, D9, stdin, model-block and `api_reference` rows by 5; XML and YAML rows by 7a and 7b; every other text-layer row and the #492 and #504 signed-host row by 8. From its fixing item onward a row must pass, and no row may regress in the composition column.
+- Every row records its expected outcome per column: pass, accepted limitation, the item that fixes it, or not applicable (a boundary row that tests only wiring has no new-sanitizer cell). The table below gives each row one owner per column. From its owning item onward a cell must match its recorded outcome (pass, or its accepted limitation), and no row may regress in the composition column.
 - Assertions check secret absence over output and its decoded views, parseability, idempotence, and line structure for text rows.
 - Fuzz properties are pinned as `f.Add` seeds.
 - Accepted limitations are listed in the spec, each with its failure scenario (see Accepted limits below).
+
+| Corpus rows | New sanitizer | Composition |
+|---|---|---|
+| JSON via `http_request`, except the ConfigMap YAML leaf (10) | 4 | 5 |
+| ConfigMap YAML leaf (its fixture is a `name`/`value` pair, which in the new sanitizer only typed YAML masks; today's redactor already masks it in the composition, so it must not regress) | 7b | 5 |
+| XML via `http_request` (4) | 7a | 7a |
+| YAML via raw files and stdin (7) | 7b | 7b |
+| Text: tokens, PEM and the presigned URL; `.env`, `export`, `key: v`; decoded user data and workflow shell; depth-1 escaped quotes; same-line XML; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept (7) | 3 | 8 |
+| Text: prefixed JSON; EOF-cut JSON and budget exhaustion; `return "{"`, braces and `Bearer <token>` prose kept (3), each through a D3 entry point | 4 | 5 |
+| Text: console label, compact JSON and the clipped argument | 4 | 5 |
+| #490 userinfo and audit | 3 | 1b |
+| #492 and #504 signed hosts | 3 | 8 |
+| D10 handles | not applicable | 6 |
+| D11 verbose output, previews and the script literal (the literal pins limit 6) | not applicable | 1a |
+| D12 headers, `Content-Type` and MCP path | 4 | 1b |
+| Structured header value (D3) | 4 | 5 |
+| Advisory header warning (D9) | not applicable | 1a |
+| Stdin | 4 | 5 |
+| Model blocks | not applicable | 5 |
+| `api_reference` and SDK `sk-` (today's redactor already masks the SDK log line, so it must not regress) | 3 | 5 |
 
 ### D15. Python mirror retired last
 
@@ -232,15 +251,15 @@ Retire the Python grammar mirror in item 9 while keeping exact-value scans in al
 
 ### Scope note on separate issues
 
-Issue #238 stays separate. #307, #401, #437 and #439 are closed and need no row of their own; their B1 shapes are in the 42 rows. The no-child-process premise applies to the redactor; the existing GitLab credential helper (`gitlab_glab_shell.go:53`) is out of scope.
+Issue #238 stays separate. #307, #401, #437 and #439 are closed and need no row of their own; their B1 shapes are in the 43 rows. The no-child-process premise applies to the redactor; the existing GitLab credential helper (`gitlab_glab_shell.go:53`) is out of scope.
 
-## Corpus (42 rows)
+## Corpus (43 rows)
 
 - **JSON via `http_request` (11):** Lambda env; ECS and K8s name/value pairs in both orders; GitLab tokens; argv; `sh -c` and an opaque value; depth-4 encoded (#403); ConfigMap YAML leaf; cut body; malformed body; cursors and `secretKeyRef` kept; Azure `{"value":[...]}`.
 - **XML via `http_request` (4):** AWS `restXml` element, attribute and CDATA (layer A); cut response; malformed credential XML; benign XML kept.
 - **YAML via raw files and stdin (7):** workflow with shell; manifest and kubeconfig; #440 alias and `<<:`; #441 bracket; #443 `value: |`; multi-line scalar; line-start cut before `name`.
 - **Text layer (11):** tokens, PEM and base64 PEM, and a presigned S3 URL's signature and session token; `.env`, `export`, `key: v`; decoded user data and workflow shell with the P1 forms (`--flag`, `-H`, `docker -e`, userinfo); console label plus compact JSON with `DB_HOST` kept, and an argument clipped at the console cap (`sandbox.go:352`); prefixed JSON; EOF-cut JSON and budget exhaustion; depth-1 `\"key\":\"v\"` with `C:\Users` kept; same-line XML (`redact_shapes_test.go:137`); `return "{"`, braces and `Bearer <token>` prose kept; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept.
-- **Boundaries (9):** #490 userinfo and audit; #492 and #504 signed hosts; D10 handles; D11 verbose output, previews and the script literal; D12 headers, `Content-Type` and MCP path; a structured header value (D3) and the advisory header warning (D9); stdin; model blocks; `api_reference` and SDK `sk-`.
+- **Boundaries (10):** #490 userinfo and audit; #492 and #504 signed hosts; D10 handles; D11 verbose output, previews and the script literal; D12 headers, `Content-Type` and MCP path; a structured header value (D3); the advisory header warning (D9); stdin; model blocks; `api_reference` and SDK `sk-`.
 
 The budget exhaustion row is pinned at 32 KiB.
 
@@ -271,15 +290,15 @@ Every item that changes audit bytes or response bodies (1b, 5, 6, 7a, 7b, 8) req
 |---|---|---|---|---|---|
 | 0 | `docs(redact): redaction design` (this file) | Reviewed and merged. | none | 0/0 | 0/0 |
 | 1b | `fix(audit): always sanitize CLI tool arguments` (#490, D12) | Planted userinfo, credential-header values and `codeload` tokens absent; `Content-Type` kept; header list single-sourced (11 names); GitHub canary predicate fails on the positive fixture and passes on the negative through the production sanitizer; live suites green. | 0 | +80/-30 | +150/-25 |
-| 1a | `fix(cli): fixed diagnostics and sanitized previews` (D11, D9) | Captured writers for approved, rejected, failed, auto-approved and session-granted calls hold no secret planted in a tool result, signed URL or raw body; auto-approved and session-granted calls print only the fixed event, including the `mcp_verbose_test.go:19` script; interactive previews per D11. | 1b | +120/-80 | +200/-50 |
-| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 42-row corpus with per-row expectations runs in `make check`, with the two D14 columns; latency baseline at 32 KiB. | 0 | 0/0 | +600/0 |
-| 3 | `feat(redact): single-pass text and URL sanitizer` (unwired; D1, D2, D7 flat flags; flat key-value rule, XML rule (a), depth 0 to 1 scanner; no line rules and no one-line pairing) | Corpus rows that need layer B alone pass in the new-sanitizer column (embedded JSON rows are item 4's, the clipped console argument is item 5's); D1 detector and D7 flat flag rows; idempotence fuzz; escaped-quote scanner rows at depth 0 and 1 (`"key":"v"`, `\"key\":\"v\"`). | 2 | +350/0 | +500/0 |
-| 4 | `feat(redact): content selection, typed JSON and strict pass 1 with D3 steps 2 to 4` (unwired; D3, D4) | JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, trailing text, whole-unit budget exhaustion, `return "{"` unchanged); D3 selection for JSON (the XML and YAML branches land with 7a and 7b); D7 `sh -c` argv rows; fuzz properties; second-page request succeeds with a returned cursor. | 2, 3 | +450/0 | +650/0 |
+| 1a | `fix(cli): fixed diagnostics and sanitized previews` (D11, D9) | Captured writers for approved, rejected, failed, auto-approved and session-granted calls hold no secret planted in a tool result, signed URL or raw body; auto-approved and session-granted calls print only the fixed event, including the `mcp_verbose_test.go:19` script; interactive previews per D11; the D9 advisory warning is a fixed string carrying no header value (`github/audit.go:27`). | 1b | +120/-80 | +200/-50 |
+| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 43-row corpus with per-row expectations runs in `make check`, with the two D14 columns; latency baseline at 32 KiB. | 0 | 0/0 | +600/0 |
+| 3 | `feat(redact): single-pass text and URL sanitizer` (unwired; D1, D2, D7 flat flags; flat key-value rule, XML rule (a), depth 0 to 1 scanner; no line rules and no one-line pairing) | Corpus rows that need layer B alone pass in the new-sanitizer column (embedded JSON rows and the console row are item 4's); D1 detector and D7 flat flag rows; idempotence fuzz; escaped-quote scanner rows at depth 0 and 1 (`"key":"v"`, `\"key\":\"v\"`). | 2 | +350/0 | +500/0 |
+| 4 | `feat(redact): content selection, typed JSON and strict pass 1 with D3 steps 2 to 4` (unwired; D3, D4) | JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, trailing text, whole-unit budget exhaustion, `return "{"` unchanged); D3 selection for JSON (the XML and YAML branches land with 7a and 7b); D7 `sh -c` argv rows; fuzz properties; a pagination cursor survives sanitizer output byte for byte; every other new-sanitizer cell D14 gives item 4 passes. | 2, 3 | +450/0 | +650/0 |
 | 6 | `refactor(transport,cli): run-scoped redirect handles; delete RedactPreservingLocation and the Location forks` (#458 rest, D10) | Scope, binding, expiry, error-scrub tests; permitted and denied follow. | 1a | +120/-150 | +300/-150 |
-| 5 | `refactor(transport,redact): shared body path, formatter, placeholder, typed JSON at every source` in front of the old redactor (D3 where, D8, D13) | Composition column green, status text from the code, console, header-value and `api_reference` rows included; lookup caps unchanged; every placeholder has `truncated=true`, `reason` and the suffix; `truncated` recorded after formatting; 0-byte bodies empty; model boundary output byte-identical for fenced JSON; latency at 32 KiB no worse than 1.2x baseline. | 4, 6 | +200/-100 | +300/-60 |
+| 5 | `refactor(transport,redact): shared body path, formatter, placeholder, typed JSON at every source` in front of the old redactor (D3 where, D8, D13) | Every composition cell D14 gives items 1b, 1a, 6 and 5 matches its recorded outcome; status text from the code; a second-page request succeeds with the cursor the delivered body returned; lookup caps unchanged; every placeholder has `truncated=true`, `reason` and the suffix; `truncated` recorded after formatting; 0-byte bodies empty; model boundary output byte-identical for fenced JSON; latency at 32 KiB no worse than 1.2x baseline. | 4, 6 | +200/-100 | +300/-60 |
 | 7a | `feat(redact): typed XML` (#441 #443 XML parts, D5, D3 XML branches) | XML rows; `mxj` leaf pins; attribute, CDATA, malformed-leaf and malformed multi-line XML rows. | 5 | +150/0 | +250/0 |
-| 7b | `feat(redact): typed YAML` (#440, #441 #443 YAML parts, D6, D3 YAML branches and step 2 guard; failed-YAML rows dropped) | YAML rows: multi-document, trailing content, flow, single-line `key: {}`, quoted and escaped keys, compact, tab-separated and anchored keys, tags, INI, prose and `.env` line structure, alias, merge, cut gated YAML over all retained bytes, cut sequence of mappings, cut with no newline, cut prefix of only comments or `---`, block scalar under a credential key, line-start cut before `name`, bracket-log units, provider guides, prose, frontmatter agent files, commit messages and AWS denial text that mention a credential (kept); latency no worse than 1.2x baseline. | 5 | +250/0 | +350/0 |
-| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#492, #504; D2 wiring, D6 hand pass deleted, D8 cap) | Item 3's layer B replaces the old redactor at every text site: `toolcall.runRedacted`, the `task` result, error text, the model boundary, audit results and MCP (audit arguments keep D12's layer A path); the old redactor is deleted. All corpus rows green in both columns; release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
+| 7b | `feat(redact): typed YAML` (#440, #441 #443 YAML parts, D6, D3 YAML branches and step 2 guard; failed-YAML rows dropped) | YAML rows: the ConfigMap YAML leaf row; multi-document, trailing content, flow, single-line `key: {}`, quoted and escaped keys, compact, tab-separated and anchored keys, tags, INI, prose and `.env` line structure, alias, merge, cut gated YAML over all retained bytes, cut sequence of mappings, cut with no newline, cut prefix of only comments or `---`, block scalar under a credential key, line-start cut before `name`, bracket-log units, provider guides, prose, frontmatter agent files, commit messages and AWS denial text that mention a credential (kept); latency no worse than 1.2x baseline. | 5 | +250/0 | +350/0 |
+| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#492, #504; D2 wiring, D6 hand pass deleted, D8 cap) | Item 3's layer B replaces the old redactor at every text site: `toolcall.runRedacted`, the `task` result, error text, the model boundary, audit results and MCP (audit arguments keep D12's layer A path); the old redactor is deleted. Every applicable corpus cell in both columns passes or matches its recorded accepted limitation; release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
 | 9 | `test(audit): retire the Python grammar mirror` (D15) | As D15. | 8 | +150/-1,075 | Python selftests +100/-250 |
 
 A PR more than 2x over either budget figure stops and asks before continuing; a zero budget allows 50 lines. Expected result when all
