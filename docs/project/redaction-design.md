@@ -48,7 +48,7 @@ The redactor has two layers sharing one policy table, with no multi-round loop.
 Layer B applies the following rules:
 
 1. **Curated tokens, prefixes, and PEM blocks.** Applies the curated pure-Go token and prefix table (D1), plus PEM and base64 PEM rules.
-2. **URL sanitizer.** Strips WHATWG tab, CR, and LF characters; performs percent decoding and UTS46 normalization via `golang.org/x/net/idna`; scrubs URL userinfo for any scheme, using D12's bracket-free marker; and scrubs signed-redirect hosts via `IsSignedRedirectHost`. #492's redaction items close when item 8 wires layer B.
+2. **URL sanitizer.** Strips WHATWG tab, CR, and LF characters; performs percent decoding and UTS46 normalization via `golang.org/x/net/idna`; scrubs URL userinfo for any scheme, using D12's bracket-free marker; masks the values of the `X-Amz-Signature`, `X-Goog-Signature`, `Signature`, `sig` and `X-Amz-Security-Token` query parameters (case-insensitive, wherever they appear after `?` or `&`, as `rules.go:198-203` does today for #410); and scrubs signed-redirect hosts via `IsSignedRedirectHost`. #492's redaction items close when item 8 wires layer B.
 3. **Flat key-value rule and delimited P1 shapes.** Masks flat line-start `key: v` (bare mid-line `key: v` is not added), `.env` assignments, `export KEY=v`, `KEY=v` after a blank or line start (excluding `==`; this also covers `docker -e KEY=v`), `--flag v`, `--flag=v`, `"--flag","v"`, and `-H` or `--header` carrying a credential header or auth scheme. Single-quoted pairs and `\"--flag\",\"v\"` are limit 5.
 4. **Escaped-quote scanner.** Uses a small Go scanner that counts preceding backslashes so RE2 limitations do not apply, restricted to escape depth 0 and 1 only (`"key":"v"` and `\"key\":\"v\"`, #420).
 5. **XML rule (a).** Matches a credential opener using the literal tag test (`rules.go:173`), followed by one or more characters other than `<`, `"`, `\`, and line breaks, followed by its matching closing tag on the same line. There is no CDATA handling (unmasked today too) and no JSON-string state. Cut or failed XML units, declared or starting with `<`, are handled by D3 steps 2 and 3. A credential-named attribute in unparsed text is limit 4.
@@ -65,13 +65,13 @@ Layer A runs once, at the source of each unit, inside the code that produces it:
 - Every `Agent.Run` input: positional task, piped stdin before `WrapPipedInput`, and each REPL line.
 - Transport response bodies, and retained response header values as string leaves, before JavaScript or the model sees them.
 - The `api_reference` result, answers and rejections alike, through its shared `capped` path (`apireference.go:269,276,291`, CLI and MCP).
-- `code_execution` console output: each `console.*` argument is a layer A unit before joining at `sandbox.go:352` (an object argument is sanitized as typed JSON, and a cut last console argument is a cut unit), and the joined console text then goes through layer B and step 4 pass 1 at `sandbox.go:217`, before its truncation marker (scripts decode data themselves, `agents/aws-hardcoded-secrets.md:7`).
+- `code_execution` console output: each `console.*` argument is a layer A unit before joining at `sandbox.go:352` (an object argument is sanitized as typed JSON, and a cut last console argument is a cut unit), each argument also gets step 4 pass 1 against its own budget of twice the argument's byte cap, and the joined console text then goes through layer B only at `sandbox.go:217`, before its truncation marker (scripts decode data themselves, `agents/aws-hardcoded-secrets.md:7`).
 - Sandbox inner results of tools other than `http_request` at `sandbox/loop.go:159`.
 - Audit arguments.
 
 Nothing else runs layer A or pass 1, so no result is parsed twice. `toolcall.runRedacted`, the `task` result (fenced sub-run text), error text, and the model boundary (`redactmodel.go:83-89`) apply layer B only.
 
-Declared types: JSON is `application/json` or any `+json` suffix; XML is `application/xml`, `text/xml` or any `+xml` suffix; YAML is `application/yaml`, `application/x-yaml`, `text/yaml` or any `+yaml` suffix. Everything else, including `text/plain`, `text/html` and the GitHub raw types, is undeclared. A declared type wins over the first byte.
+Declared types: JSON is `application/json` or any `+json` suffix; XML is `application/xml`, `text/xml` or any `+xml` suffix; YAML is `application/yaml`, `application/x-yaml`, `text/yaml` or any `+yaml` suffix. `application/vnd.github.raw` and `application/vnd.github.raw+json` are undeclared despite the suffix: the shipped GitHub agents request them for raw files (`agents/github-workflow-trust.md:36`). Everything else, including `text/plain` and `text/html`, is undeclared. A declared type selects its parser directly; step 1's first-byte dispatch applies to undeclared units.
 
 #### How
 
@@ -148,13 +148,13 @@ Typed YAML parses directly with `go.yaml.in/yaml/v3` `yaml.Node` (V7).
 
 ### D7. Shell
 
-Flat flags and environment variable assignments are scrubbed. In a typed argv (a JSON array), the string after `sh -c` or `bash -c` with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`, as `rules.go:215` does today. Shell text anywhere else (YAML `run:` scalars, console lines) gets only the layer B flat rules, so `${{ }}` and `$VAR` survive for `agents/github-workflow-trust.md`. Item 3 owns the layer B part, item 4 the argv part.
+Flat flags and environment variable assignments are scrubbed. In a typed argv (a JSON array), the string after `sh -c` or `bash -c` with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`, a new marker (today `structure_json.go:222-262` masks words inside that string). Shell text anywhere else (YAML `run:` scalars, console lines) gets only the layer B flat rules, so `${{ }}` and `$VAR` survive for `agents/github-workflow-trust.md`. Item 3 owns the layer B part, item 4 the argv part.
 
 ### D8. Transport
 
 - Keep `LimitReader(resp.Body, maxBytes+1)`; the Kubernetes lookup caps and the in-flight memory bound do not change.
 - `Execute` and `ExecuteStructured` share one body path (read, D3, placeholder, UTF-8 handling); `Execute` is a formatter over its result.
-- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body's length) within a header budget, then the body. Headers past the budget are dropped and counted in one fixed line. Trailers go through the same header sanitizer.
+- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body's length) within a header budget, then the body. Headers past the budget are dropped and counted in one fixed line. Trailers go through the same header sanitizer, except that `Location` trailers and their `Trailer` declarations are still dropped after the body is read (`location.go:192-223`, pinned by `location_test.go:9-68`).
 - The status line and `ExecuteStructured`'s `statusText` are built from the numeric code and `http.StatusText`; the server's reason phrase is dropped (`transport.go:413`, `location.go:153`).
 - For the body: a typed body is delivered only if it fits whole in the space left, otherwise the placeholder is delivered (status, safe headers, the original length as its own field, `truncated=true`, `reason=cut|parse`; a typed body that grew past the space during redaction is `reason=cut`). `ExecuteStructured`'s result carries the same fields, `reason` included; a layer B body is cut to the space left, with its truncation marker.
 - Every placeholder, and every omission that cannot fit even the placeholder, ends with the `[Response truncated at ...]` suffix that `engine.py:304-314` reads.
@@ -176,7 +176,8 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
   - A handle resolves only for the minting connector (case-folded `AuthProvider`).
   - Redirect proof stays per HTTP request (`auth/redirect.go:22`).
   - Handle URLs have a 4,096-byte limit.
-  - An expired, unknown or other-connector handle returns a fixed error. CLI and MCP share one table with the 64 limit, and MCP's exact-URL reply suffix names a handle like any other. Item 6's tests pin the handle syntax and the error strings (grep `test/lib/connector_audit` before choosing them).
+  - An expired, unknown or other-connector handle returns a fixed error.
+  - Handles are CLI-only. MCP state is per call (`mcpserver/server.go:220`), so MCP mints no handles and keeps its per-call exact-URL reply suffix. Item 6's tests pin the handle syntax and the error strings (grep `test/lib/connector_audit` before choosing them).
 - CLI follow errors (`*url.Error`, `scrubRequestError`) are scrubbed of the resolved URL.
 - Exact-URL reply suffixes stay MCP-only.
 - Tests cover a permitted follow and an expected denial for destinations `github_redirect.go` recognizes but the host gate denies.
@@ -212,14 +213,14 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 - A disclosure spec defines what each layer preserves, omits, and bounds.
 - A Go corpus of the 42 rows below holds planted secrets and must-survive values, with two columns: the new sanitizer, and the deployed composition at the current wiring step. There is no frozen legacy column. Today's legacy redact tests that pin a real-path shape move into the corpus, structure and encoded fixtures that parse stay as absence-only seeds, and the rest are deleted with the code they pin.
 - Other cases that meet B1 (non-HTTP sandbox results, rejected promises, reasoning replay, #492 and #504 caller-text variants) are plain unit tests in the item that owns the code, not corpus rows. Cases outside B1 are dropped.
-- Every row records its expected outcome per column: pass, accepted limitation, or the item that fixes it. Layer B rows are fixed by item 3, embedded-JSON and JSON rows by item 4, console clipping, header, `api_reference` and boundary rows by item 5 (composition column), XML rows by 7a, YAML rows by 7b, and the deployed text rows by item 8. From its fixing item onward a row must pass, and no row may regress in the composition column.
+- Every row records its expected outcome per column: pass, accepted limitation, or the item that fixes it. New-sanitizer column: layer B rows by item 3, embedded-JSON and JSON rows by item 4, XML rows by 7a, YAML rows by 7b. Composition column: #490 and D12 rows by 1b, D11 rows by 1a, D10 handle rows by 6; the console rows, header-value, D9, stdin, model-block and `api_reference` rows by 5; XML and YAML rows by 7a and 7b; every other text-layer row and the #492 and #504 signed-host row by 8. From its fixing item onward a row must pass, and no row may regress in the composition column.
 - Assertions check secret absence over output and its decoded views, parseability, idempotence, and line structure for text rows.
 - Fuzz properties are pinned as `f.Add` seeds.
 - Accepted limitations are listed in the spec, each with its failure scenario (see Accepted limits below).
 
 ### D15. Python mirror retired last
 
-Retire the Python grammar mirror in item 9 while keeping exact-value scans in all spellings, raw partial-line scans (`engine.py:2410`), token shapes, authorization, canary, and lookup checks. Fix the empty ambient live-secret list (`connector-e2e.sh:186`, written by `e2e_write_live_secrets` at `:367-384`) so a planted live secret is proven absent, and `testdata/*.names.txt`. Artifact scrubbing (`connector-e2e.sh:210,379-381`) scrubs exact values instead of using the grammar.
+Retire the Python grammar mirror in item 9 while keeping exact-value scans in all spellings, raw partial-line scans (`engine.py:2410`), token shapes, authorization, canary, and lookup checks. Fix the empty ambient live-secret list (`connector-e2e.sh:186`, written by `e2e_write_live_secrets` at `:384`) so a planted live secret is proven absent, and `testdata/*.names.txt`. Artifact scrubbing (`_e2e_scrub_file`, `connector-e2e.sh:201`, called at `:361`) scrubs exact values instead of using the grammar.
 
 ### Scope note on separate issues
 
@@ -230,7 +231,7 @@ Issue #238 stays separate. #307, #401, #437 and #439 are closed and need no row 
 - **JSON via `http_request` (11):** Lambda env; ECS and K8s name/value pairs in both orders; GitLab tokens; argv; `sh -c` and an opaque value; depth-4 encoded (#403); ConfigMap YAML leaf; cut body; malformed body; cursors and `secretKeyRef` kept; Azure `{"value":[...]}`.
 - **XML via `http_request` (4):** AWS `restXml` element, attribute and CDATA (layer A); cut response; malformed credential XML; benign XML kept.
 - **YAML via raw files and stdin (7):** workflow with shell; manifest and kubeconfig; #440 alias and `<<:`; #441 bracket; #443 `value: |`; multi-line scalar; line-start cut before `name`.
-- **Text layer (11):** tokens, PEM and base64 PEM; `.env`, `export`, `key: v`; decoded user data and workflow shell with the P1 forms (`--flag`, `-H`, `docker -e`, userinfo); console label plus compact JSON with `DB_HOST` kept, and an argument clipped at the console cap (`sandbox.go:352`); prefixed JSON; EOF-cut JSON and budget exhaustion; depth-1 `\"key\":\"v\"` with `C:\Users` kept; same-line XML (`redact_shapes_test.go:137`); `return "{"`, braces and `Bearer <token>` prose kept; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept.
+- **Text layer (11):** tokens, PEM and base64 PEM, and a presigned S3 URL's signature and session token; `.env`, `export`, `key: v`; decoded user data and workflow shell with the P1 forms (`--flag`, `-H`, `docker -e`, userinfo); console label plus compact JSON with `DB_HOST` kept, and an argument clipped at the console cap (`sandbox.go:352`); prefixed JSON; EOF-cut JSON and budget exhaustion; depth-1 `\"key\":\"v\"` with `C:\Users` kept; same-line XML (`redact_shapes_test.go:137`); `return "{"`, braces and `Bearer <token>` prose kept; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept.
 - **Boundaries (9):** #490 userinfo and audit; #492 and #504 signed hosts; D10 handles; D11 verbose output, previews and the script literal; D12 headers, `Content-Type` and MCP path; a structured header value (D3) and the advisory header warning (D9); stdin; model blocks; `api_reference` and SDK `sk-`.
 
 The budget exhaustion row is pinned at 32 KiB.
@@ -243,7 +244,7 @@ These six accepted limits require project owner approval and are listed in the d
 2. **Pairs pass 1 cannot decode:** broken or wrapped JSON, Go `%q`, Python repr and `pprint`, `NaN`/`Infinity` objects, argv broken across lines or with a bad escape, logfmt. **Today masks** multi-line broken JSON, `%q`-wrapped pairs, `NaN`/`Infinity`, unprefixed `pprint`, and broken or badly escaped argv. **Unmasked today too:** bare logfmt (`name=DB_PASSWORD value=v`) and prefixed repr.
 3. **Unparsed YAML structure:** a `name:` and `value:` pair in failed or embedded YAML (including a manifest heredoc inside a shell script), a value continued on deeper lines, quoted values continued at the same or a shallower indent, explicit `?` keys, cut flow or quoted prefixes. **Today masks most of these.** **Unmasked today too:** `key:`/`value:` pairs, #440 aliases and merges, cut flow or quoted prefixes before `name`.
 4. **XML outside rule (a):** multi-line content, values holding `"`, `\` or a line break, unclosed or mismatched tags, CDATA, prefixed or attributed tags, credential-named attributes. **Today masks the first three.**
-5. **Command shapes outside P1:** `curl -u user:v`, `--from-literal=password=v`, bare mid-line `key: v`. **Unmasked today too.**
+5. **Command shapes outside P1:** `curl -u user:v`, `--from-literal=password=v`, bare mid-line `key: v`, single-quoted pairs (`{'password': 'v'}`), escaped argv pairs (`\"--password\",\"v\"`). **Today masks** single-quoted pairs and escaped argv pairs. **Unmasked today too:** the first three.
 6. **Any unit:** #428 split XML strings, the interactive script literal (D11), a scalar `value` under a credential key (`{"adminPassword":{"value":"v"}}`). **Released today too.**
 
 ## Work plan
@@ -270,7 +271,7 @@ Every item that changes audit bytes or response bodies (1b, 5, 6, 7a, 7b, 8) req
 | 5 | `refactor(transport,redact): shared body path, formatter, placeholder, typed JSON at every source` in front of the old redactor (D3 where, D8, D13) | Composition column green, status text from the code, console, header-value and `api_reference` rows included; lookup caps unchanged; every placeholder has `truncated=true`, `reason` and the suffix; `truncated` recorded after formatting; 0-byte bodies empty; model boundary output byte-identical for fenced JSON; latency at 32 KiB no worse than 1.2x baseline. | 4, 6 | +200/-100 | +300/-60 |
 | 7a | `feat(redact): typed XML` (#441 #443 XML parts, D5, D3 XML branches) | XML rows; `mxj` leaf pins; attribute, CDATA, malformed-leaf and malformed multi-line XML rows. | 5 | +150/0 | +250/0 |
 | 7b | `feat(redact): typed YAML` (#440, #441 #443 YAML parts, D6, D3 YAML branches and step 2 guard; failed-YAML rows dropped) | YAML rows: multi-document, trailing content, flow, single-line `key: {}`, quoted and escaped keys, compact, tab-separated and anchored keys, tags, INI, prose and `.env` line structure, alias, merge, cut gated YAML over all retained bytes, cut sequence of mappings, cut with no newline, cut prefix of only comments or `---`, block scalar under a credential key, line-start cut before `name`, bracket-log units, provider guides, prose, frontmatter agent files, commit messages and AWS denial text that mention a credential (kept); latency no worse than 1.2x baseline. | 5 | +250/0 | +350/0 |
-| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#492, #504; D2 wiring, D6 hand pass deleted, D8 cap) | Item 3's layer B replaces the old redactor at every text site: `toolcall.runRedacted`, the `task` result, error text, the model boundary, audit records and MCP; the old redactor and `RedactTrailer` are deleted. All corpus rows green in both columns; release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
+| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#492, #504; D2 wiring, D6 hand pass deleted, D8 cap) | Item 3's layer B replaces the old redactor at every text site: `toolcall.runRedacted`, the `task` result, error text, the model boundary, audit results and MCP (audit arguments keep D12's layer A path); the old redactor is deleted. All corpus rows green in both columns; release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
 | 9 | `test(audit): retire the Python grammar mirror` (D15) | As D15. | 8 | +150/-1,075 | Python selftests +100/-250 |
 
 A PR more than 2x over either budget figure stops and asks before continuing; a zero budget allows 50 lines. Expected result when all
@@ -296,7 +297,7 @@ Anything else is recorded on the PR as an accepted limit (with its number) or fi
 
 **Implementation details.** Formats, field names, error strings, marker text and numeric constants that this file does not fix are decided in item 2's spec or the owning item's tests and pinned there. A finding about them is not a design blocker unless it shows a B1 secret released. `api_reference` output is sanitized first, then clipped.
 
-**Gaps.** A child PR that finds this file wrong or silent on a B1 case changes this file in the same PR, and the review covers that change. A released B1 shape found after its item merged is a bug: its fix adds one corpus row and the smallest change that turns it green.
+**Gaps.** A child PR that finds this file wrong or silent on a B1 case changes this file in the same PR, and the review covers that change. A released B1 shape outside every accepted limit, found after its item merged, is a bug: its fix adds one corpus row and the smallest change that turns it green.
 
 **Release witnesses** are the connector e2e suites, `agent-e2e` and `llm-smoke`, dispatched from the branch.
 
