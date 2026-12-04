@@ -2,6 +2,14 @@
 
 Repository commit: `de8dfde`.
 
+> **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
+>
+> 1. D14 gives the 11 JSON-via-`http_request` rows no composition owner. It also gives the D9 row to item 5, although item 1a owns D9. Item 5's acceptance still requires the whole composition column to pass, even for rows D14 gives to later items. Holds items 2 and 5.
+> 2. D3 step 1 still says "try YAML if declared" for units that start with `{`, `[` or `"` and for all other units. The Declared types paragraph limits first-byte dispatch to undeclared units, so the two disagree for a declared YAML body that starts with `{`. Holds items 4 and 7b.
+> 3. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
+> 4. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
+> 5. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
+
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
 ## Core decisions (V1 to V8)
