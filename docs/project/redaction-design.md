@@ -19,7 +19,7 @@ Repository commit: `de8dfde`.
 
 The bar is cynative's real paths, not parity with today's heuristic redactor. Layer A parsing covers every spelling a real serializer emits. A spelling no real path produces is a documented limit, not a design rule.
 
-For layer B, a text-layer shape is in scope only if cynative's own code or a shipped agent produces it on a layer B path, or a closed redaction issue reported it from such a path, or a tracked fixture pins it and its issue reported that path. Everything else is an accepted limit, listed by class under Accepted limits. A later shape that meets the bar is a bug fix with one new corpus row.
+For layer B, a text-layer shape is in scope only if cynative's own code or a shipped agent produces it on a layer B path, or a closed redaction issue reported it from such a path, or a tracked fixture pins it and its issue reported that path. A fixture that came from a review round does not count by itself. Everything else is an accepted limit, listed by class under Accepted limits; a review raises no blocker about it. A later shape that meets the bar is a bug fix with one new corpus row.
 
 The layer B paths in scope are:
 
@@ -30,7 +30,7 @@ The layer B paths in scope are:
 - Error text.
 - The model boundary.
 
-Pod logs and job traces have no shipped agent and are out of scope. The sobek console prints its own clip marker (`sandbox.go:327`), never Node's suffix, and cynative makes no klog request-body call; both shapes are out of scope.
+Pod logs and job traces have no shipped agent, so they are out of scope until one does. The sobek console prints its own clip marker (`sandbox.go:327`), never Node's suffix, and cynative makes no klog request-body call; both shapes are out of scope.
 
 ## Design
 
@@ -48,11 +48,11 @@ The redactor has two layers sharing one policy table, with no multi-round loop.
 Layer B applies the following rules:
 
 1. **Curated tokens, prefixes, and PEM blocks.** Applies the curated pure-Go token and prefix table (D1), plus PEM and base64 PEM rules.
-2. **URL sanitizer.** Strips WHATWG tab, CR, and LF characters; performs percent decoding and UTS46 normalization via `golang.org/x/net/idna`; scrubs URL userinfo for any scheme; and scrubs signed-redirect hosts via `IsSignedRedirectHost`. This closes the #492 redaction items.
-3. **Flat key-value rule and delimited P1 shapes.** Masks flat line-start `key: v` (bare mid-line `key: v` is not added), `.env` assignments, `export KEY=v`, `KEY=v` after a blank or line start (excluding `==`), `docker -e KEY=v`, single-quoted pairs, `--flag v`, `--flag=v`, `"--flag","v"`, `\"--flag\",\"v\"`, and `-H` or `--header` carrying a credential header or auth scheme. (See Open ambiguities on delimited P1 forms.)
+2. **URL sanitizer.** Strips WHATWG tab, CR, and LF characters; performs percent decoding and UTS46 normalization via `golang.org/x/net/idna`; scrubs URL userinfo for any scheme, using D12's bracket-free marker; and scrubs signed-redirect hosts via `IsSignedRedirectHost`. #492's redaction items close when item 8 wires layer B.
+3. **Flat key-value rule and delimited P1 shapes.** Masks flat line-start `key: v` (bare mid-line `key: v` is not added), `.env` assignments, `export KEY=v`, `KEY=v` after a blank or line start (excluding `==`; this also covers `docker -e KEY=v`), `--flag v`, `--flag=v`, `"--flag","v"`, and `-H` or `--header` carrying a credential header or auth scheme. Single-quoted pairs and `\"--flag\",\"v\"` are limit 5.
 4. **Escaped-quote scanner.** Uses a small Go scanner that counts preceding backslashes so RE2 limitations do not apply, restricted to escape depth 0 and 1 only (`"key":"v"` and `\"key\":\"v\"`, #420).
-5. **XML rule (a).** Matches a credential opener using the literal tag test (`rules.go:173`), followed by one or more characters other than `<`, `"`, `\`, and line breaks, followed by its matching closing tag on the same line. There is no CDATA handling (unmasked today too) and no JSON-string state. Cut or failed XML units, declared or starting with `<`, are handled by D3 steps 2 to 4 (`redact_test.go:266,291,296,551,565`). (See Open ambiguities on layer B credential-named XML attributes.)
-6. **Embedded JSON scan (D3 step 4, pass 1).** Runs strict JSON object and array decoding at `{` and `[` openers on units that reach layer B.
+5. **XML rule (a).** Matches a credential opener using the literal tag test (`rules.go:173`), followed by one or more characters other than `<`, `"`, `\`, and line breaks, followed by its matching closing tag on the same line. There is no CDATA handling (unmasked today too) and no JSON-string state. Cut or failed XML units, declared or starting with `<`, are handled by D3 steps 2 and 3. A credential-named attribute in unparsed text is limit 4.
+Pass 1 (D3 step 4) is not a layer B rule. It runs only at the D3 entry points, before layer B, on units that reach layer B there.
 
 Layer B has no YAML block pairing (no multi-line `name:`/`value:` line rule), no deeper-indented multi-line value rule under a credential key, no one-line `name`/`value` pairing, and no shared YAML key reader.
 
@@ -66,10 +66,12 @@ Layer A runs once, at the source of each unit, inside the code that produces it:
 - Transport response bodies, and retained response header values as string leaves, before JavaScript or the model sees them.
 - The `api_reference` result, answers and rejections alike, through its shared `capped` path (`apireference.go:269,276,291`, CLI and MCP).
 - `code_execution` console output: each `console.*` argument is a layer A unit before joining at `sandbox.go:352` (an object argument is sanitized as typed JSON, and a cut last console argument is a cut unit), and the joined console text then goes through layer B and step 4 pass 1 at `sandbox.go:217`, before its truncation marker (scripts decode data themselves, `agents/aws-hardcoded-secrets.md:7`).
-- Sandbox inner results of tools other than `http_request` at `loop.go:159`.
+- Sandbox inner results of tools other than `http_request` at `sandbox/loop.go:159`.
 - Audit arguments.
 
-Nothing else runs layer A, so no result is parsed twice. `toolcall.runRedacted`, the `task` result (fenced sub-run text), and the model boundary (`redactmodel.go:83-89`) apply layer B only.
+Nothing else runs layer A or pass 1, so no result is parsed twice. `toolcall.runRedacted`, the `task` result (fenced sub-run text), error text, and the model boundary (`redactmodel.go:83-89`) apply layer B only.
+
+Declared types: JSON is `application/json` or any `+json` suffix; XML is `application/xml`, `text/xml` or any `+xml` suffix; YAML is `application/yaml`, `application/x-yaml`, `text/yaml` or any `+yaml` suffix. Everything else, including `text/plain`, `text/html` and the GitHub raw types, is undeclared. A declared type wins over the first byte.
 
 #### How
 
@@ -80,17 +82,18 @@ For a body or a string leaf, selection runs in four steps:
    - First non-space byte `<`: try XML. On failure, go to layer B.
    - Anything else: try YAML if declared or admitted by the D6 gate; otherwise go to layer B.
 2. **Cut units.**
-   - A cut unit with a declared JSON, YAML, or XML type gets the placeholder (V8); no parse is attempted. GitHub raw media types (`application/vnd.github.raw`, `.raw+json`) count as undeclared.
+   - A cut unit with a declared JSON, YAML, or XML type gets the placeholder (V8); no parse is attempted.
    - A cut undeclared unit starting with `{`, `[`, or `"` (JSON) or `<` (XML) gets the placeholder if the token stream reaches the cut without a syntax error, tracking depth (an open container or string at the cut counts as reaching it); otherwise it falls through as step 1 says.
    - A cut undeclared unit that reaches YAML only through the D6 gate is parsed once over all its retained bytes:
      - If parsing succeeds and the tree holds any mapping or alias node at any depth, it gets the placeholder.
      - If parsing succeeds and the tree is scalar-only or empty (Markdown lists included), it is text and goes to layer B.
-     - **Cut-before-name guard:** if parsing with `yaml/v3` fails, the cut unit is withheld (placeholder for a transport body, `[REDACTED:unparsed]` otherwise) when any line starts, after indentation and `- `, with `value:` or a credential key. Flow and quoted forms are dropped. This applies to stdin, `text/plain`, and console units alike; a cut last console argument is a cut unit. (See Open ambiguities on `value:` case-insensitivity, transport placeholder `reason`, and non-transport cut placeholders.)
+     - **Cut-before-name guard:** if parsing with `yaml/v3` fails, the cut unit is withheld (placeholder for a transport body, `[REDACTED:unparsed]` otherwise) when any line starts, after indentation and `- `, with `value:` or a credential key, matched case-insensitively. Flow and quoted forms are dropped. This applies to stdin, `text/plain`, and console units alike; a cut last console argument is a cut unit.
+   - Every placeholder for a cut unit on a transport body has `reason=cut`. A cut unit off the transport (stdin, a cut console argument) that step 2 withholds becomes `[REDACTED:unparsed]` and keeps its own truncation marker.
    - Layer B output of a cut unit carries its truncation marker.
 3. **Parse failure.**
    - No decision uses a line number a parser reports.
-   - A unit with a declared structured type whose parser fails gets the placeholder (`reason=parse`). GitHub raw media types (`application/vnd.github.raw`, `.raw+json`) count as undeclared.
-   - An undeclared unit that selected XML and failed is withheld whole if a credential-named tag or attribute occurs anywhere in it (`redact_test.go:281,291`, `rules.go:205`; see also `redact_test.go:266,291,296,551,565`).
+   - A unit with a declared structured type whose parser fails gets the placeholder (`reason=parse`).
+   - An undeclared unit that selected XML and failed is withheld whole if a credential-named tag or attribute occurs anywhere in it (`redact_test.go:291` stays redacted).
    - An uncut undeclared unit that selected YAML and failed takes the flat path (layer B).
    - Withheld means `[REDACTED:unparsed]` for the whole unit; a transport body gets the placeholder with `reason=parse` instead. Everything else goes to layer B.
 4. **Embedded JSON (pass 1).**
@@ -114,7 +117,8 @@ Policy:
 - Command argv patterns `--flag value` and `--flag=value` are masked.
 - String leaves go through D3 (to depth 4), then layer B.
 - Pagination cursors, references, and resource metadata are preserved.
-- Caps bound held bytes, node count, depth, and cumulative nested-leaf work.
+- Caps bound held bytes, node count, depth, and cumulative nested-leaf work. A node, depth or work cap that trips withholds the whole unit (`[REDACTED:unparsed]`, or the placeholder with `reason=parse` for a transport body).
+- The member names `name`, `key` and `value` match case-insensitively.
 
 ### D5. Typed XML
 
@@ -122,10 +126,10 @@ Typed XML uses `xml.NewDecoder` with `Strict: true`, no `Entity` map, and `RawTo
 
 - A unit is re-emitted only if something was masked; otherwise its bytes pass to layer B unchanged.
 - Re-emission writes names as written (`prefix:local`) and escapes only `&`, `<`, and `>` in text and those plus `"` in attribute values; it never uses `xml.Encoder` and never uses `InputOffset` spans.
-- Credential-named elements suppress their whole content, descendants and CDATA included; credential-named attributes are masked; other text and attribute values go through layer B.
+- Credential-named elements suppress their whole content, descendants and CDATA included; credential-named attributes are masked; other text and attribute values go through D3 recursion and layer B, as JSON string leaves do.
 - Comments, processing instructions, and directives are dropped on re-emission.
 - Typed XML applies inside a single JSON string too.
-- A unit that selects XML and fails to parse follows D3 step 3: it is withheld whole if a credential-named tag or attribute occurs anywhere (`redact_test.go:281,291` stay redacted).
+- A unit that selects XML and fails to parse follows D3 step 3: it is withheld whole if a credential-named tag or attribute occurs anywhere (`redact_test.go:291` stays redacted).
 - Pin `mxj.NewMapXml` leaf strings on AWS XML (`IsTruncated == "false"`).
 - The disclosure spec decides whether `ParameterKey`/`ParameterValue` get the name/value rule.
 
@@ -134,7 +138,7 @@ Typed XML uses `xml.NewDecoder` with `Strict: true`, no `Entity` map, and `RawTo
 Typed YAML parses directly with `go.yaml.in/yaml/v3` `yaml.Node` (V7).
 
 - **Gate (for units without a declared YAML type):** admits units under a byte cap that are multi-line, or start with a flow indicator (after JSON failed), or have a quoted root (after JSON failed), or are a single line containing `: ` (covering #440's `x: {source: &pw hunter2, password: *pw}`). There is no credential-name prefilter and no shape gate.
-- Decoding loops with `Decoder` to EOF. A byte cap applies before decoding; node and depth caps apply after decoding.
+- Decoding loops with `Decoder` to EOF. A byte cap applies before decoding; node and depth caps apply after decoding. A cap that trips withholds the unit as D4 does.
 - A unit whose document roots are all scalars is text: layer B runs on its original bytes.
 - A document containing an alias or merge key is omitted.
 - Tags stay on the node and do not change policy (policy is by position).
@@ -144,15 +148,15 @@ Typed YAML parses directly with `go.yaml.in/yaml/v3` `yaml.Node` (V7).
 
 ### D7. Shell
 
-Flat flags and environment variable assignments are scrubbed. A `sh -c` string with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`.
+Flat flags and environment variable assignments are scrubbed. In a typed argv (a JSON array), the string after `sh -c` or `bash -c` with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`, as `rules.go:215` does today. Shell text anywhere else (YAML `run:` scalars, console lines) gets only the layer B flat rules, so `${{ }}` and `$VAR` survive for `agents/github-workflow-trust.md`. Item 3 owns the layer B part, item 4 the argv part.
 
 ### D8. Transport
 
 - Keep `LimitReader(resp.Body, maxBytes+1)`; the Kubernetes lookup caps and the in-flight memory bound do not change.
 - `Execute` and `ExecuteStructured` share one body path (read, D3, placeholder, UTF-8 handling); `Execute` is a formatter over its result.
-- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body) within a header budget, then the body.
+- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body's length) within a header budget, then the body. Headers past the budget are dropped and counted in one fixed line. Trailers go through the same header sanitizer.
 - The status line and `ExecuteStructured`'s `statusText` are built from the numeric code and `http.StatusText`; the server's reason phrase is dropped (`transport.go:413`, `location.go:153`).
-- For the body: a typed body is delivered only if it fits whole in the space left, otherwise the placeholder is delivered (status, safe headers, original `Content-Length`, `truncated=true`, `reason=cut|parse`); a layer B body is cut to the space left, with its truncation marker.
+- For the body: a typed body is delivered only if it fits whole in the space left, otherwise the placeholder is delivered (status, safe headers, the original length as its own field, `truncated=true`, `reason=cut|parse`; a typed body that grew past the space during redaction is `reason=cut`). `ExecuteStructured`'s result carries the same fields, `reason` included; a layer B body is cut to the space left, with its truncation marker.
 - Every placeholder, and every omission that cannot fit even the placeholder, ends with the `[Response truncated at ...]` suffix that `engine.py:304-314` reads.
 - `audit.MarkHTTP` and the `truncated` fact are recorded after the formatter's final decision.
 - A 0-byte body stays empty with `truncated=false` (`kubernetes_reference.go:322`).
@@ -172,7 +176,7 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
   - A handle resolves only for the minting connector (case-folded `AuthProvider`).
   - Redirect proof stays per HTTP request (`auth/redirect.go:22`).
   - Handle URLs have a 4,096-byte limit.
-  - An expired or unknown handle returns a fixed error.
+  - An expired, unknown or other-connector handle returns a fixed error. CLI and MCP share one table with the 64 limit, and MCP's exact-URL reply suffix names a handle like any other. Item 6's tests pin the handle syntax and the error strings (grep `test/lib/connector_audit` before choosing them).
 - CLI follow errors (`*url.Error`, `scrubRequestError`) are scrubbed of the resolved URL.
 - Exact-URL reply suffixes stay MCP-only.
 - Tests cover a permitted follow and an expected denial for destinations `github_redirect.go` recognizes but the host gate denies.
@@ -181,7 +185,7 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 
 - CLI verbose output (`sandbox/loop.go:77-83,167-173`, `agent/render.go:22`) and the sub-run writer (`task.go:144`) become fixed diagnostic events with no raw arguments, bodies, or signed URLs, including for rejected calls.
 - Calls approved without a person deciding (`--auto-approve`, `ui.go:433`, and session grants) print a fixed event: tool, method, and host for `http_request`, and the tool name otherwise.
-- Interactive approval prompts (`ui.go:316-453`) show:
+- Interactive approval prompts (`ui.go:316-464`) show:
   - `http_request` as tool, method, host, path, query keys, and header names, with values passed through the D12 sanitizer.
   - `code_execution` as the script passed through the D12 sanitizer.
   - Other tools as their sanitized arguments.
@@ -193,32 +197,33 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 
 - `RedactArgs: !approvalShown` is dropped. Every CLI audit record is sanitized (V4, keeping the record shape) by `redact.NewMCP(auth.IsSignedRedirectHost)`, which also scrubs `codeload.github.com?token=`.
 - URL userinfo is removed and recorded as a non-secret marker that still fails an exact URL comparison and contains no `[` or `]` (`engine.py:343` parses it with `urlparse`).
-- Header entries keep their names, multiplicity, and non-credential values (`Content-Type` survives for `specs/github.py:133,143` and `specs/aws.py:148`); credential-header values are masked.
-- The credential header list moves into `internal/redact` (a leaf package) as the union of `auth/provider.go:137-147` and `redact/rules.go:226-238`, 11 names pinned by count. Both `credentialHeaders` and `denylistedHeaders` read it, ending the hand sync described in `AGENTS.md`.
+- Header entries keep their names, multiplicity, and non-credential values (`Content-Type` survives for `specs/github.py:142-143` and `specs/aws.py:148`); credential-header values are masked.
+- The credential header list moves into `internal/redact` (a leaf package) as the union of `auth/provider.go:137-147` and `redact/rules.go:226-238`, 11 names pinned by count. Both `credentialHeaders` and `denylistedHeaders` read it, ending the hand sync described in `AGENTS.md` (item 1b updates that line). The request-side reject therefore also refuses model-supplied `Set-Cookie` and `X-Amz-Security-Token`, which is intended.
 - In item 1b the existing redactor applies the header rule; item 4 implements it in the JSON name/value matcher, item 5 wires it, and item 8 keeps it.
 
 ### D13. Model boundary
 
 - Every `Agent.Run` input is sanitized by D3 as a unit before framing (`WrapPipedInput`, `joinTask`), carrying stdin's truncation flag.
 - The model boundary then applies layer B only.
-- Provider-facing tool-call history (`redactmodel.go:75`) stays unredacted because the model authored it; the contract states this with a test.
+- Provider-facing tool-call history (`redactmodel.go:75`) stays unredacted because the model authored it, and a `schema.ReasoningBlock` passes through byte-identical; the contract states both with tests.
 
 ### D14. Contract and corpus
 
 - A disclosure spec defines what each layer preserves, omits, and bounds.
-- A Go corpus holds planted secrets and must-survive values, with columns for the new sanitizer and deployed composition at the current wiring step. (See Open ambiguities on the frozen legacy column and on corpus scope.)
-- Every row records its expected outcome per column: pass, accepted limitation, or the item that fixes it. From its fixing item onward a row must pass, and no row may regress in the composition column.
+- A Go corpus of the 42 rows below holds planted secrets and must-survive values, with two columns: the new sanitizer, and the deployed composition at the current wiring step. There is no frozen legacy column. Today's legacy redact tests that pin a real-path shape move into the corpus, structure and encoded fixtures that parse stay as absence-only seeds, and the rest are deleted with the code they pin.
+- Other cases that meet B1 (non-HTTP sandbox results, rejected promises, reasoning replay, #492 and #504 caller-text variants) are plain unit tests in the item that owns the code, not corpus rows. Cases outside B1 are dropped.
+- Every row records its expected outcome per column: pass, accepted limitation, or the item that fixes it. Layer B rows are fixed by item 3, embedded-JSON and JSON rows by item 4, console clipping, header, `api_reference` and boundary rows by item 5 (composition column), XML rows by 7a, YAML rows by 7b, and the deployed text rows by item 8. From its fixing item onward a row must pass, and no row may regress in the composition column.
 - Assertions check secret absence over output and its decoded views, parseability, idempotence, and line structure for text rows.
 - Fuzz properties are pinned as `f.Add` seeds.
 - Accepted limitations are listed in the spec, each with its failure scenario (see Accepted limits below).
 
 ### D15. Python mirror retired last
 
-Retire the Python grammar mirror in item 9 while keeping exact-value scans in all spellings, raw partial-line scans (`engine.py:2410`), token shapes, authorization, canary, and lookup checks. Fix the empty ambient live-secret list (`connector-e2e.sh:186`) and `testdata/*.names.txt`.
+Retire the Python grammar mirror in item 9 while keeping exact-value scans in all spellings, raw partial-line scans (`engine.py:2410`), token shapes, authorization, canary, and lookup checks. Fix the empty ambient live-secret list (`connector-e2e.sh:186`, written by `e2e_write_live_secrets` at `:367-384`) so a planted live secret is proven absent, and `testdata/*.names.txt`. Artifact scrubbing (`connector-e2e.sh:210,379-381`) scrubs exact values instead of using the grammar.
 
 ### Scope note on separate issues
 
-Issue #238 stays separate. (See Open ambiguities on #307, #401, #437, and #439.)
+Issue #238 stays separate. #307, #401, #437 and #439 are closed and need no row of their own; their B1 shapes are in the 42 rows. The no-child-process premise applies to the redactor; the existing GitLab credential helper (`gitlab_glab_shell.go:53`) is out of scope.
 
 ## Corpus (42 rows)
 
@@ -237,7 +242,7 @@ These six accepted limits require project owner approval and are listed in the d
 1. **Names not spelled plainly:** escaped twice or more, `\u`-spelled where pass 1 did not decode the object or argv, split across lines, anchored or tagged. Pass 1 still masks a `\u` name in complete JSON (#420, `redact_prose_test.go:29,34`). **Today masks all of these.**
 2. **Pairs pass 1 cannot decode:** broken or wrapped JSON, Go `%q`, Python repr and `pprint`, `NaN`/`Infinity` objects, argv broken across lines or with a bad escape, logfmt. **Today masks** multi-line broken JSON, `%q`-wrapped pairs, `NaN`/`Infinity`, unprefixed `pprint`, and broken or badly escaped argv. **Unmasked today too:** bare logfmt (`name=DB_PASSWORD value=v`) and prefixed repr.
 3. **Unparsed YAML structure:** a `name:` and `value:` pair in failed or embedded YAML (including a manifest heredoc inside a shell script), a value continued on deeper lines, quoted values continued at the same or a shallower indent, explicit `?` keys, cut flow or quoted prefixes. **Today masks most of these.** **Unmasked today too:** `key:`/`value:` pairs, #440 aliases and merges, cut flow or quoted prefixes before `name`.
-4. **XML outside rule (a):** multi-line content, values holding `"`, `\` or a line break, unclosed or mismatched tags, CDATA, prefixed or attributed tags. **Today masks the first three.**
+4. **XML outside rule (a):** multi-line content, values holding `"`, `\` or a line break, unclosed or mismatched tags, CDATA, prefixed or attributed tags, credential-named attributes. **Today masks the first three.**
 5. **Command shapes outside P1:** `curl -u user:v`, `--from-literal=password=v`, bare mid-line `key: v`. **Unmasked today too.**
 6. **Any unit:** #428 split XML strings, the interactive script literal (D11), a scalar `value` under a credential key (`{"adminPassword":{"value":"v"}}`). **Released today too.**
 
@@ -255,70 +260,44 @@ Every item that changes audit bytes or response bodies (1b, 5, 6, 7a, 7b, 8) req
 
 | # | Title and scope | Acceptance | Depends | Production +/- | Tests +/- |
 |---|---|---|---|---|---|
-| 1b | `fix(audit): always sanitize CLI tool arguments` (#490, D12) | Planted userinfo, credential-header values and `codeload` tokens absent; `Content-Type` kept; header list single-sourced (11 names); GitHub canary predicate fails on the positive fixture and passes on the negative through the production sanitizer; live suites green. | none | +80/-30 | +150/-25 |
+| 0 | `docs(redact): redaction design` (this file) | Reviewed and merged. | none | 0/0 | 0/0 |
+| 1b | `fix(audit): always sanitize CLI tool arguments` (#490, D12) | Planted userinfo, credential-header values and `codeload` tokens absent; `Content-Type` kept; header list single-sourced (11 names); GitHub canary predicate fails on the positive fixture and passes on the negative through the production sanitizer; live suites green. | 0 | +80/-30 | +150/-25 |
 | 1a | `fix(cli): fixed diagnostics and sanitized previews` (D11, D9) | Captured writers for approved, rejected, failed, auto-approved and session-granted calls hold no secret planted in a tool result, signed URL or raw body; auto-approved and session-granted calls print only the fixed event, including the `mcp_verbose_test.go:19` script; interactive previews per D11. | 1b | +120/-80 | +200/-50 |
-| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 42-row corpus with per-row expectations runs in `make check` (see Open ambiguities on the frozen legacy column); latency and RSS baseline at 1, 16, 64 concurrent calls at 32 KiB and 256 KiB. | none | 0/0 | +600/0 |
-| 3 | `feat(redact): single-pass text and URL sanitizer` (unwired; D2, #492; flat key-value rule, XML rule (a), depth 0 to 1 scanner; no line rules and no one-line pairing) | Layer B rows pass; idempotence fuzz; escaped-quote scanner rows at depth 0 and 1 (`"key":"v"`, `\"key\":\"v\"`). | 2 | +350/0 | +500/0 |
-| 4 | `feat(redact): content selection, typed JSON and strict pass 1 with D3 steps 2 to 4` (unwired; D3, D4) | JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, trailing text, whole-unit budget exhaustion, `return "{"` unchanged; see Open ambiguities); fuzz properties; second-page request succeeds with a returned cursor. | 2, 3 | +450/0 | +650/0 |
+| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 42-row corpus with per-row expectations runs in `make check`, with the two D14 columns; latency baseline at 32 KiB. | 0 | 0/0 | +600/0 |
+| 3 | `feat(redact): single-pass text and URL sanitizer` (unwired; D1, D2, D7 flat flags; flat key-value rule, XML rule (a), depth 0 to 1 scanner; no line rules and no one-line pairing) | Corpus rows that need layer B alone pass in the new-sanitizer column (embedded JSON rows are item 4's, the clipped console argument is item 5's); D1 detector and D7 flat flag rows; idempotence fuzz; escaped-quote scanner rows at depth 0 and 1 (`"key":"v"`, `\"key\":\"v\"`). | 2 | +350/0 | +500/0 |
+| 4 | `feat(redact): content selection, typed JSON and strict pass 1 with D3 steps 2 to 4` (unwired; D3, D4) | JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, trailing text, whole-unit budget exhaustion, `return "{"` unchanged); D3 selection for JSON (the XML and YAML branches land with 7a and 7b); D7 `sh -c` argv rows; fuzz properties; second-page request succeeds with a returned cursor. | 2, 3 | +450/0 | +650/0 |
 | 6 | `refactor(transport,cli): run-scoped redirect handles; delete RedactPreservingLocation and the Location forks` (#458 rest, D10) | Scope, binding, expiry, error-scrub tests; permitted and denied follow. | 1a | +120/-150 | +300/-150 |
 | 5 | `refactor(transport,redact): shared body path, formatter, placeholder, typed JSON at every source` in front of the old redactor (D3 where, D8, D13) | Composition column green, status text from the code, console, header-value and `api_reference` rows included; lookup caps unchanged; every placeholder has `truncated=true`, `reason` and the suffix; `truncated` recorded after formatting; 0-byte bodies empty; model boundary output byte-identical for fenced JSON; latency at 32 KiB no worse than 1.2x baseline. | 4, 6 | +200/-100 | +300/-60 |
-| 7a | `feat(redact): typed XML` (#441 #443 XML parts, D5) | XML rows; `mxj` leaf pins; attribute, CDATA, malformed-leaf and malformed multi-line XML rows. | 5 | +150/0 | +250/0 |
-| 7b | `feat(redact): typed YAML` (#440, #441 #443 YAML parts, D6; failed-YAML rows dropped) | YAML rows: multi-document, trailing content, flow, single-line `key: {}`, quoted and escaped keys, tags, INI, prose and `.env` line structure, alias, merge, cut gated YAML over all retained bytes, cut sequence of mappings, cut with no newline, cut prefix of only comments or `---`, block scalar under a credential key, line-start cut before `name`, INI and bracket-log units, provider guides, prose, frontmatter agent files, commit messages and AWS denial text that mention a credential (kept); latency no worse than 1.2x baseline (see Open ambiguities). | 5 | +250/0 | +350/0 |
-| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#504) | All corpus rows green; concurrent latency and RSS no worse than baseline (see Open ambiguities); release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
+| 7a | `feat(redact): typed XML` (#441 #443 XML parts, D5, D3 XML branches) | XML rows; `mxj` leaf pins; attribute, CDATA, malformed-leaf and malformed multi-line XML rows. | 5 | +150/0 | +250/0 |
+| 7b | `feat(redact): typed YAML` (#440, #441 #443 YAML parts, D6, D3 YAML branches and step 2 guard; failed-YAML rows dropped) | YAML rows: multi-document, trailing content, flow, single-line `key: {}`, quoted and escaped keys, compact, tab-separated and anchored keys, tags, INI, prose and `.env` line structure, alias, merge, cut gated YAML over all retained bytes, cut sequence of mappings, cut with no newline, cut prefix of only comments or `---`, block scalar under a credential key, line-start cut before `name`, bracket-log units, provider guides, prose, frontmatter agent files, commit messages and AWS denial text that mention a credential (kept); latency no worse than 1.2x baseline. | 5 | +250/0 | +350/0 |
+| 8 | `refactor(redact): delete structural passes, escape reconstruction, rounds and the hand YAML pass; one redactor for CLI and MCP; default cap 256 KiB` (#492, #504; D2 wiring, D6 hand pass deleted, D8 cap) | Item 3's layer B replaces the old redactor at every text site: `toolcall.runRedacted`, the `task` result, error text, the model boundary, audit records and MCP; the old redactor and `RedactTrailer` are deleted. All corpus rows green in both columns; release witnesses green on a branch run. | 3, 5, 6, 7a, 7b | +50/-2,500 | +100/-2,300 |
 | 9 | `test(audit): retire the Python grammar mirror` (D15) | As D15. | 8 | +150/-1,075 | Python selftests +100/-250 |
 
-A PR more than 2x over either budget figure stops and asks before continuing. Expected result when all
+A PR more than 2x over either budget figure stops and asks before continuing; a zero budget allows 50 lines. Expected result when all
 items land (estimates at de8dfde): Go production about -1,100 (added 1,770, removed 2,860), the Python
 mirror and its selftests about -1,075, Go tests about +800 (added 3,400, removed 2,585), about -1,350 in
 total. `internal/redact` production drops from 2,958 to about 1,800 lines.
 
 ### Parallelism
 
-Items 1b and 2 can run in parallel. Item 1a follows 1b. Item 6 follows 1a.
+Item 0 lands first. Items 1b and 2 can then run in parallel. Item 1a follows 1b. Item 6 follows 1a.
 
-## Open ambiguities
+## Review and closing
 
-The following contradictions and unresolved changes remain across `draft-v10.md` through `draft-v18.md`. They are recorded here without resolution.
+Each child issue points at its row in the Items table and the sections the row names, and copies nothing else. Where an issue and this file differ, this file wins.
 
-1. **Frozen legacy corpus column and fate of legacy redact tests.**
-   - `draft-v10.md:16-17` lists "frozen legacy corpus column". `draft-v10.md:257-259` specifies "three columns: legacy (recorded once in item 2 as frozen expected outputs, so item 8 can delete the old code), new sanitizer, and deployed composition at the current wiring step." `draft-v10.md:285` states item 2 acceptance as "corpus with frozen legacy column and per-row expectations runs in `make check`".
-   - `draft-v11.md:23` states "Today's legacy redact tests are not a frozen column; tests that pin a real-path shape move into the corpus, structure and encoded fixtures that parse stay as absence-only seeds, the rest are dropped with the code they pinned." `draft-v11.md:52-53` states "Item 2's corpus is the 50 rows above, with no frozen legacy column;".
-   - `draft-v18.md:3-4` defers to `draft-v16.md` through `draft-v10.md` "for layer A, D4 to D14 and the work plan", and `draft-v18.md:86-88` titles its section `Work plan changes (replace v11's)` and writes only "Item 2's corpus is the 42 rows above." Because v18 replaces v11's work plan changes without repeating "with no frozen legacy column" while deferring to v10 for D14, it is unsettled whether the frozen legacy column is dropped (per v11) or retained (per v10 D14 and item 2), and whether v11's legacy-test migration rule still governs.
+**Review rule.** A finding on a child PR blocks only when all three hold:
 
-2. **D14 extra corpus rows and issue list versus v18's 42-row corpus.**
-   - `draft-v10.md:257` requires "one row per closed and open redaction issue". `draft-v10.md:264-266` states "Rows also cover non-HTTP sandbox results, rejected promises, reasoning replay, framed and bare stdin, a CI file with `<<: *defaults`, CloudFormation tags, #492/#504 caller text (query tails, tab/CR/LF, fullwidth dots), every `redact_prose_test.go` fixture, and the D3 rows above." `draft-v10.md:272` states "#307 #401 #403 #437 #439 become corpus rows."
-   - `draft-v18.md:3-4` defers to v10 for "D4 to D14" while stating "This draft replaces v16's text-layer rules, corpus and limits." `draft-v18.md:39-55` lists 42 rows, and `draft-v18.md:88` states "Item 2's corpus is the 42 rows above."
-   - The 42-row list omits non-HTTP sandbox results, rejected promises, reasoning replay, CloudFormation tags, `#307`, `#401`, `#437`, `#439`, and several `redact_prose_test.go` fixtures (v18 accepted limit 1 excludes `\u`-spelled names when pass 1 did not decode the object, and v18 cites only `redact_prose_test.go:29,34`). It is unsettled whether the non-conflicting v10 D14 rows are dropped, folded into the 42 rows, or kept as separate unit tests.
+1. it cites evidence that meets B1;
+2. it shows a released secret or broken behavior that this file requires to work;
+3. it falls outside every accepted limit.
 
-3. **Full v12 P1 shape list versus v18's text-layer replacement and P1 summary.**
-   - `draft-v11.md:21` defines: Flat key-value rule of its own: `key: v`, `key=v`, `export KEY=v`, quoted pairs, `--flag v`, `--flag=v`, `"--flag","v"`.
-   - `draft-v12.md:19` defines P1 shapes (delimited only): `--flag v`, `--flag=v`, `"--flag","v"` and `\"--flag\",\"v\"`; `-H`/`--header` with a credential header or auth scheme; URL userinfo for any scheme; single-quoted pairs; `KEY=v` after a blank or line start (no `==`); `docker -e KEY=v`. Bare mid-line `key: v` is not added.
-   - `draft-v18.md:4` states "This draft replaces v16's text-layer rules, corpus and limits." `draft-v18.md:30` states "Flat `key: v`, `.env`, `export` and PEM rules stay." `draft-v18.md:48-49` names "the P1 forms (`--flag`, `-H`, `docker -e`, userinfo)". `draft-v18.md:81` states "Command shapes outside P1: `curl -u user:v`, `--from-literal=password=v`, bare mid-line `key: v`." `draft-v18.md:88-89` states "Item 3 gains the flat key-value rule, XML rule (a), and the depth 0 to 1 scanner".
-   - It is unsettled whether v12's additional delimited P1 forms that v18 does not repeat (single-quoted pairs, `\"--flag\",\"v\"`, and blank-preceded mid-line `KEY=v` outside `docker -e`) remain part of the flat key-value rule.
+Anything else is recorded on the PR as an accepted limit (with its number) or filed as a request to widen B1, which needs owner approval.
 
-4. **Layer B credential-named XML attributes.**
-   - `draft-v12.md:17` states "XML tag rule in layer B: an element whose tag name is a credential name has its text content masked to the closing tag on the same line; a credential-named attribute value is masked. Reuses today's tag test (`rules.go:170`)."
-   - `draft-v16.md:17` states "XML tag rule, replaced. A credential opener (the literal tag test, `rules.go:173`) masks in exactly two cases." and omits attribute masking.
-   - `draft-v18.md:32` simplifies XML (a) to "a credential opener, then one or more characters other than `<`, `"`, `\` and line breaks, then its closing tag on the same line. No CDATA (unmasked today too), no JSON-string state." `draft-v18.md:79-80` lists "XML outside rule (a): multi-line content, values holding `"`, `\` or a line break, unclosed or mismatched tags, CDATA, prefixed or attributed tags."
-   - Neither v18's XML rule (a) nor accepted limit 4 mentions credential-named attributes on a non-credential element in unparsed text. It is unsettled whether they remain masked (either by an XML attribute rule or by blank-preceded `KEY=v`) or are an unlisted limit.
+**Implementation details.** Formats, field names, error strings, marker text and numeric constants that this file does not fix are decided in item 2's spec or the owning item's tests and pinned there. A finding about them is not a design blocker unless it shows a B1 secret released. `api_reference` output is sanitized first, then clipped.
 
-5. **Case-insensitivity of `value:` in the D3 step 2 cut-before-name guard.**
-   - `draft-v12.md:13` states "if any line begins, after indentation and `- `, with `value:` or a credential key."
-   - `draft-v13.md:15` adds "Cut rule also matches `value:` or a credential key right after `{` or `,` (whitespace allowed), case-insensitive."
-   - `draft-v18.md:34` states "a cut unit that failed to parse as YAML is withheld when a line starts (after indentation and `- `) with `value:` or a credential key. Flow and quoted forms are dropped."
-   - It is unsettled whether `value:` matching at line start remains case-insensitive (as added in v13) after v18 drops flow and quoted forms.
+**Gaps.** A child PR that finds this file wrong or silent on a B1 case changes this file in the same PR, and the review covers that change. A released B1 shape found after its item merged is a bug: its fix adds one corpus row and the smallest change that turns it green.
 
-6. **Cut failed YAML transport placeholder `reason` and non-transport cut placeholders.**
-   - `draft-v10.md:86-93` routes cut declared units, cut undeclared JSON or XML units whose token stream reaches the cut, and cut gated YAML units holding a mapping or alias node to "the placeholder", and routes a cut gated YAML parse failure "to step 3, where a cut unit is also withheld if it holds a `value` key or a credential key." `draft-v10.md:114-115` defines "Withheld means `[REDACTED:unparsed]` for the whole unit; a transport body gets the placeholder with `reason=parse` instead." `draft-v10.md:205-206` defines the transport placeholder with `reason=cut|parse`.
-   - `draft-v12.md:13` moves the cut failed-YAML rule into D3 step 2 as "withheld (placeholder for a transport body, `[REDACTED:unparsed]` otherwise)" and adds "Applies to stdin, `text/plain` and console units alike. A cut last console argument is a cut unit."
-   - It is unsettled whether a cut failed-YAML transport body emits `reason=cut` (step 2) or `reason=parse` (v10 step 3), and what placeholder a non-transport cut unit (stdin or a cut console argument) emits when step 2 specifies "the placeholder" for cut undeclared JSON, XML, or valid gated YAML containing a mapping or alias node.
+**Release witnesses** are the connector e2e suites, `agent-e2e` and `llm-smoke`, dispatched from the branch.
 
-7. **Item 8 acceptance: concurrent latency and RSS gate.**
-   - `draft-v10.md:285` requires item 2 to record "latency and RSS baseline at 1, 16, 64 concurrent calls at 32 KiB and 256 KiB", and `draft-v10.md:292` states item 8 acceptance as "All rows green; concurrent latency and RSS no worse than baseline; release witnesses green on a branch run".
-   - `draft-v11.md:53-54` states item 8's acceptance is `"all corpus rows green" plus the release witnesses.`
-   - `draft-v18.md:86` and `draft-v18.md:90-91` replace v11's work plan changes and state "Item 8's acceptance is all corpus rows green plus the release witnesses."
-   - It is unsettled whether v18 retains v10's concurrent latency and RSS gate in item 8 (matching the baseline item 2 records) or drops it from item 8's acceptance.
-
-8. **Item 4 and item 7b detailed acceptance lists and item 4 size.**
-   - `draft-v10.md:287` gives item 4 size `L` and acceptance: JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, failed encoded strings in every spelling, benign failed strings kept, trailing text, whole-unit budget exhaustion, no budget trip on a long `\"` run, `return "{"` unchanged); fuzz properties; second-page request succeeds with a returned cursor. `draft-v11.md:16-17` deletes pass 2 and the pass 1 in-string error rule, `draft-v11.md:51` states "Item 4 shrinks to typed JSON, content selection and strict pass 1", and `draft-v18.md:89-90` states "Item 4 is typed JSON, content selection and strict pass 1 with D3 steps 2 to 4" without revising item 4's parenthetical acceptance list or size `L`.
-   - `draft-v10.md:291` lists detailed valid-YAML and cut-YAML acceptance rows for item 7b (including `cut flow pair on the last line` and `cut inside a multi-line flow collection or quoted scalar`, plus `multi-document`, `trailing content`, `flow`, `single-line key: {}`, `quoted and escaped keys`, `tags`, `cut sequence of mappings`, `cut with no newline`, `cut prefix of only comments or ---`, and `latency no worse than 1.2x baseline`). `draft-v18.md:34` drops flow and quoted cut-YAML forms, `draft-v18.md:46-47` lists 7 YAML corpus rows, and `draft-v18.md:90` states only "Item 7b drops the failed-YAML rows." It is unsettled which non-corpus valid-YAML rows from v10 item 7b remain required as item 7b acceptance tests beyond the 7 YAML corpus rows.
+**Closing.** Each issue closes when the item that names it merges, or as an accepted limit with its number: #490 at 1b, #458 at 6, #441 and #443 at 7a and 7b (the later of the two), #440 at 7b, #492 and #504 at 8, #428 as limit 6. #512 closes when item 9 merges.
