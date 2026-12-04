@@ -4,10 +4,9 @@ Repository commit: `de8dfde`.
 
 > **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
 >
-> 1. D3 step 1 still says "try YAML if declared" for units that start with `{`, `[` or `"` and for all other units. The Declared types paragraph limits first-byte dispatch to undeclared units, so the two disagree for a declared YAML body that starts with `{`. Holds items 4 and 7b.
-> 2. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
-> 3. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
-> 4. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
+> 1. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
+> 2. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
+> 3. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
 
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
@@ -84,10 +83,10 @@ Declared types: JSON is `application/json` or any `+json` suffix; XML is `applic
 
 For a body or a string leaf, selection runs in four steps:
 
-1. **Format dispatch.**
-   - First non-space byte `{`, `[`, or `"`: try JSON (a `"` root is a JSON string, decoded and recursed). On failure, try YAML if declared or admitted by the D6 gate. On failure, go to layer B.
-   - First non-space byte `<`: try XML. On failure, go to layer B.
-   - Anything else: try YAML if declared or admitted by the D6 gate; otherwise go to layer B.
+1. **Format dispatch.** A unit with a declared type selects that type's parser, whatever its first byte; step 2 covers a cut one and step 3 a failed parse. Undeclared units dispatch on their first non-space byte:
+   - `{`, `[`, or `"`: try JSON (a `"` root is a JSON string, decoded and recursed). On failure, try YAML if admitted by the D6 gate. On failure, go to layer B.
+   - `<`: try XML. On failure, go to layer B.
+   - Anything else: try YAML if admitted by the D6 gate; otherwise go to layer B.
 2. **Cut units.**
    - A cut unit with a declared JSON, YAML, or XML type gets the placeholder (V8); no parse is attempted.
    - A cut undeclared unit starting with `{`, `[`, or `"` (JSON) or `<` (XML) gets the placeholder if the token stream reaches the cut without a syntax error, tracking depth (an open container or string at the cut counts as reaching it); otherwise it falls through as step 1 says.
