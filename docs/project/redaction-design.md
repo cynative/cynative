@@ -83,7 +83,7 @@ Declared types: JSON is `application/json` or any `+json` suffix; XML is `applic
 
 For a body or a string leaf, selection runs in four steps:
 
-1. **Format dispatch.** A unit with a declared type selects that type's parser, whatever its first byte; step 2 covers a cut one and step 3 a failed parse. Undeclared units dispatch on their first non-space byte:
+1. **Format dispatch.** A unit with a declared type selects that type's parser, whatever its first byte; step 2 covers a cut one and step 3 a failed parse. Undeclared units dispatch on their first non-space byte. A failed parse below reaches layer B only when steps 2 and 3 do not decide the unit first:
    - `{`, `[`, or `"`: try JSON (a `"` root is a JSON string, decoded and recursed). On failure, try YAML if admitted by the D6 gate. On failure, go to layer B.
    - `<`: try XML. On failure, go to layer B.
    - Anything else: try YAML if admitted by the D6 gate; otherwise go to layer B.
