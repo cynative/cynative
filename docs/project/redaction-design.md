@@ -4,9 +4,8 @@ Repository commit: `de8dfde`.
 
 > **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
 >
-> 1. The console rule gives each `console.*` argument its own pass 1 budget of twice its byte cap. That cap is the remaining console output (`sandbox.go:363`). A tripped argument shrinks to a short placeholder, so the next argument gets almost the same cap again. Summed over many arguments, pass 1 work grows with the square of `maxOutput` and is no longer bounded at twice the console cap. Holds items 4 and 5.
-> 2. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
-> 3. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
+> 1. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
+> 2. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
 
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
@@ -71,7 +70,7 @@ Layer A runs once, at the source of each unit, inside the code that produces it:
 - Every `Agent.Run` input: positional task, piped stdin before `WrapPipedInput`, and each REPL line.
 - Transport response bodies, and retained response header values as string leaves, before JavaScript or the model sees them.
 - The `api_reference` result, answers and rejections alike, through its shared `capped` path (`apireference.go:269,276,291`, CLI and MCP).
-- `code_execution` console output: each `console.*` argument is a layer A unit before joining at `sandbox.go:352` (an object argument is sanitized as typed JSON, and a cut last console argument is a cut unit), each argument also gets step 4 pass 1 against its own budget of twice the argument's byte cap, and the joined console text then goes through layer B only at `sandbox.go:217`, before its truncation marker (scripts decode data themselves, `agents/aws-hardcoded-secrets.md:7`).
+- `code_execution` console output: each `console.*` argument is a layer A unit before joining at `sandbox.go:352` (an object argument is sanitized as typed JSON, and a cut last console argument is a cut unit), the console byte cap counts each argument's bytes as captured, before sanitization, as `sandbox.go:363` does today, so one run's console input totals at most `maxOutput` bytes however short its sanitized output is, each argument also gets step 4 pass 1 charged against one budget of twice `maxOutput` that every console argument in a `code_execution` run shares (when it trips, that argument and every later console argument in the run are withheld whole as `[REDACTED:unparsed]`), and the joined console text then goes through layer B only at `sandbox.go:217`, before its truncation marker (scripts decode data themselves, `agents/aws-hardcoded-secrets.md:7`).
 - Sandbox inner results of tools other than `http_request` at `sandbox/loop.go:159`.
 - Audit arguments.
 
@@ -103,7 +102,7 @@ For a body or a string leaf, selection runs in four steps:
    - An uncut undeclared unit that selected YAML and failed takes the flat path (layer B).
    - Withheld means `[REDACTED:unparsed]` for the whole unit; a transport body gets the placeholder with `reason=parse` instead. Everything else goes to layer B.
 4. **Embedded JSON (pass 1).**
-   - A unit that reaches layer B at an entry point is scanned for embedded JSON using one shared decoder byte budget of twice the unit's byte cap. Units reached by D3 recursion are scanned too, against the entry unit's budget.
+   - A unit that reaches layer B at an entry point is scanned for embedded JSON using one shared decoder byte budget of twice the unit's byte cap. Units reached by D3 recursion are scanned too, against the entry unit's budget. Console arguments are the exception: they share one budget per `code_execution` run (D3 where).
    - Pass 1 tries `{` and `[` at every position not already inside a masked span. Pass 2 (`"` scanning) and the pass 1 in-string error rule do not exist.
    - Each attempt reads from memory and is charged `max(InputOffset, SyntaxError.Offset, 1)`, or the whole remaining suffix on `io.EOF` or `io.ErrUnexpectedEOF` while a container or string is open.
    - At each `{` or `[` opener, the D4 decoder reads one value (trailing text is allowed, with the value's end taken from `InputOffset`). A value that decodes is sanitized through D4 (with string leaves recursing through D3 to depth 4) and spliced back only if something was masked; the scan resumes after it. A syntax error means no fragment at that opener.
@@ -232,7 +231,7 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 | YAML via raw files and stdin (7) | 7b | 7b |
 | Text: tokens, PEM and the presigned URL; `.env`, `export`, `key: v`; decoded user data and workflow shell; depth-1 escaped quotes; same-line XML; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept (7) | 3 | 8 |
 | Text: prefixed JSON; EOF-cut JSON and budget exhaustion; `return "{"`, braces and `Bearer <token>` prose kept (3), each through a D3 entry point | 4 | 5 |
-| Text: console label, compact JSON and the clipped argument | 4 | 5 |
+| Text: console label, compact JSON, the clipped argument, arguments that sanitize to short markers still stopping at the console cap, and arguments that exhaust the shared pass 1 budget | 4 | 5 |
 | #490 userinfo and audit | 3 | 1b |
 | #492 and #504 signed hosts | 3 | 8 |
 | D10 handles | not applicable | 6 |
@@ -257,7 +256,7 @@ Issue #238 stays separate. #307, #401, #437 and #439 are closed and need no row 
 - **JSON via `http_request` (11):** Lambda env; ECS and K8s name/value pairs in both orders; GitLab tokens; argv; `sh -c` and an opaque value; depth-4 encoded (#403); ConfigMap YAML leaf; cut body; malformed body; cursors and `secretKeyRef` kept; Azure `{"value":[...]}`.
 - **XML via `http_request` (4):** AWS `restXml` element, attribute and CDATA (layer A); cut response; malformed credential XML; benign XML kept.
 - **YAML via raw files and stdin (7):** workflow with shell; manifest and kubeconfig; #440 alias and `<<:`; #441 bracket; #443 `value: |`; multi-line scalar; line-start cut before `name`.
-- **Text layer (11):** tokens, PEM and base64 PEM, and a presigned S3 URL's signature and session token; `.env`, `export`, `key: v`; decoded user data and workflow shell with the P1 forms (`--flag`, `-H`, `docker -e`, userinfo); console label plus compact JSON with `DB_HOST` kept, and an argument clipped at the console cap (`sandbox.go:352`); prefixed JSON; EOF-cut JSON and budget exhaustion; depth-1 `\"key\":\"v\"` with `C:\Users` kept; same-line XML (`redact_shapes_test.go:137`); `return "{"`, braces and `Bearer <token>` prose kept; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept.
+- **Text layer (11):** tokens, PEM and base64 PEM, and a presigned S3 URL's signature and session token; `.env`, `export`, `key: v`; decoded user data and workflow shell with the P1 forms (`--flag`, `-H`, `docker -e`, userinfo); console label plus compact JSON with `DB_HOST` kept, an argument clipped at the console cap (`sandbox.go:352`), many arguments that sanitize to short markers still stopping at that cap, and many arguments that together exhaust the run's shared pass 1 budget; prefixed JSON; EOF-cut JSON and budget exhaustion; depth-1 `\"key\":\"v\"` with `C:\Users` kept; same-line XML (`redact_shapes_test.go:137`); `return "{"`, braces and `Bearer <token>` prose kept; Markdown, README, `Makefile`, INI kept; Go `Token:`, `AccessDenied` kept.
 - **Boundaries (10):** #490 userinfo and audit; #492 and #504 signed hosts; D10 handles; D11 verbose output, previews and the script literal; D12 headers, `Content-Type` and MCP path; a structured header value (D3); the advisory header warning (D9); stdin; model blocks; `api_reference` and SDK `sk-`.
 
 The budget exhaustion row is pinned at 32 KiB.
