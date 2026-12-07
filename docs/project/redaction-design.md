@@ -4,8 +4,7 @@ Repository commit: `de8dfde`.
 
 > **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
 >
-> 1. The Location trailer citation `location_test.go:9-68` points at imports and helpers. The pins are at `:148-208`, `:334-349` and `:442-466`. Holds item 6.
-> 2. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
+> 1. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
 
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
@@ -159,7 +158,7 @@ Flat flags and environment variable assignments are scrubbed. In a typed argv (a
 
 - Keep `LimitReader(resp.Body, maxBytes+1)`; the Kubernetes lookup caps and the in-flight memory bound do not change.
 - `Execute` and `ExecuteStructured` share one body path (read, D3, placeholder, UTF-8 handling); `Execute` is a formatter over its result.
-- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body's length) within a header budget, then the body. Headers past the budget are dropped and counted in one fixed line. Trailers go through the same header sanitizer, except that `Location` trailers and their `Trailer` declarations are still dropped after the body is read (`location.go:192-223`, pinned by `location_test.go:9-68`).
+- The formatter writes the status line, then sanitized headers (`Content-Length` rewritten to the delivered body's length) within a header budget, then the body. Headers past the budget are dropped and counted in one fixed line. Trailers go through the same header sanitizer, except that `Location` trailers and their `Trailer` declarations are still dropped after the body is read (`location.go:192-223`, pinned by `location_test.go:148-208`, `:334-349` and `:442-466`).
 - The status line and `ExecuteStructured`'s `statusText` are built from the numeric code and `http.StatusText`; the server's reason phrase is dropped (`transport.go:413`, `location.go:153`).
 - For the body: a typed body is delivered only if it fits whole in the space left, otherwise the placeholder is delivered (status, safe headers, the original length as its own field, `truncated=true`, `reason=cut|parse`; a typed body that grew past the space during redaction is `reason=cut`). `ExecuteStructured`'s result carries the same fields, `reason` included; a layer B body is cut to the space left, with its truncation marker.
 - Every placeholder, and every omission that cannot fit even the placeholder, ends with the `[Response truncated at ...]` suffix that `engine.py:304-314` reads.
