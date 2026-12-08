@@ -9,36 +9,11 @@ import (
 const userinfoMarker = "redacted-userinfo@"
 
 // userinfo masks the userinfo of each URL in s: through the last @ of the authority that follows a
-// run of slashes holding "//" or following a special scheme's colon. It then reads s percent-decoded
-// and masks the userinfo of each URL whose slashes were themselves escaped, so a URL wrapped in
-// escapes is masked too, while an escape inside a literal URL stays data of the part it is in.
+// run of slashes holding "//" or following a special scheme's colon.
 func userinfo(s string) string {
-	s = maskSpans(s, userinfoSpans(s), func(k int) int { return k })
-	if !strings.Contains(s, "%") {
-		return s
-	}
-	normalized, starts := normalizePercentEscapes(s)
-	source := func(k int) int {
-		if k < len(starts) {
-			return starts[k]
-		}
+	var out strings.Builder
 
-		return len(s)
-	}
-	var wrapped [][3]int
-	for _, span := range userinfoSpans(normalized) {
-		if source(span[1])-source(span[0]) > span[1]-span[0] {
-			wrapped = append(wrapped, span)
-		}
-	}
-
-	return maskSpans(s, wrapped, source)
-}
-
-// userinfoSpans returns, per URL in s, the start of its slash run, the start of its authority and
-// the end of its userinfo, the byte after the last @.
-func userinfoSpans(s string) [][3]int {
-	var spans [][3]int
+	kept := 0
 	for i := 0; i < len(s); {
 		if s[i] != '/' && s[i] != '\\' {
 			i++
@@ -54,25 +29,14 @@ func userinfoSpans(s string) [][3]int {
 			end++
 		}
 		if at := strings.LastIndexByte(s[j:end], '@'); at >= 0 && urlStart(s, i, j) {
-			spans = append(spans, [3]int{i, j, j + at + 1})
+			out.WriteString(s[kept:j])
+			out.WriteString(userinfoMarker)
+			kept = j + at + 1
 		}
 		i = end
 	}
-
-	return spans
-}
-
-// maskSpans replaces each span's userinfo in s with the marker, reading span offsets through source.
-func maskSpans(s string, spans [][3]int, source func(int) int) string {
-	if len(spans) == 0 {
+	if kept == 0 {
 		return s
-	}
-	var out strings.Builder
-	kept := 0
-	for _, span := range spans {
-		out.WriteString(s[kept:source(span[1])])
-		out.WriteString(userinfoMarker)
-		kept = source(span[2])
 	}
 	out.WriteString(s[kept:])
 

@@ -39,17 +39,6 @@ func TestRedact_URLUserinfo(t *testing.T) {
 			backslashed(`{"u":"https://u:p~u0040h/x"}`),
 			backslashed(`{"u":"https://redacted-userinfo~u0040h/x"}`),
 		},
-		"wrapped URL": {
-			"https%3A%2F%2Fu%3Aopaque-pass%40codeload.github.com%2Fo%2Fr",
-			"https%3A%2F%2Fredacted-userinfo@codeload.github.com%2Fo%2Fr",
-		},
-		"double wrapped": {
-			"https%253A%252F%252Fu%253Ap%2540h.test%252Fx",
-			"https%253A%252F%252Fredacted-userinfo@h.test%252Fx",
-		},
-		"one slash escaped":         {"https:%2F/u:p%40h.test/x", "https:%2F/redacted-userinfo@h.test/x"},
-		"wrapped ends at sign":      {"see %2F%2Fu%40", "see %2F%2Fredacted-userinfo@"},
-		"wrapped no userinfo":       {"https%3A%2F%2Fh.test%2Fa%40b", "https%3A%2F%2Fh.test%2Fa%40b"},
 		"at in path query fragment": {"https://h.test/a@b?c=d@e#f@g", "https://h.test/a@b?c=d@e#f@g"},
 		"percent at only":           {"https://h.test%40x/y", "https://h.test%40x/y"},
 		"scp":                       {"git@github.com:o/r", "git@github.com:o/r"},
