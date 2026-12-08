@@ -370,6 +370,10 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 			`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1secret"}]}`,
 			`{"x":"\u002[REDACTED:jwt]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
 		},
+		"marker-shaped header": {
+			`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`,
+			`{"headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
+		},
 		"credential field": {
 			`{"x":"\u002eyJfoo.eyJbar","password":"v1secret"}`,
 			`{"x":"\u002[REDACTED:jwt]","password":"[REDACTED:credential-field]"}`,

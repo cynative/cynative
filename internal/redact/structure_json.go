@@ -865,9 +865,10 @@ func (m matchers) value(top *object, mb member) {
 	}
 }
 
-// maskHeader masks mb's value, unless it is a placeholder already.
+// maskHeader masks mb's value, unless it is the header placeholder already. Any
+// other marker-shaped value is masked too, since a caller can send one as a credential.
 func (m matchers) maskHeader(mb member, spans []span) []span {
-	if m.done(mb.val) {
+	if mb.val == placeholder("header") {
 		return spans
 	}
 
