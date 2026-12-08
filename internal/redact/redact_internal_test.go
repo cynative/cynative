@@ -3,6 +3,7 @@ package redact
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -176,5 +177,27 @@ func TestNestedCommands(t *testing.T) {
 	got := m.nestedCommands(cmd, shellWords(cmd))
 	if want := []nested{{4, "app", false}}; !slices.Equal(got, want) {
 		t.Fatalf("nestedCommands = %v, want %v", got, want)
+	}
+}
+
+// TestFoldKey_MatchesEqualFold pins that two names share a foldKey exactly when [strings.EqualFold]
+// matches them, so the header count reads each name the way EqualFold did.
+func TestFoldKey_MatchesEqualFold(t *testing.T) {
+	t.Parallel()
+
+	names := []string{
+		"Authorization", "AUTHORIZATION", "authorization", "X-Api-Key", "x-api-key",
+		"k", "K", "K", "s", "S", "ſ", "σ", "ς", "Σ",
+		"\xff", "\xfe", "�", "", "headers", "Headers",
+	}
+	for _, a := range names {
+		for _, b := range names {
+			if got, want := foldKey(a) == foldKey(b), strings.EqualFold(a, b); got != want {
+				t.Errorf("foldKey(%q) == foldKey(%q) is %v, EqualFold is %v", a, b, got, want)
+			}
+		}
+	}
+	if got := foldCounts([]string{"Accept", "ACCEPT", "x-a"}); got[foldKey("accept")] != 2 || got[foldKey("X-A")] != 1 {
+		t.Errorf("foldCounts = %v", got)
 	}
 }

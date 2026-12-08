@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ---- command lines -----------------------------------------------------------
@@ -881,11 +882,15 @@ func (m matchers) headerSpans(o *object, spans []span) []span {
 	key, oneKey := only(o, "key")
 	_, oneVal := only(o, "value")
 	_, cred := IsCredentialHeader(key.val)
+	var freq map[string]int
+	if o.direct {
+		freq = foldCounts(o.names)
+	}
 	for _, mb := range o.members {
 		_, credName := IsCredentialHeader(mb.key)
 		switch {
 		case o.entry && !strings.EqualFold(mb.key, "value"), !o.entry && !o.direct:
-		case o.entry && oneKey && oneVal && !cred, o.direct && count(o.names, mb.key) == 1 && !credName:
+		case o.entry && oneKey && oneVal && !cred, o.direct && freq[foldKey(mb.key)] == 1 && !credName:
 			o.hdr.kept = append(o.hdr.kept, mb)
 		default:
 			spans = m.maskHeader(mb, spans)
@@ -911,6 +916,31 @@ func only(o *object, name string) (member, bool) {
 	}
 
 	return member{}, false
+}
+
+// foldCounts counts names by foldKey, so a member's count is one lookup rather than a scan of every name.
+func foldCounts(names []string) map[string]int {
+	freq := make(map[string]int, len(names))
+	for _, k := range names {
+		freq[foldKey(k)]++
+	}
+
+	return freq
+}
+
+// foldKey maps s to one spelling per [strings.EqualFold] class: each rune becomes the least rune of
+// its [unicode.SimpleFold] orbit, and each invalid byte becomes U+FFFD, as EqualFold decodes it.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+
+	return b.String()
 }
 
 // count returns how many of names fold to name.
