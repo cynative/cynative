@@ -2,10 +2,6 @@
 
 Repository commit: `de8dfde`.
 
-> **NOT READY.** The review loop stopped after round 7 with these blockers open. Each one has a blocking issue, and each issue holds the items named next to it. Fix the doc before those items start.
->
-> 1. The argv citation `structure_json.go:222-262` stops before the masking loop. It is at `:254-292`, with the masking at `:276-289`. Holds item 4.
-
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 
 ## Core decisions (V1 to V8)
@@ -152,7 +148,7 @@ Typed YAML parses directly with `go.yaml.in/yaml/v3` `yaml.Node` (V7).
 
 ### D7. Shell
 
-Flat flags and environment variable assignments are scrubbed. In a typed argv (a JSON array), the string after `sh -c` or `bash -c` with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`, a new marker (today `structure_json.go:222-262` masks words inside that string). Shell text anywhere else (YAML `run:` scalars, console lines) gets only the layer B flat rules, so `${{ }}` and `$VAR` survive for `agents/github-workflow-trust.md`. Item 3 owns the layer B part, item 4 the argv part.
+Flat flags and environment variable assignments are scrubbed. In a typed argv (a JSON array), the string after `sh -c` or `bash -c` with expansions, unbalanced quotes, or nested shells is omitted as `[REDACTED:opaque-shell-command]`, a new marker (today `structure_json.go:254-292` masks words inside that string, in the loops at `:276-289`). Shell text anywhere else (YAML `run:` scalars, console lines) gets only the layer B flat rules, so `${{ }}` and `$VAR` survive for `agents/github-workflow-trust.md`. Item 3 owns the layer B part, item 4 the argv part.
 
 ### D8. Transport
 
