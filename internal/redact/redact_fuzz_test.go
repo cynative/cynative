@@ -14,6 +14,7 @@ import (
 // benign prose so go test exercises the interesting branches without -fuzz.
 func FuzzRedact(f *testing.F) {
 	f.Add("token=ghp_" + strings.Repeat("a", 36) + " end")
+	f.Add("https%3A%2F%2Fu%3Ap%40h.test%2Fx https:%2F/u:p%40h x%2F%2Fu%40")
 	f.Add("a perfectly ordinary sentence with no secrets")
 	f.Add(`{"access_token":"abc123secretvalue","expires_in":3600}`)
 	f.Add("Bearer eyJhbGci.eyJzdWIi.sig123_-")

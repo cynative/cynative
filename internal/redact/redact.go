@@ -48,7 +48,7 @@ func New() *Redactor {
 
 // ruleSet returns the production rules in order, with extra after the userinfo rule.
 func ruleSet(extra ...rule) []rule {
-	return slices.Concat([]rule{{keywords: []string{"@"}, fn: userinfo}}, extra, contentRules(), credentialRules())
+	return slices.Concat([]rule{{keywords: []string{"@", "%"}, fn: userinfo}}, extra, contentRules(), credentialRules())
 }
 
 // maxNesting bounds how many levels of JSON-encoded strings Redact reads into.

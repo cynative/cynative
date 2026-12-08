@@ -20,6 +20,7 @@ func TestAuditArgumentRedactor(t *testing.T) {
 		{"space in path", `{"url":"https://codeload.github.com/a b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a b [redacted Location data]"}`},
 		{"angle bracket in path", `{"url":"https://codeload.github.com/a<b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a\u003cb [redacted Location data]"}`},
 		{"escaped spelling", `{"url":"https:\/\/codeload.github.com\/a?token=fixture-opaque"}`, `{"url":"https:\/\/codeload.github.com\/a [redacted Location data]"}`},
+		{"wrapped userinfo", `{"url":"https%3A%2F%2Fu%3Aopaque-pass%40codeload.github.com%2Fo%2Fr"}`, `{"url":"https%3A%2F%2Fredacted-userinfo@codeload.github.com%2Fo%2Fr"}`},
 		{"other host", `{"url":"https://example.com/a?token=fixture-opaque"}`, ""},
 		{"not a URL", `{"note":"fixture-opaque"}`, ""},
 		{"api_reference parent", `{"connector":"gke","operation":"list pods","gke_auth":{"cluster":"fixture-cluster"}}`, ""},
