@@ -111,6 +111,12 @@ func FuzzRedact(f *testing.F) {
 	f.Add(signedQueryEscapedQuote)
 	f.Add(signedQueryClosingQuote)
 	f.Add("see https://codeload.github.com/a?note=x then https://codeload.github.com/b#y")
+	f.Add(`{"u":"https://codeload.github.com/a?l=d\tx&t=o\n","v":" codeload.github.com:443/a%3Fl\u0020x"}`)
+	f.Add(
+		`{"u":"https://code\tload.github.com?x=1 y","v":"x@codeload.github.com#f g","w":"https://codeload%2egithub.com/a?q t"}`,
+	)
+	f.Add("codeload.github.com:443/a?x y")
+	f.Add(`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1"}]}`)
 
 	r := redact.New()
 	mcp := redact.NewMCP(auth.IsSignedRedirectHost)

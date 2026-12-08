@@ -2,7 +2,6 @@ package redact
 
 import (
 	"encoding/json"
-	"net/url"
 	"regexp"
 	"strings"
 )
@@ -15,7 +14,10 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 	r.marks = regexp.MustCompile(`(?:\[(?:REDACTED:[a-z0-9-]+|redacted Location data)\]|redacted-userinfo@)+`)
 	signedJSON := rule{fn: func(s string) string { return redactSignedJSONURLs(s, isSignedHost) }}
 	signed := rule{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}
-	r.rules = ruleSet(signedJSON, signed)
+	// The object pass also runs before the content rules, which can rewrite a
+	// JSON escape so that the object no longer parses.
+	objects := rule{fn: credentialMatchers().objects}
+	r.rules = ruleSet(signedJSON, signed, objects)
 
 	return r
 }
@@ -23,8 +25,10 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 const signedLocationMarker = " [redacted Location data]"
 
 // redactSignedJSONURLs cuts the query and fragment from signed URLs in the whole
-// input or in individual JSON strings. The text scan stops at a space, which
-// [url.Parse] accepts in a path or query.
+// input or in individual JSON strings. A value that reads as one signed URL
+// loses everything after its first query or fragment delimiter, including any
+// trailing text. Elsewhere the text scan stops at a space, which Go's URL parser
+// accepts in a path or query.
 func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
 	if cut, root := signedURLCut(s, isSignedHost); cut >= 0 {
 		return s[:cut] + root + signedLocationMarker
@@ -58,21 +62,93 @@ func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
 	return applySpans(s, spans)
 }
 
-// signedURLCut is signedLocationCut for a whole string that [url.Parse] reads.
+// signedURLCut returns the cut for a whole value that reads as one URL on a
+// signed host, with or without a scheme. It reads the value the way WHATWG
+// does: surrounding spaces and control bytes trimmed, tab, CR and LF removed,
+// and percent escapes decoded, so a query after a space or an encoded '?' is
+// still cut. Prose and JSON fail the authority check and stay with the text scan.
 func signedURLCut(u string, isSignedHost func(string) bool) (int, string) {
-	cut := strings.IndexAny(u, "?#")
+	lead := len(u) - len(strings.TrimLeftFunc(u, controlOrSpace))
+	if !urlHead(u[lead:]) {
+		return -1, ""
+	}
+	view, starts := normalizeEscapes(strings.TrimRightFunc(u[lead:], controlOrSpace), "\t\r\n")
+	for _, at := range []int{0, schemeEnd(view)} {
+		if cut, root := signedAuthorityCut(view[at:], isSignedHost); cut >= 0 {
+			return lead + starts[at+cut], root
+		}
+	}
+
+	return -1, ""
+}
+
+func controlOrSpace(r rune) bool { return r <= ' ' }
+
+// urlHead is a cheap necessary condition for signedAuthorityCut on the raw
+// bytes: after an optional scheme and slashes, only authority bytes, tab, CR
+// or LF come before the first '/', '?', '#', backslash or '%', and a '?', '#'
+// or '%' follows.
+func urlHead(s string) bool {
+	s = strings.TrimLeft(s[schemeEnd(s):], "/\\\t\r\n")
+	end := strings.IndexAny(s, "/?#\\%")
+
+	return end >= 0 && strings.ContainsAny(s[end:], "?#%") &&
+		authorityText(strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(s[:end]))
+}
+
+// authorityText reports whether s holds only bytes Go's URL parser accepts in
+// an authority.
+func authorityText(s string) bool {
+	return allBytes(s, func(c byte) bool { return hostRunByte(c) || strings.IndexByte(authorityPunct, c) >= 0 })
+}
+
+// allBytes reports whether every byte of s satisfies ok.
+func allBytes(s string, ok func(byte) bool) bool {
+	for i := range len(s) {
+		if !ok(s[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+const authorityPunct = "~!$&'()*+,;=:@%"
+
+// schemeEnd returns the offset after a leading "scheme:", or 0 without one.
+func schemeEnd(s string) int {
+	return len(urlScheme.FindString(s))
+}
+
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// signedAuthorityCut reads s as slashes, an authority and the rest. It returns
+// the first '?' or '#' after a signed host, and "/" when no path precedes it.
+func signedAuthorityCut(s string, isSignedHost func(string) bool) (int, string) {
+	at := len(s) - len(strings.TrimLeft(s, `/\`))
+	end := strings.IndexAny(s[at:], `/?#\`)
+	if end < 0 {
+		return -1, ""
+	}
+	end += at
+	authority := s[at:end]
+	host := authority[strings.LastIndexByte(authority, '@')+1:]
+	if colon := strings.LastIndexByte(host, ':'); colon >= 0 && strings.Trim(host[colon+1:], "0123456789") == "" {
+		host = host[:colon]
+	}
+	if !authorityText(authority) || !allBytes(host, hostRunByte) ||
+		!isSignedHost(strings.TrimSuffix(strings.ToLower(host), ".")) {
+		return -1, ""
+	}
+	cut := strings.IndexAny(s[end:], "?#")
 	if cut < 0 {
 		return -1, ""
 	}
-	parsed, err := url.Parse(u)
-	if err != nil || !isSignedHost(strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")) {
-		return -1, ""
-	}
-	if parsed.Path == "" {
-		return cut, "/"
+	if cut == 0 {
+		return end, "/"
 	}
 
-	return cut, ""
+	return end + cut, ""
 }
 
 func redactSignedLocation(s string, isSignedHost func(string) bool) string {
@@ -151,6 +227,11 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 // entries, even when decoded bytes assemble another escape. The source spans
 // partition s in order, so each start and the next (or len(s)) define one span.
 func normalizePercentEscapes(s string) (string, []int) {
+	return normalizeEscapes(s, "")
+}
+
+// normalizeEscapes is normalizePercentEscapes after removing the bytes in drop.
+func normalizeEscapes(s, drop string) (string, []int) {
 	const (
 		escapeWidth   = 3
 		bitsPerNibble = 4
@@ -158,6 +239,9 @@ func normalizePercentEscapes(s string) (string, []int) {
 	data := make([]byte, 0, len(s))
 	starts := make([]int, 0, len(s))
 	for i := range len(s) {
+		if strings.IndexByte(drop, s[i]) >= 0 {
+			continue
+		}
 		data = append(data, s[i])
 		starts = append(starts, i)
 		for len(data) >= escapeWidth {
