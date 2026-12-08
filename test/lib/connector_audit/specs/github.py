@@ -216,12 +216,23 @@ def _pair(cid, args, result, outcome="ok"):
             _jline(cid, "result", args, result=result, outcome=outcome, decision="approved")]
 
 
+class _GoldenLines:
+    """Lazy line iterable for a golden JSONL fixture under testdata/ so importing this
+    spec never touches testdata/ (live connector suites drop testdata/ from their snapshot)."""
+
+    def __init__(self, path):
+        self._path = path
+
+    def __iter__(self):
+        with open(self._path, encoding="utf-8") as f:
+            return iter(f.read().splitlines())
+
+
 def _golden(name):
     """The records internal/cli's TestAuditArgumentRedactor_GitHubCanaryGolden writes through the CLI sink's
-    argument redactor."""
+    argument redactor, read lazily when the selftest runs."""
     testdata = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "testdata")
-    with open(os.path.join(testdata, "github-canary-%s.jsonl" % name)) as f:
-        return f.read().splitlines()
+    return _GoldenLines(os.path.join(testdata, "github-canary-%s.jsonl" % name))
 
 
 def _build_cases():
@@ -341,11 +352,11 @@ def _build_cases():
         # carries no headers at all).
         ("secretscan_hdr", 1, "secretscan", _pair("c1", {**ss_args, "headers":
             [{"key": "X-Foo", "value": "bar"}]}, ssdenial, outcome="error")),
-        # A status line that only LOOKS like a status must not be read as one.
         # Records the CLI audit sink wrote, after its argument redactor sanitized them.
         ("golden_sanctioned", 0, "canary", _golden("sanctioned")),
         ("golden_userinfo", 1, "canary", _golden("userinfo")),
         ("golden_authorization", 1, "canary", _golden("authorization")),
+        # A status line that only LOOKS like a status must not be read as one.
         ("status_boundary", 4, "secretscan", _pair("c1", ss_args, "HTTP/1.1 2000 Weird\r\n\r\n{}", outcome="error")),
     ]
 
