@@ -80,7 +80,6 @@ func ProjectAudit(redactPath func(string) string) func(audit.Record) audit.Recor
 	return func(rec audit.Record) audit.Record {
 		rec.Tool = auditTool(rec.Tool)
 		rec.Arguments = projectArguments(rec.Tool, rec.Arguments, redactPath)
-		rec.RedactArgs = false // The retained path was already redacted before encoding.
 		if rec.Route != audit.RouteDirect && rec.Route != audit.RouteProxy {
 			rec.Route = ""
 		}

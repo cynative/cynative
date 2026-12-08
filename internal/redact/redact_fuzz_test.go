@@ -98,6 +98,14 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`x["--token","<token>":0`)
 	f.Add("!!str \"password\": !!str 1\n- - &a token: b\n? &k\n  api_key\n: c\n? secret : d\n")
 	f.Add("x: {\"token\": !!str 1, k: v}\n!!str y: {password: z}\n\"secret\":\n  !!str 2\n")
+	f.Add(`{"headers":[{"key":"Content-Type","value":"a"},{"value":"b","KEY":"Cookie"},{"key":1,"value":"c"},"d"],` +
+		`"HEADERS":{"Accept":["e"],"h\u0065aders":"f"}}`)
+	f.Add(`{"headers":{"Accept":"a","accept":"b","X":{"y":"c"}}}{"headers":[{"key":"A","value":"d"}, "e`)
+	f.Add(`{"headers":[{"key":"A","value":"b","headers":[{"key":"C","value":"d"}]},{"key":"E","value":"f`)
+	f.Add(`{"headers": "a`)
+	f.Add("https://u:p@h/x?a@b //c@d https:/e@f HTTPS:\\\\g:h@i x/j@k ssh:/l@m mailto:n@o git@p:q/r")
+	f.Add(`{"u":"https:\/\/u:p@h\/x","v":"//a:b\u0040c","w":"\/\/d@e"} "https://f@g" <//h@i>`)
+	f.Add("https://u:p\tq@codeload.github.com:443?token=x https://codeload.github.com#y")
 
 	r := redact.New()
 	f.Fuzz(func(t *testing.T, s string) {

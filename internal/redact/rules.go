@@ -1,6 +1,10 @@
 package redact
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 // placeholder renders a type-labeled redaction marker.
 func placeholder(label string) string { return "[REDACTED:" + label + "]" }
@@ -221,18 +225,38 @@ func credentialRules() []rule {
 	}
 }
 
-// denylistedHeaders are response headers whose value is replaced wholesale
-// (they carry credential material, not data the model needs to read).
-func denylistedHeaders() map[string]struct{} {
-	return map[string]struct{}{
-		"Set-Cookie":                   {},
-		"Authorization":                {},
-		"Proxy-Authorization":          {},
-		"X-Amz-Security-Token":         {},
-		"X-Ms-Authorization-Auxiliary": {},
-		"Private-Token":                {},
-		"Job-Token":                    {},
-		"Deploy-Token":                 {},
-		"X-Gitlab-Static-Object-Token": {},
+// credentialHeaderNames are the credential headers, in canonical form. The
+// request-side reject in internal/auth refuses them and RedactHeader masks them.
+//
+//nolint:gochecknoglobals // immutable credential-name list.
+var credentialHeaderNames = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"X-Http-Authorization", // Rails authorization fallback (X-HTTP_AUTHORIZATION / X_HTTP_AUTHORIZATION).
+	"X-Ms-Authorization-Auxiliary",
+	"Private-Token",
+	"Job-Token",
+	"Deploy-Token",                 // GitLab package/registry deploy-token credential.
+	"X-Gitlab-Static-Object-Token", // GitLab private archive/blob static-object credential.
+	"Cookie",                       // e.g. GitLab's _gitlab_session, a documented API session credential.
+	"Set-Cookie",
+	"X-Amz-Security-Token",
+}
+
+// CredentialHeaders returns a copy of the credential header names in canonical form.
+func CredentialHeaders() []string {
+	return slices.Clone(credentialHeaderNames)
+}
+
+// IsCredentialHeader returns name's canonical form if it is a credential header, folding case and
+// '_' to '-' as Rack-style backends do.
+func IsCredentialHeader(name string) (string, bool) {
+	name = strings.ReplaceAll(name, "_", "-")
+	for _, h := range credentialHeaderNames {
+		if strings.EqualFold(name, h) {
+			return h, true
+		}
 	}
+
+	return "", false
 }

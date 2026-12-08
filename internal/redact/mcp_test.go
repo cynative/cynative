@@ -55,7 +55,7 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		},
 		"literal query in encoded URL":     {percentURL + "?zzq=fixture-query#fixture-fragment", percentURL + hidden},
 		"literal fragment in encoded URL":  {percentURL + "#fixture-fragment", percentURL + hidden},
-		"many percent layers":              {deepURL + deepEscape + "3ffoo=fixture-deep", deepURL + hidden},
+		"many percent layers":              {deepURL + deepEscape + "3ffoo=fixture-deep", deepURL + "/" + hidden},
 		"percent encoded other host":       {otherURL, otherURL},
 		"percent encoded path only":        {percentURL, percentURL},
 		"percent authority only":           {"https%3A%2F%2Fcodeload.github.com", "https%3A%2F%2Fcodeload.github.com"},
@@ -220,7 +220,7 @@ func TestMCP_SignedLocationCutBounds(t *testing.T) {
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
 
 	cases := map[string][2]string{
-		"audit arguments": {note + "?" + auditTail, note + hidden + auditTail},
+		"audit arguments": {note + "?" + auditTail, note + "/" + hidden + auditTail},
 		"two signed URLs": {path + "?zzq=first " + release + "#second", safe + " " + release + hidden},
 		"CRLF headers":    {blob + "?zzq=first" + headers, blob + hidden + headers},
 		"Azure nextLink":  {page, page},

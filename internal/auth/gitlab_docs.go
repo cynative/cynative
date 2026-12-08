@@ -1,10 +1,10 @@
 package auth
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/cynative/cynative/internal/apiref"
+	"github.com/cynative/cynative/internal/redact"
 )
 
 // gitlabRefusedInput reports a request input the gitlab connector rejects whatever the permission level. It reads
@@ -19,8 +19,9 @@ func gitlabRefusedInput(loc apiref.Location, name string) bool {
 		return strings.EqualFold(base, gitlabSudoParam) || strings.EqualFold(base, gitlabTokenParam) ||
 			isCredentialParam(name)
 	case apiref.LocationHeader:
-		return strings.EqualFold(name, gitlabSudoHeader) ||
-			slices.ContainsFunc(credentialHeaders, func(h string) bool { return credentialHeaderIs(name, h) })
+		_, cred := redact.IsCredentialHeader(name)
+
+		return cred || strings.EqualFold(name, gitlabSudoHeader)
 	case apiref.LocationBody:
 		return isGitLabCredentialParam(name)
 	case apiref.LocationPath:

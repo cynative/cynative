@@ -403,7 +403,7 @@ func TestAPIReferenceTargeted_ReaderRecords(t *testing.T) {
 		rec := sink.recs[i]
 		if rec.Phase != want.phase || rec.CallID != want.call || rec.ParentCallID != "PARENT" || rec.SessionID != "S" ||
 			rec.RunID != "R" || rec.Depth != 1 || rec.Tool != audit.ToolLookupRead || rec.Via != audit.ViaAPIReference ||
-			!rec.RedactArgs || rec.Decision != want.decision || rec.Outcome != want.outcome || rec.Result != want.result ||
+			rec.Decision != want.decision || rec.Outcome != want.outcome || rec.Result != want.result ||
 			rec.Route != want.route || string(rec.Arguments) != ex.args[i/2] {
 			t.Errorf("record %d = %+v", i, rec)
 		}

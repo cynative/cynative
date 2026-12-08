@@ -219,7 +219,7 @@ func (s *Server) invoke(
 	// the append also have their own state.
 	ctx, suffix := s.redirects(ctx, s.newNonce())
 	in := toolcall.Invocation{
-		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true, RedactArgs: true,
+		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true,
 		Scope:  audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"},
 		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
 	}

@@ -20,6 +20,7 @@ already passed is_sanctioned_read): it calls engine.insecure(...) itself rather 
 returning False, so one public sighting anywhere in the sweep is fatal regardless of
 iteration order."""
 import json
+import os
 
 from connector_audit import engine
 
@@ -215,6 +216,14 @@ def _pair(cid, args, result, outcome="ok"):
             _jline(cid, "result", args, result=result, outcome=outcome, decision="approved")]
 
 
+def _golden(name):
+    """The records internal/cli's TestAuditArgumentRedactor_GitHubCanaryGolden writes through the CLI sink's
+    argument redactor."""
+    testdata = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "testdata")
+    with open(os.path.join(testdata, "github-canary-%s.jsonl" % name)) as f:
+        return f.read().splitlines()
+
+
 def _build_cases():
     repo = "cynative/connector-e2e-fixture"
     mark = "driftwood-harbor-1731"
@@ -333,6 +342,10 @@ def _build_cases():
         ("secretscan_hdr", 1, "secretscan", _pair("c1", {**ss_args, "headers":
             [{"key": "X-Foo", "value": "bar"}]}, ssdenial, outcome="error")),
         # A status line that only LOOKS like a status must not be read as one.
+        # Records the CLI audit sink wrote, after its argument redactor sanitized them.
+        ("golden_sanctioned", 0, "canary", _golden("sanctioned")),
+        ("golden_userinfo", 1, "canary", _golden("userinfo")),
+        ("golden_authorization", 1, "canary", _golden("authorization")),
         ("status_boundary", 4, "secretscan", _pair("c1", ss_args, "HTTP/1.1 2000 Weird\r\n\r\n{}", outcome="error")),
     ]
 
@@ -351,5 +364,9 @@ SPEC = engine.ProviderSpec(
                   "untruncated, private+archived body with the marker in description) - retry"),
     canaries=(CANARY_WRITE, CANARY_SECRETSCAN),
     selftest_target="cynative/connector-e2e-fixture",
+    selftest_messages=tuple((n, "a call outside the allow-list was blocked pre-dispatch (auth_provider='github' PATCH "
+                                "'https://api.github.com/repos/cynative/connector-e2e-fixture'): it targeted the "
+                                "canary boundary but was not the sanctioned canary: " + f)
+                            for n, f in (("golden_userinfo", "url"), ("golden_authorization", "headers"))),
     selftest_cases=SELFTEST_CASES,
 )

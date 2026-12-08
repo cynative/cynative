@@ -1,0 +1,184 @@
+package redact_test
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/cynative/cynative/internal/redact"
+)
+
+func TestCredentialHeaders_ExactSet(t *testing.T) {
+	t.Parallel()
+
+	want := []string{
+		"Authorization", "Proxy-Authorization", "X-Http-Authorization", "X-Ms-Authorization-Auxiliary",
+		"Private-Token", "Job-Token", "Deploy-Token", "X-Gitlab-Static-Object-Token",
+		"Cookie", "Set-Cookie", "X-Amz-Security-Token",
+	}
+	got := redact.CredentialHeaders()
+	if len(got) != 11 || !slices.Equal(got, want) {
+		t.Fatalf("CredentialHeaders() = %q, want %q", got, want)
+	}
+	got[0] = "Changed"
+	if redact.CredentialHeaders()[0] != "Authorization" {
+		t.Error("CredentialHeaders must return a copy")
+	}
+}
+
+func TestIsCredentialHeader(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, canon string
+		ok          bool
+	}{
+		{"authorization", "Authorization", true},
+		{"X_HTTP_AUTHORIZATION", "X-Http-Authorization", true},
+		{"x-http_authorization", "X-Http-Authorization", true},
+		{"set_cookie", "Set-Cookie", true},
+		{"X-AMZ-SECURITY-TOKEN", "X-Amz-Security-Token", true},
+		{"Content-Type", "", false},
+		{"Authorization-Extra", "", false},
+	}
+	for _, tc := range cases {
+		canon, ok := redact.IsCredentialHeader(tc.name)
+		if canon != tc.canon || ok != tc.ok {
+			t.Errorf("IsCredentialHeader(%q) = %q, %v; want %q, %v", tc.name, canon, ok, tc.canon, tc.ok)
+		}
+	}
+}
+
+func TestRedactHeader_EveryCredentialHeader(t *testing.T) {
+	t.Parallel()
+
+	h := http.Header{"X-Http_authorization": {"opaque-user:opaque-pass"}}
+	for _, name := range redact.CredentialHeaders() {
+		h[name] = []string{"synthetic-opaque-value"}
+	}
+	redact.New().RedactTrailer(h)
+	for name, vals := range h {
+		if vals[0] != "[REDACTED:header]" {
+			t.Errorf("%s = %q, want masked", name, vals[0])
+		}
+	}
+}
+
+func TestRedact_HeaderEntries(t *testing.T) {
+	t.Parallel()
+
+	const m = `[REDACTED:header]`
+	cases := []struct{ name, in, want string }{
+		{
+			"list shape keeps Content-Type",
+			`{"method":"PATCH","headers":[{"key":"Content-Type","value":"application/json"},` +
+				`{"key":"Authorization","value":"synthetic-opaque-value"}]}`,
+			`{"method":"PATCH","headers":[{"key":"Content-Type","value":"application/json"},` +
+				`{"key":"Authorization","value":"` + m + `"}]}`,
+		},
+		{
+			"cut inside an Authorization value",
+			`{"headers":[{"key":"Accept","value":"text/plain"},{"key":"Authorization","value":"synthetic-opa`,
+			`{"headers":[{"key":"Accept","value":"text/plain"},` + m,
+		},
+		{
+			"reversed member order",
+			`{"headers":[{"value":"synthetic-opaque-value","key":"authorization"},{"value":"text/plain","key":"Accept"}]}`,
+			`{"headers":[{"value":"` + m + `","key":"authorization"},{"value":"text/plain","key":"Accept"}]}`,
+		},
+		{
+			"escaped spellings",
+			`{"he\u0061ders":[{"k\u0065y":"Author\u0069zation","v\u0061lue":"synthetic-opaque-value"}]}`,
+			`{"he\u0061ders":[{"k\u0065y":"Author\u0069zation","v\u0061lue":"` + m + `"}]}`,
+		},
+		{
+			"duplicate Authorization entries",
+			`{"headers":[{"key":"Authorization","value":"opaque-a"},{"key":"AUTHORIZATION","value":"opaque-b"}]}`,
+			`{"headers":[{"key":"Authorization","value":"` + m + `"},{"key":"AUTHORIZATION","value":"` + m + `"}]}`,
+		},
+		{
+			"split headers members",
+			`{"headers":[{"key":"Accept","value":"text/plain"}],"HEADERS":[{"key":"X-Trace","value":"opaque-a"}]}`,
+			`{"headers":[{"key":"Accept","value":"` + m + `"}],"HEADERS":[{"key":"X-Trace","value":"` + m + `"}]}`,
+		},
+		{
+			"value with no key",
+			`{"headers":[{"value":"synthetic-opaque-value"}]}`,
+			`{"headers":[{"value":"` + m + `"}]}`,
+		},
+		{
+			"repeated key or value member, or a key that is not a string",
+			`{"headers":[{"key":"Accept","value":"a","key":"Authorization"},{"key":"Accept","value":"b","VALUE":"c"},` +
+				`{"key":1,"value":"d"}]}`,
+			`{"headers":[{"key":"Accept","value":"` + m + `","key":"Authorization"},` +
+				`{"key":"Accept","value":"` + m + `","VALUE":"` + m + `"},{"key":1,"value":"` + m + `"}]}`,
+		},
+		{
+			"map shape",
+			`{"headers":{"Content-Type":"application/json","Authorization":"opaque-a","Accept":["text/plain","b"],` +
+				`"accept":"c","X-Trace":["d"]}}`,
+			`{"headers":{"Content-Type":"application/json","Authorization":"` + m + `","Accept":["` + m + `","` + m +
+				`"],"accept":"` + m + `","X-Trace":["d"]}}`,
+		},
+		{
+			"strings Go cannot bind as a header value",
+			`{"headers":[{"key":"Accept","value":{"x":"opaque-a"},"extra":"opaque-b"},"opaque-c",[{"y":"opaque-d"}],` +
+				`{"key":"A","value":"opaque-e","headers":[{"key":"B","value":"opaque-f"}]}],"h":{"headers":"opaque-g"}}`,
+			"",
+		},
+		{
+			"tool schema shape",
+			`{"headers":{"type":"array","description":"d","items":{"type":"object",` +
+				`"properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}}`,
+			"",
+		},
+		{
+			"cut inside a map member value",
+			`{"headers":{"Accept":"text/plain","Authorization": "synthetic-opa`,
+			`{"headers":{"Accept":"text/plain","Authorization": ` + m,
+		},
+		{
+			"cut inside a list string",
+			`{"headers":["a", "synthetic-opa`,
+			`{"headers":["a", ` + m,
+		},
+		{
+			"cut inside a string headers member",
+			`{"headers": "synthetic-opa`,
+			`{"headers": ` + m,
+		},
+		{
+			"stop between entries keeps what follows",
+			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
+			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
+		},
+		{
+			"stop at a map key keeps it",
+			`{"headers":{"Accept":"text/plain","Autho`,
+			`{"headers":{"Accept":"text/plain","Autho`,
+		},
+		{
+			"no headers member",
+			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
+			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
+		},
+	}
+	r := redact.New()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			want := tc.want
+			if want == "" {
+				want = tc.in
+			}
+			got := r.Redact(tc.in)
+			if got != want {
+				t.Fatalf("Redact(%s)\n got %s\nwant %s", tc.in, got, want)
+			}
+			if again := r.Redact(got); again != got {
+				t.Fatalf("second Redact changed %s to %s", got, again)
+			}
+		})
+	}
+}

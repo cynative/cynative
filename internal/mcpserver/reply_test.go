@@ -164,7 +164,7 @@ func assertAuditPair(t *testing.T, recorder chan audit.Record, name string) {
 	attempt, result := <-recorder, <-recorder
 	for _, rec := range []audit.Record{attempt, result} {
 		if rec.Origin != "mcp" || rec.SessionID != "host-session" || rec.RunID != "host-run" ||
-			rec.CallID != "host-call-1" || rec.Tool != name || rec.Depth != 0 || !rec.RedactArgs {
+			rec.CallID != "host-call-1" || rec.Tool != name || rec.Depth != 0 {
 			t.Fatalf("audit identity = %#v", rec)
 		}
 	}

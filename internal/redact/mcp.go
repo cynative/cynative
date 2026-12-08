@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -10,11 +12,60 @@ import (
 func NewMCP(isSignedHost func(string) bool) *Redactor {
 	r := New()
 	r.mcp = true
-	r.marks = regexp.MustCompile(`(?:\[(?:REDACTED:[a-z0-9-]+|redacted Location data)\])+`)
+	r.marks = regexp.MustCompile(`(?:\[(?:REDACTED:[a-z0-9-]+|redacted Location data)\]|redacted-userinfo@)+`)
+	signedJSON := rule{fn: func(s string) string { return redactSignedJSONURLs(s, isSignedHost) }}
 	signed := rule{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}
-	r.rules = append([]rule{signed}, r.rules...)
+	r.rules = ruleSet(signedJSON, signed)
 
 	return r
+}
+
+// redactSignedJSONURLs cuts the query and fragment from each JSON string that parses as a URL on a
+// signed host. The text scan stops at a space, which [url.Parse] accepts in a path or query.
+func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
+	var spans []span
+
+	jsonStarts(s, `{["`, func(start int) (int, bool) {
+		dec := json.NewDecoder(strings.NewReader(s[start:]))
+		dec.UseNumber()
+		for {
+			before := start + int(dec.InputOffset())
+			tok, err := dec.Token()
+			if err != nil {
+				next := skipToken(s, before)
+
+				return next, next < 0
+			}
+			if _, ok := tok.(string); !ok {
+				continue
+			}
+			q := before + strings.IndexByte(s[before:], '"') + 1
+			end := start + int(dec.InputOffset()) - 1
+			d, raw := decodeJSONString(s[q:end])
+			if cut, root := signedURLCut(d, isSignedHost); cut >= 0 {
+				spans = append(spans, span{q + raw[cut], end, escapeJSON(root + " [redacted Location data]")})
+			}
+		}
+	})
+
+	return applySpans(s, spans)
+}
+
+// signedURLCut is signedLocationCut for a whole string that [url.Parse] reads.
+func signedURLCut(u string, isSignedHost func(string) bool) (int, string) {
+	cut := strings.IndexAny(u, "?#")
+	if cut < 0 {
+		return -1, ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || !isSignedHost(strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")) {
+		return -1, ""
+	}
+	if parsed.Path == "" {
+		return cut, "/"
+	}
+
+	return cut, ""
 }
 
 func redactSignedLocation(s string, isSignedHost func(string) bool) string {
@@ -28,9 +79,9 @@ func redactSignedLocation(s string, isSignedHost func(string) bool) string {
 		if end < len(s) && !signedLocationStop(s[end]) {
 			continue
 		}
-		if cut := signedLocationCut(s[start:end], isSignedHost); cut >= 0 {
+		if cut, root := signedLocationCut(s[start:end], isSignedHost); cut >= 0 {
 			out.WriteString(s[kept : start+cut])
-			out.WriteString(" [redacted Location data]")
+			out.WriteString(root + " [redacted Location data]")
 			kept = end
 		}
 		start = end + 1
@@ -50,31 +101,36 @@ func signedLocationStop(c byte) bool {
 }
 
 // signedLocationCut returns the source offset of the first decoded query or
-// fragment delimiter after a signed host, or -1 when there is no match.
-func signedLocationCut(s string, isSignedHost func(string) bool) int {
+// fragment delimiter after a signed host, or -1 when there is no match, and "/"
+// when the URL has no path, so the marker does not land in the authority.
+func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	normalized := s
 	var starts []int
 	if strings.Contains(s, "%") {
 		normalized, starts = normalizePercentEscapes(s)
 	} else if !strings.ContainsAny(s, "?#") {
 		// Without escapes or a literal delimiter, there is nothing to cut.
-		return -1
+		return -1, ""
 	}
 
 	hostEnd := signedHostEnd(normalized, isSignedHost)
 	if hostEnd < 0 {
-		return -1
+		return -1, ""
 	}
 	suffix := strings.IndexAny(normalized[hostEnd:], "?#")
 	if suffix < 0 {
-		return -1
+		return -1, ""
 	}
 	cut := hostEnd + suffix
+	root := ""
+	if port := strings.TrimLeft(strings.TrimPrefix(normalized[hostEnd:cut], ":"), "0123456789"); port == "" {
+		root = "/"
+	}
 	if starts != nil {
-		return starts[cut]
+		return starts[cut], root
 	}
 
-	return cut
+	return cut, root
 }
 
 // normalizePercentEscapes reduces each %HH at the top of the stack as soon as it

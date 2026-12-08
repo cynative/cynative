@@ -535,7 +535,7 @@ func (a *Agent) dispatch(ctx context.Context, rs *runState, tc schema.ToolCallBl
 	t := a.tools.tools[tc.Name]
 	in := toolcall.Invocation{
 		Sink: a.audit, Scope: audit.Scope{SessionID: a.sessionID, RunID: rs.runID, Depth: rs.depth, CallID: callID},
-		Tool: t, Name: tc.Name, Args: tc.Arguments, RedactArgs: !a.approvalShown(tc.Name),
+		Tool: t, Name: tc.Name, Args: tc.Arguments,
 		DeniedResult: a.deniedResult, PrepareDeniedResult: deniedInterruptResult,
 	}
 	switch scoped, ok := t.(runScopedTool); {
@@ -578,23 +578,6 @@ func creditedFailures(oc toolcall.Outcome) int {
 func (a *Agent) failuresExhausted(rs *runState) bool {
 	return a.maxConsecutiveFailures > 0 && rs.consecutiveFailures >= a.maxConsecutiveFailures
 }
-
-// approvalShown reports whether a tool's arguments are displayed at the approval
-// prompt — true only for the approval-gated I/O tools. Orchestration (runScoped)
-// and unknown tools are not approval-shown, so their arguments are redacted.
-func (a *Agent) approvalShown(name string) bool {
-	t, ok := a.tools.tools[name]
-	if !ok {
-		return false
-	}
-	_, scoped := t.(runScopedTool)
-	_, ungated := t.(ungatedIOTool)
-
-	return !scoped && !ungated
-}
-
-// ungatedIOTool is implemented by I/O tools registered without the approval decorator (api_reference).
-type ungatedIOTool interface{ UngatedIO() }
 
 // prepareIO checks for an interrupt after the attempt and cancels live I/O when an interrupt arrives.
 func (a *Agent) prepareIO(ctx context.Context) (context.Context, func(), bool) {

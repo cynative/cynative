@@ -3,6 +3,7 @@ package redact
 import (
 	"encoding/json"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -637,12 +638,18 @@ type member struct {
 	start, end int
 }
 
-// object is one open JSON object: its string members so far, and the key whose
-// value comes next.
+// object is one open JSON object or array: an object's member names and string members so far, and
+// the key whose value comes next. The header fields are described at headerSpans.
 type object struct {
-	members   []member
-	key       string
-	wantValue bool
+	members       []member
+	names         []string
+	key           string
+	wantValue     bool
+	array         bool
+	direct, entry bool
+	hdr, owner    *object
+	kept          []member
+	open          int
 }
 
 // objects redacts, in every JSON object, the string value of each member whose
@@ -662,7 +669,8 @@ type object struct {
 // reads cannot partly overlap, so applySpans drops only duplicates: each is the
 // content of a member's string value, whose opening quote follows a colon and so
 // is never an escaped quote inside a string the other read took, and the content
-// holds no unescaped quote unless it runs to the end of content.
+// holds no unescaped quote unless it runs to the end of content. A header cut can
+// start inside the other read's span; applySpans then drops the rest.
 func (m matchers) objects(s string) string {
 	var spans []span
 
@@ -718,7 +726,7 @@ func (m matchers) objectsFrom(s string, start int, constants bool) ([]span, int)
 	dec.UseNumber()
 
 	var (
-		stack []*object // nil marks an array
+		stack []*object
 		spans []span
 	)
 
@@ -727,7 +735,7 @@ func (m matchers) objectsFrom(s string, start int, constants bool) ([]span, int)
 		tok, err := dec.Token()
 		if err != nil {
 			spans = m.truncated(s, before, stack, spans)
-			for _, o := range stack {
+			for _, o := range slices.Backward(stack) {
 				spans = m.objectSpans(o, spans)
 			}
 
@@ -741,15 +749,16 @@ func (m matchers) objectsFrom(s string, start int, constants bool) ([]span, int)
 
 		switch v := tok.(type) {
 		case json.Delim:
-			stack, spans = m.delim(v, top, stack, spans)
+			stack, spans = m.delim(v, before+strings.IndexRune(s[before:], rune(v)), top, stack, spans)
 		case string:
 			switch {
 			case top == nil:
-			case !top.wantValue:
+			case !top.array && !top.wantValue:
 				top.key, top.wantValue = v, true
+				top.names = append(top.names, v)
 			default:
 				q := before + strings.IndexByte(s[before:], '"')
-				top.members = append(top.members, member{top.key, v, q + 1, start + int(dec.InputOffset()) - 1})
+				m.value(top, member{top.key, v, q + 1, start + int(dec.InputOffset()) - 1})
 				top.wantValue = false
 			}
 		default:
@@ -817,16 +826,21 @@ func (r *constReader) next() string {
 	return rest[:1]
 }
 
-// delim opens or closes an object or array, collecting a closed object's spans.
-func (m matchers) delim(d json.Delim, top *object, stack []*object, spans []span) ([]*object, []span) {
+// delim opens (at offset open) or closes an object or array, collecting a closed object's spans.
+func (m matchers) delim(d json.Delim, open int, top *object, stack []*object, spans []span) ([]*object, []span) {
 	switch d {
 	case '{', '[':
+		o := &object{array: d == '[', open: open}
 		if top != nil {
+			switch {
+			case !top.array && top.wantValue && isHeaders(top.key):
+				o.hdr, o.direct = top, true
+			case top.direct && top.array && !o.array:
+				o.hdr, o.entry = top.hdr, true
+			case top.direct && !top.array && o.array:
+				o.owner = top
+			}
 			top.wantValue = false
-		}
-		var o *object
-		if d == '{' {
-			o = &object{}
 		}
 
 		return append(stack, o), spans
@@ -835,6 +849,95 @@ func (m matchers) delim(d json.Delim, top *object, stack []*object, spans []span
 	}
 
 	return stack[:len(stack)-1], spans
+}
+
+// isHeaders reports whether key binds as "headers" in Go's decoder.
+func isHeaders(key string) bool { return strings.EqualFold(key, "headers") }
+
+// value records top's string value mb; a string in an owned array belongs to the owner's member.
+func (m matchers) value(top *object, mb member) {
+	switch {
+	case top.owner != nil:
+		mb.key = top.owner.key
+		top.owner.members = append(top.owner.members, mb)
+	case !top.array:
+		top.members = append(top.members, mb)
+	}
+}
+
+// maskHeader masks mb's value, unless it is a placeholder already.
+func (m matchers) maskHeader(mb member, spans []span) []span {
+	if m.done(mb.val) {
+		return spans
+	}
+
+	return append(spans, span{mb.start, mb.end, placeholder("header")})
+}
+
+// headerSpans masks each string Go can bind as a header value under hdr's "headers" member, unless
+// its header name is single and not a credential header, and hdr has one "headers" member.
+func (m matchers) headerSpans(o *object, spans []span) []span {
+	key, oneKey := only(o, "key")
+	_, oneVal := only(o, "value")
+	_, cred := IsCredentialHeader(key.val)
+	for _, mb := range o.members {
+		_, credName := IsCredentialHeader(mb.key)
+		switch {
+		case o.entry && !strings.EqualFold(mb.key, "value"), !o.entry && !o.direct:
+		case o.entry && oneKey && oneVal && !cred, o.direct && count(o.names, mb.key) == 1 && !credName:
+			o.hdr.kept = append(o.hdr.kept, mb)
+		default:
+			spans = m.maskHeader(mb, spans)
+		}
+	}
+	if count(o.names, "headers") != 1 {
+		for _, mb := range o.kept {
+			spans = m.maskHeader(mb, spans)
+		}
+	}
+
+	return spans
+}
+
+// only returns o's member named name when it is the only one and a string.
+func only(o *object, name string) (member, bool) {
+	if count(o.names, name) == 1 {
+		for _, mb := range o.members {
+			if strings.EqualFold(mb.key, name) {
+				return mb, true
+			}
+		}
+	}
+
+	return member{}, false
+}
+
+// count returns how many of names fold to name.
+func count(names []string, name string) int {
+	n := 0
+	for _, k := range names {
+		n += boolInt(strings.EqualFold(k, name))
+	}
+
+	return n
+}
+
+// headerCut returns where the unfinished element or member value of a "headers"
+// member the decoder stopped in starts, or len(s) when it stopped in none.
+func headerCut(s string, before int, stack []*object) int {
+	for i, o := range stack[:len(stack)-1] {
+		if o.direct {
+			return stack[i+1].open
+		}
+	}
+	top := stack[len(stack)-1]
+	rest := strings.TrimLeft(s[before:], " \t\r\n,:")
+	inValue := top.array && top.direct || !top.array && top.wantValue && (top.direct || isHeaders(top.key))
+	if inValue && strings.HasPrefix(rest, `"`) {
+		return len(s) - len(rest)
+	}
+
+	return len(s)
 }
 
 // named reports whether o has a "name" member whose value is a credential name.
@@ -849,9 +952,10 @@ func (m matchers) named(o *object) bool {
 }
 
 func (m matchers) objectSpans(o *object, spans []span) []span {
-	if o == nil {
+	if o.array {
 		return spans
 	}
+	spans = m.headerSpans(o, spans)
 	named := m.named(o)
 	for _, mb := range o.members {
 		if (m.keyEnd.MatchString(mb.key) || named && strings.EqualFold(mb.key, "value")) && !m.done(mb.val) {
@@ -868,10 +972,13 @@ func (m matchers) truncated(s string, before int, stack []*object, spans []span)
 	if len(stack) == 0 {
 		return spans
 	}
+	if c := headerCut(s, before, stack); c < len(s) {
+		spans = append(spans, span{c, len(s), placeholder("header")})
+	}
 	o := stack[len(stack)-1]
 	rest, colon := strings.CutPrefix(strings.TrimLeft(s[before:], " \t\r\n"), ":")
 	rest = strings.TrimLeft(rest, " \t\r\n")
-	if o == nil || !o.wantValue || !colon || !strings.HasPrefix(rest, `"`) {
+	if !o.wantValue || !colon || !strings.HasPrefix(rest, `"`) {
 		return spans
 	}
 	if m.keyEnd.MatchString(o.key) || strings.EqualFold(o.key, "value") && m.named(o) {

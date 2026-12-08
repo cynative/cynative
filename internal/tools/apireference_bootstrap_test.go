@@ -81,7 +81,7 @@ func TestAPIReferenceTargeted_BootstrapRecords(t *testing.T) {
 		rec := sink.recs[i]
 		if rec.CallID != want.call || rec.ParentCallID != "PARENT" || rec.SessionID != "S" || rec.RunID != "R" ||
 			rec.Depth != 1 || rec.Phase != want.phase || rec.Via != audit.ViaAPIReference ||
-			rec.Tool != audit.ToolLookupBootstrap || string(rec.Arguments) != want.args || !rec.RedactArgs ||
+			rec.Tool != audit.ToolLookupBootstrap || string(rec.Arguments) != want.args ||
 			rec.Decision != want.decision || rec.Outcome != want.outcome || rec.Result != want.result ||
 			rec.Route != "" {
 			t.Errorf("record %d = %+v", i, rec)
