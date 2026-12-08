@@ -18,8 +18,51 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 	// JSON escape so that the object no longer parses.
 	objects := rule{fn: credentialMatchers().objects}
 	r.rules = ruleSet(signedJSON, signed, objects)
+	for i, ru := range r.rules {
+		if ru.re != nil && !strings.Contains(ru.repl, "$") {
+			r.rules[i] = rule{keywords: ru.keywords, fn: wholeEscapes(ru.re, ru.repl)}
+		}
+	}
 
 	return r
+}
+
+// wholeEscapes replaces each match of re with repl. A match that starts inside
+// a JSON \uXXXX escape is replaced from the escape's backslash, so the text
+// stays valid JSON and the escaped character goes with the match.
+func wholeEscapes(re *regexp.Regexp, repl string) func(string) string {
+	return func(s string) string {
+		var b strings.Builder
+		kept := 0
+		for _, m := range re.FindAllStringIndex(s, -1) {
+			b.WriteString(s[kept:max(kept, escapeStart(s, m[0]))])
+			b.WriteString(repl)
+			kept = m[1]
+		}
+		b.WriteString(s[kept:])
+
+		return b.String()
+	}
+}
+
+// escapeStart returns the backslash offset of a \uXXXX escape whose hex digits
+// contain at, or at itself.
+func escapeStart(s string, at int) int {
+	const hexDigits = 4
+	for p := at - 1; p >= 0 && p >= at-hexDigits; p-- {
+		if s[p] == 'u' {
+			if run := p - len(strings.TrimRight(s[:p], `\`)); run&1 == 1 {
+				return p - 1
+			}
+
+			return at
+		}
+		if _, ok := hexNibble(s[p]); !ok {
+			return at
+		}
+	}
+
+	return at
 }
 
 const signedLocationMarker = " [redacted Location data]"

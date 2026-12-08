@@ -368,7 +368,7 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 	cases := map[string][2]string{
 		"header": {
 			`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1secret"}]}`,
-			`{"x":"\u002[REDACTED:jwt]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
+			`{"x":"[REDACTED:jwt]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
 		},
 		"marker-shaped header": {
 			`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`,
@@ -376,13 +376,43 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 		},
 		"credential field": {
 			`{"x":"\u002eyJfoo.eyJbar","password":"v1secret"}`,
-			`{"x":"\u002[REDACTED:jwt]","password":"[REDACTED:credential-field]"}`,
+			`{"x":"[REDACTED:jwt]","password":"[REDACTED:credential-field]"}`,
 		},
 	}
 	for name, values := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			assertMCPRedaction(t, r.Redact, values[0], values[1])
+		})
+	}
+}
+
+// A content rule match that starts inside a JSON \uXXXX escape replaces the
+// whole escape, so valid JSON arguments stay valid JSON.
+func TestMCP_MatchInsideEscape(t *testing.T) {
+	t.Parallel()
+
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	cases := map[string][2]string{
+		"jwt":     {`{"x":"a\u002eyJfoo.eyJbar"}`, `{"x":"a[REDACTED:jwt]"}`},
+		"aws key": {`{"x":"\u004AKIAABCDEFGHIJKLMNOP"}`, `{"x":"[REDACTED:aws-access-key-id]"}`},
+		"two matches": {
+			`{"x":"\u002eyJa.eyJb \u002eyJc.eyJd"}`,
+			`{"x":"[REDACTED:jwt] [REDACTED:jwt]"}`,
+		},
+		"escaped backslash": {`{"x":"\\u002eyJfoo.eyJbar"}`, `{"x":"[REDACTED:jwt]"}`},
+		"even backslashes":  {`{"x":"\\\\u002eyJfoo.eyJbar"}`, `{"x":"\\\\u002[REDACTED:jwt]"}`},
+		"no backslash":      {`{"x":"u002eyJfoo.eyJbar"}`, `{"x":"u002[REDACTED:jwt]"}`},
+		"not hex":           {`{"x":"\\u0zeyJa.eyJb"}`, `{"x":"\\u0z[REDACTED:jwt]"}`},
+		"far from u":        {`\u0000eyJa.eyJb`, `\u0000[REDACTED:jwt]`},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertMCPRedaction(t, r.Redact, values[0], values[1])
+			if json.Valid([]byte(values[0])) && !json.Valid([]byte(values[1])) {
+				t.Fatalf("output %q is not valid JSON", values[1])
+			}
 		})
 	}
 }

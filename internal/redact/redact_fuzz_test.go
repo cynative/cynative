@@ -118,6 +118,7 @@ func FuzzRedact(f *testing.F) {
 	f.Add("codeload.github.com:443/a?x y")
 	f.Add(`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1"}]}`)
 	f.Add(`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`)
+	f.Add(`{"x":"\u004AKIAABCDEFGHIJKLMNOP \\\\u002eyJa.eyJb \\u0zeyJc.eyJd"} \u0000eyJe.eyJf`)
 
 	r := redact.New()
 	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
