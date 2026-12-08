@@ -20,9 +20,16 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 	return r
 }
 
-// redactSignedJSONURLs cuts the query and fragment from each JSON string that parses as a URL on a
-// signed host. The text scan stops at a space, which [url.Parse] accepts in a path or query.
+const signedLocationMarker = " [redacted Location data]"
+
+// redactSignedJSONURLs cuts the query and fragment from signed URLs in the whole
+// input or in individual JSON strings. The text scan stops at a space, which
+// [url.Parse] accepts in a path or query.
 func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
+	if cut, root := signedURLCut(s, isSignedHost); cut >= 0 {
+		return s[:cut] + root + signedLocationMarker
+	}
+
 	var spans []span
 
 	jsonStarts(s, `{["`, func(start int) (int, bool) {
@@ -43,7 +50,7 @@ func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
 			end := start + int(dec.InputOffset()) - 1
 			d, raw := decodeJSONString(s[q:end])
 			if cut, root := signedURLCut(d, isSignedHost); cut >= 0 {
-				spans = append(spans, span{q + raw[cut], end, escapeJSON(root + " [redacted Location data]")})
+				spans = append(spans, span{q + raw[cut], end, escapeJSON(root + signedLocationMarker)})
 			}
 		}
 	})
@@ -81,8 +88,14 @@ func redactSignedLocation(s string, isSignedHost func(string) bool) string {
 		}
 		if cut, root := signedLocationCut(s[start:end], isSignedHost); cut >= 0 {
 			out.WriteString(s[kept : start+cut])
-			out.WriteString(root + " [redacted Location data]")
+			out.WriteString(root + signedLocationMarker)
 			kept = end
+			if end < len(s) && s[end] == '"' {
+				// An odd run ends with the backslash that escapes the quote.
+				part := s[start:end]
+				backslashes := len(part) - len(strings.TrimRight(part, `\`))
+				kept -= backslashes & 1
+			}
 		}
 		start = end + 1
 	}

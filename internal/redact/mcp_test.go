@@ -74,8 +74,8 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 			`https://other.example/?next=` + raw,
 			`https://other.example/?next=` + safe,
 		},
-		"multiple":        {raw + " then " + raw, safe + " then " + safe},
-		"raw punctuation": {base + "?unknown=abc(def)'ghi#fixture-fragment", safe},
+		"whole URL with trailing text": {raw + " then " + raw, safe},
+		"raw punctuation":              {base + "?unknown=abc(def)'ghi#fixture-fragment", safe},
 		"scheme relative": {
 			"//abc.blob.core.windows.net/path#fixture-fragment",
 			"//abc.blob.core.windows.net/path [redacted Location data]",
@@ -179,7 +179,10 @@ func TestMCP_NormalizedSignedHostRedaction(t *testing.T) {
 			"Ask codeload.github.com for help? then continue",
 			"Ask codeload.github.com for help? then continue",
 		},
-		"caller marker": {path + "?zzq=before" + hidden + " fixture-after", path + hidden + hidden + " fixture-after"},
+		"caller marker": {
+			"see " + path + "?zzq=before" + hidden + " fixture-after",
+			"see " + path + hidden + hidden + " fixture-after",
+		},
 		"delimiters on either side of a host": {
 			"?# " + path + "%23first?second https://release-assets.githubusercontent.com/?third",
 			"?# " + path + hidden + " https://release-assets.githubusercontent.com/" + hidden,
@@ -221,11 +224,14 @@ func TestMCP_SignedLocationCutBounds(t *testing.T) {
 
 	cases := map[string][2]string{
 		"audit arguments": {note + "?" + auditTail, note + "/" + hidden + auditTail},
-		"two signed URLs": {path + "?zzq=first " + release + "#second", safe + " " + release + hidden},
-		"CRLF headers":    {blob + "?zzq=first" + headers, blob + hidden + headers},
-		"Azure nextLink":  {page, page},
-		"encoded stops":   {path + "%3Fzzq=one%22two%20three%0Afour%3Cfive%3Esix%7Fseven tail", safe + " tail"},
-		"no stop byte":    {path + "?zzq=no-stop#fixture-fragment", safe},
+		"two signed URLs": {
+			"see " + path + "?zzq=first " + release + "#second",
+			"see " + safe + " " + release + hidden,
+		},
+		"CRLF headers":   {blob + "?zzq=first" + headers, blob + hidden + headers},
+		"Azure nextLink": {page, page},
+		"encoded stops":  {path + "%3Fzzq=one%22two%20three%0Afour%3Cfive%3Esix%7Fseven tail", safe + " tail"},
+		"no stop byte":   {path + "?zzq=no-stop#fixture-fragment", safe},
 	}
 	for name, values := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -245,7 +251,42 @@ func TestMCP_SignedLocationRawStopBytes(t *testing.T) {
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
 	for i := range len(stops) {
 		tail := stops[i:i+1] + "tail"
-		assertMCPRedaction(t, r.Redact, path+"?zzq=fixture"+tail, path+hidden+tail)
+		assertMCPRedaction(t, r.Redact, "see "+path+"?zzq=fixture"+tail, "see "+path+hidden+tail)
+	}
+}
+
+const (
+	signedQueryEscapedSpace = `{"url":"https://codeload.github.com/a?label=demo\u0020extra&token=fixture-opaque"}`
+	signedQueryEscapedQuote = `{"body":"see https://codeload.github.com/a\u0020b?note=x\"tail","headers":[` +
+		`{"key":"Authorization","value":"fixture-opaque"}]}`
+	signedQueryClosingQuote = `{"body":"see https://codeload.github.com/a\u0020b?note=x\\","headers":[` +
+		`{"key":"Authorization","value":"fixture-opaque"}]}`
+)
+
+func TestMCP_SignedURLJSONEscapes(t *testing.T) {
+	t.Parallel()
+
+	const redactedHeaders = `","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	cases := map[string][2]string{
+		"escaped space in query": {
+			signedQueryEscapedSpace,
+			`{"url":"https://codeload.github.com/a [redacted Location data]"}`,
+		},
+		"escaped quote after query": {
+			signedQueryEscapedQuote,
+			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]\"tail` + redactedHeaders,
+		},
+		"closing quote after escaped backslash": {
+			signedQueryClosingQuote,
+			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]` + redactedHeaders,
+		},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertMCPRedaction(t, r.Redact, values[0], values[1])
+		})
 	}
 }
 

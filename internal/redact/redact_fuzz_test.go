@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 )
 
@@ -106,8 +107,13 @@ func FuzzRedact(f *testing.F) {
 	f.Add("https://u:p@h/x?a@b //c@d https:/e@f HTTPS:\\\\g:h@i x/j@k ssh:/l@m mailto:n@o git@p:q/r")
 	f.Add(`{"u":"https:\/\/u:p@h\/x","v":"//a:b\u0040c","w":"\/\/d@e"} "https://f@g" <//h@i>`)
 	f.Add("https://u:p\tq@codeload.github.com:443?token=x https://codeload.github.com#y")
+	f.Add(signedQueryEscapedSpace)
+	f.Add(signedQueryEscapedQuote)
+	f.Add(signedQueryClosingQuote)
+	f.Add("see https://codeload.github.com/a?note=x then https://codeload.github.com/b#y")
 
 	r := redact.New()
+	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
 	f.Fuzz(func(t *testing.T, s string) {
 		got := r.Redact(s)
 		if again := r.Redact(got); again != got {
@@ -121,6 +127,11 @@ func FuzzRedact(f *testing.F) {
 		}
 		if strings.Contains(s, pat) && !strings.Contains(got, "[REDACTED:") {
 			t.Fatalf("classic GitHub PAT matched but left no placeholder: %q", got)
+		}
+
+		got = mcp.Redact(s)
+		if again := mcp.Redact(got); again != got {
+			t.Fatalf("MCP Redact is not idempotent: first=%q second=%q", got, again)
 		}
 	})
 }
