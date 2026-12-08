@@ -316,7 +316,7 @@ func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newI
 			SessionID: scope.SessionID, RunID: scope.RunID, CallID: callID, Depth: scope.Depth,
 			ParentCallID: scope.CallID, Origin: scope.Origin, Phase: audit.PhaseAttempt,
 			Via: audit.ViaCodeExecution, Tool: name,
-			Arguments: audit.RawArgs(argsJSON), RedactArgs: true,
+			Arguments: audit.RawArgs(argsJSON),
 		}
 		if err := sink.Log(attempt); err != nil {
 			if hasFatal {

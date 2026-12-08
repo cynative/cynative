@@ -276,11 +276,6 @@ func TestDispatch_OrchestrationRedactsArgs(t *testing.T) {
 	if _, _, err := a.dispatch(context.Background(), rs, dispatchTC("write_todos", `{"todos":[]}`)); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-	for _, r := range sink.recs {
-		if !r.RedactArgs {
-			t.Errorf("ungated orchestration record must set RedactArgs: %+v", r)
-		}
-	}
 	if got := sink.recs[1].Decision; got != audit.DecisionUngated {
 		t.Errorf("orchestration decision: got %q want ungated", got)
 	}
@@ -444,11 +439,6 @@ func assertUngatedRecords(t *testing.T, recs []audit.Record, outcome, result str
 
 	if len(recs) != 2 {
 		t.Fatalf("want 2 records, got %d", len(recs))
-	}
-	for _, r := range recs {
-		if !r.RedactArgs {
-			t.Errorf("ungated I/O record must set RedactArgs: %+v", r)
-		}
 	}
 	if r := recs[1]; r.Decision != audit.DecisionUngated || r.Outcome != outcome || r.Result != result {
 		t.Errorf("result record: %+v", r)

@@ -103,7 +103,8 @@ func invokeLocation(
 ) (string, string, error) {
 	var log bytes.Buffer
 	reply, _, err := toolcall.Invoke(ctx, toolcall.Invocation{
-		Sink: audit.New(&log, audit.WithTextRedactor(r.Redact)), Name: "http_request",
+		Sink: audit.New(&log, audit.WithTextRedactor(r.Redact), audit.WithArgumentRedactor(r.Redact)),
+		Name: "http_request",
 		Args: args, Delegated: true, Redact: r.Redact, ScopedRun: run, ReplySuffix: suffix,
 	})
 	return reply, log.String(), err

@@ -43,7 +43,7 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 
 			return nil
 		}),
-		Scope: scope, Name: "http_request", Args: `{"token":"fixture-private"}`, RedactArgs: true, Delegated: true,
+		Scope: scope, Name: "http_request", Args: `{"token":"fixture-private"}`, Delegated: true,
 		Redact: strings.NewReplacer(secret, "[redacted]", "suffix-value", "[redacted]").Replace,
 		Tool: testTool(func(ctx context.Context, args string) (string, error) {
 			phases = append(phases, "run")
@@ -82,8 +82,8 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 	}
 	for _, rec := range records {
 		if rec.Origin != scope.Origin || rec.SessionID != scope.SessionID || rec.RunID != scope.RunID ||
-			rec.CallID != scope.CallID || !rec.RedactArgs {
-			t.Fatalf("record does not preserve scope and argument policy: %+v", rec)
+			rec.CallID != scope.CallID {
+			t.Fatalf("record does not preserve scope: %+v", rec)
 		}
 	}
 	wire, err := json.Marshal(records[0])

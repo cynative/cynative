@@ -96,7 +96,7 @@ func invokeMCPTool(t *testing.T, sink *refSink, tool schema.InvokableTool, args 
 	scope := audit.Scope{SessionID: "S", RunID: "R", CallID: "outer", Origin: "mcp"}
 	name := tool.Info().Name
 	_, outcome, err := toolcall.Invoke(ctx, toolcall.Invocation{
-		Sink: sink, Scope: scope, Tool: tool, Name: name, Args: args, RedactArgs: true, Delegated: true,
+		Sink: sink, Scope: scope, Tool: tool, Name: name, Args: args, Delegated: true,
 	})
 	if err != nil || len(sink.recs) < 2 {
 		t.Fatalf("Invoke = %v; records = %+v", err, sink.recs)

@@ -60,12 +60,6 @@ type Record struct {
 	// result (RouteDirect or RouteProxy); empty when the request was rejected
 	// before selection or the record is not an http_request result.
 	Route string `json:"route,omitempty"`
-	// RedactArgs requests redaction of Arguments before logging. It is set for
-	// calls whose arguments were never shown at an approval prompt (inner
-	// MCP calls, inner code_execution calls, ungated orchestration tools, unknown tools), so a
-	// secret-shaped value a script or the model copied from earlier output is not
-	// persisted verbatim. Not serialized.
-	RedactArgs bool `json:"-"`
 	// AdmissionContext carries the caller's context for a delegated outer attempt.
 	AdmissionContext context.Context `json:"-"`
 	// Facts carries typed observations for sinks that project records.
@@ -127,6 +121,7 @@ type Logger struct {
 	w             io.Writer
 	clock         func() time.Time
 	redactText    func(string) string
+	redactArgs    func(string) string
 	marshal       func(any) ([]byte, error)
 	project       func(Record) Record
 	startAppend   AppendSettlement
@@ -161,13 +156,18 @@ func WithAppendSettlement(start AppendSettlement, timeout time.Duration) Option 
 	}
 }
 
-// WithTextRedactor sets the redactor for results and arguments marked for redaction.
+// WithTextRedactor sets the redactor for results.
 func WithTextRedactor(redact func(string) string) Option {
 	return func(l *Logger) {
 		if redact != nil {
 			l.redactText = redact
 		}
 	}
+}
+
+// WithArgumentRedactor sets the redactor for arguments of records that no projection rewrites.
+func WithArgumentRedactor(redact func(string) string) Option {
+	return func(l *Logger) { l.redactArgs = redact }
 }
 
 // WithProjection transforms each record before text redaction and marshaling.
@@ -224,6 +224,7 @@ func New(w io.Writer, opts ...Option) *Logger {
 		w:          w,
 		clock:      time.Now,
 		redactText: redact.New().Redact,
+		redactArgs: redact.New().Redact,
 		marshal:    json.Marshal,
 	}
 	for _, o := range opts {
@@ -268,16 +269,10 @@ func (l *Logger) append(rec Record) error {
 	rec.Agent = l.agent
 	if l.project != nil {
 		rec = l.project(rec)
+	} else {
+		rec.Arguments = RawArgs(l.redactArgs(string(rec.Arguments)))
 	}
 	rec.Result = l.redactText(rec.Result)
-	// Approval-gated I/O arguments are verbatim — the operator saw and approved them
-	// at the prompt. Everything else (inner code_execution calls, ungated
-	// orchestration tools, unknown tools) was never approval-shown, so a resolved
-	// secret a script or the model copied into the call — e.g. a signed redirect URL
-	// or evidence lifted from prior output — must be scrubbed from its arguments.
-	if rec.RedactArgs {
-		rec.Arguments = RawArgs(l.redactText(string(rec.Arguments)))
-	}
 
 	line, err := l.marshal(rec)
 	if err != nil {

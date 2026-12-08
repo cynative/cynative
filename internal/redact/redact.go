@@ -7,6 +7,7 @@ package redact
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -15,10 +16,9 @@ import (
 // Build one with New; it holds compiled regexes and is safe for concurrent use
 // (Redact/RedactHeader/RedactTrailer/RedactPreservingLocation only read them).
 type Redactor struct {
-	rules      []rule
-	headerDeny map[string]struct{}
-	locDump    *regexp.Regexp
-	locJSON    *regexp.Regexp
+	rules   []rule
+	locDump *regexp.Regexp
+	locJSON *regexp.Regexp
 	// marks is a run of placeholders, which the encoded pass aligns on.
 	marks *regexp.Regexp
 	// rounds bounds how many rounds Redact runs, counting the one that changes
@@ -27,11 +27,10 @@ type Redactor struct {
 	mcp    bool
 }
 
-// New builds a Redactor with the production rule set and header denylist.
+// New builds a Redactor with the production rule set.
 func New() *Redactor {
 	return &Redactor{
-		rules:      append(contentRules(), credentialRules()...),
-		headerDeny: denylistedHeaders(),
+		rules: ruleSet(),
 		// Location header in the two serialized forms cynative produces: an
 		// httputil.DumpResponse line ("Location: <url>") and a JSON-marshaled
 		// http.Header field ("Location":["<url>"]). The value is captured so it can
@@ -42,9 +41,14 @@ func New() *Redactor {
 		// URL) is still redacted rather than preserved.
 		locDump: regexp.MustCompile(`(?im)^(location:[ \t]*)((?:https?://|//|/)\S*)`),
 		locJSON: regexp.MustCompile(`(?i)("location"\s*:\s*\[\s*")((?:https?://|//|/)[^"]*)(")`),
-		marks:   regexp.MustCompile(`(?:\[REDACTED:[a-z0-9-]+\])+`),
+		marks:   regexp.MustCompile(`(?:\[REDACTED:[a-z0-9-]+\]|redacted-userinfo@)+`),
 		rounds:  maxRounds,
 	}
+}
+
+// ruleSet returns the production rules in order, with extra after the userinfo rule.
+func ruleSet(extra ...rule) []rule {
+	return slices.Concat([]rule{{keywords: []string{"@"}, fn: userinfo}}, extra, contentRules(), credentialRules())
 }
 
 // maxNesting bounds how many levels of JSON-encoded strings Redact reads into.
@@ -186,9 +190,7 @@ func (r *Redactor) redactFields(h http.Header, exemptLocation bool) {
 		// Normalize '_' to '-' for the denylist lookup: a Rack-style backend folds an
 		// underscore credential header (e.g. Private_Token) onto the hyphenated name,
 		// matching the request-side rejection — so its response form must blank too.
-		// Re-canonicalize after the swap so the '-' separators title-case to the
-		// canonical denylist keys (Private_token -> Private-token -> Private-Token).
-		if _, deny := r.headerDeny[http.CanonicalHeaderKey(strings.ReplaceAll(canon, "_", "-"))]; deny {
+		if _, deny := IsCredentialHeader(canon); deny {
 			for i := range vals {
 				vals[i] = "[REDACTED:header]"
 			}

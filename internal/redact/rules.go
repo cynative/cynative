@@ -1,6 +1,10 @@
 package redact
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 // placeholder renders a type-labeled redaction marker.
 func placeholder(label string) string { return "[REDACTED:" + label + "]" }
@@ -94,6 +98,32 @@ func contentRules() []rule {
 	}
 }
 
+// Every multi-word name takes an optional '_' or '-' between words, so snake_case
+// (secret_access_key), kebab-case (api-key), Pascal/camelCase (SecretAccessKey,
+// accessToken) and the no-separator apikey all match under the (?i:) flag. Single words (secret/password) stay literal.
+// `(?:[a-z0-9]+_)+token` catches the whole snake_case "*_token" family GitLab
+// returns to owners/admins — including MULTI-component names (runners_token,
+// registration_token, incoming_email_token, …) that a single-component pattern
+// would miss — which the bare `token` alternative alone would not match.
+const credName = `access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key|(?:[a-z0-9]+_)+token|token` //nolint:lll // single indivisible alternation
+
+// keyEnd is a JSON key or variable name that ENDS in a credential word, so
+// DB_PASSWORD, webhookSecret and stripeApiKey match the way the YAML and env
+// rules already allow. Bare "token" takes no prefix: nextPageToken, pageToken
+// and NextToken are pagination cursors the model has to send back.
+const keyEnd = `[\w.-]*(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key)|(?:[a-z0-9]+_)+token|token`
+
+// flagArg is a command-line flag whose name ends in a credential word
+// (--token, --db-password, --api-key, ...), with any hyphenated prefix. Unlike
+// keyEnd it lets "token" take a prefix: a --page-token in a workload's args is
+// configuration, not a cursor the model sends back, so redacting it costs little.
+const flagArg = `--[\w-]*(?i:token|password|passwd|passphrase|secret|api[-_]?key|secret[-_]?access[-_]?key|private[-_]?key|bearer)`
+
+// credentialMatchers builds the structural passes over the credential vocabulary.
+func credentialMatchers() matchers {
+	return newMatchers(credName, keyEnd, flagArg)
+}
+
 // credentialRules returns value-substitution rules: a credential-named JSON/XML
 // field, a name/value pair whose name is a credential, a credential flag in a
 // command array, or a signing query param keeps its key/param and gets its
@@ -101,14 +131,6 @@ func contentRules() []rule {
 // the regexes left, so a second Redact reads the same structure; FuzzRedact checks
 // that it changes nothing.
 func credentialRules() []rule {
-	// Every multi-word name takes an optional '_' or '-' between words, so snake_case
-	// (secret_access_key), kebab-case (api-key), Pascal/camelCase (SecretAccessKey,
-	// accessToken) and the no-separator apikey all match under the (?i:) flag. Single words (secret/password) stay literal.
-	// `(?:[a-z0-9]+_)+token` catches the whole snake_case "*_token" family GitLab
-	// returns to owners/admins — including MULTI-component names (runners_token,
-	// registration_token, incoming_email_token, …) that a single-component pattern
-	// would miss — which the bare `token` alternative alone would not match.
-	const credName = `access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key|(?:[a-z0-9]+_)+token|token` //nolint:lll // single indivisible alternation
 	// signingValue is a signing or session query param value: up to '&', a quote
 	// or whitespace, where a backslash is taken only together with the character
 	// after it. A backslash before a character that ends the value, or at the end
@@ -116,16 +138,6 @@ func credentialRules() []rule {
 	// backslash, and a value that is only that backslash does not match. Taking
 	// the backslash of a JSON \" would let the quote end the string (#410).
 	const signingValue = `(?:[^&"'\s\\]|\\[^&"'\s])+`
-	// keyEnd is a JSON key or variable name that ENDS in a credential word, so
-	// DB_PASSWORD, webhookSecret and stripeApiKey match the way the YAML and env
-	// rules already allow. Bare "token" takes no prefix: nextPageToken, pageToken
-	// and NextToken are pagination cursors the model has to send back.
-	const keyEnd = `[\w.-]*(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key)|(?:[a-z0-9]+_)+token|token`
-	// flagArg is a command-line flag whose name ends in a credential word
-	// (--token, --db-password, --api-key, ...), with any hyphenated prefix. Unlike
-	// keyEnd it lets "token" take a prefix: a --page-token in a workload's args is
-	// configuration, not a cursor the model sends back, so redacting it costs little.
-	const flagArg = `--[\w-]*(?i:token|password|passwd|passphrase|secret|api[-_]?key|secret[-_]?access[-_]?key|private[-_]?key|bearer)`
 	// jsonValue is the body of a JSON string, consuming any escape (a backslash
 	// before a newline too) so the value isn't cut short; jsonEnd closes it or, for
 	// a value truncated at the content cap, takes the end of content after an
@@ -139,7 +151,7 @@ func credentialRules() []rule {
 		jsonFields = `(?:\s*,\s*"` + jsonValue + `"\s*:\s*(?:"` + jsonValue + `"|[\w.+-]+))*?`
 	)
 
-	m := newMatchers(credName, keyEnd, flagArg)
+	m := credentialMatchers()
 
 	return []rule{
 		// YAML name/value pairs ("- name: DB_PASSWORD" with a "value:" sibling, in either
@@ -221,18 +233,38 @@ func credentialRules() []rule {
 	}
 }
 
-// denylistedHeaders are response headers whose value is replaced wholesale
-// (they carry credential material, not data the model needs to read).
-func denylistedHeaders() map[string]struct{} {
-	return map[string]struct{}{
-		"Set-Cookie":                   {},
-		"Authorization":                {},
-		"Proxy-Authorization":          {},
-		"X-Amz-Security-Token":         {},
-		"X-Ms-Authorization-Auxiliary": {},
-		"Private-Token":                {},
-		"Job-Token":                    {},
-		"Deploy-Token":                 {},
-		"X-Gitlab-Static-Object-Token": {},
+// credentialHeaderNames are the credential headers, in canonical form. The
+// request-side reject in internal/auth refuses them and RedactHeader masks them.
+//
+//nolint:gochecknoglobals // immutable credential-name list.
+var credentialHeaderNames = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"X-Http-Authorization", // Rails authorization fallback (X-HTTP_AUTHORIZATION / X_HTTP_AUTHORIZATION).
+	"X-Ms-Authorization-Auxiliary",
+	"Private-Token",
+	"Job-Token",
+	"Deploy-Token",                 // GitLab package/registry deploy-token credential.
+	"X-Gitlab-Static-Object-Token", // GitLab private archive/blob static-object credential.
+	"Cookie",                       // e.g. GitLab's _gitlab_session, a documented API session credential.
+	"Set-Cookie",
+	"X-Amz-Security-Token",
+}
+
+// CredentialHeaders returns a copy of the credential header names in canonical form.
+func CredentialHeaders() []string {
+	return slices.Clone(credentialHeaderNames)
+}
+
+// IsCredentialHeader returns name's canonical form if it is a credential header, folding case and
+// '_' to '-' as Rack-style backends do.
+func IsCredentialHeader(name string) (string, bool) {
+	name = strings.ReplaceAll(name, "_", "-")
+	for _, h := range credentialHeaderNames {
+		if strings.EqualFold(name, h) {
+			return h, true
+		}
 	}
+
+	return "", false
 }

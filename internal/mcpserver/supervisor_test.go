@@ -680,6 +680,7 @@ func testMarshalFailure(t *testing.T) {
 		t.Error("marshal failure reached the writer")
 		return len(p), nil
 	}), audit.WithAppendSettlement(f.gate.StartAppend, mcpserver.AuditAppendTimeout),
+		audit.WithProjection(func(r audit.Record) audit.Record { return r }),
 		audit.WithTextRedactor(func(text string) string {
 			close(entered)
 			<-release

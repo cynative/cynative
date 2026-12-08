@@ -443,6 +443,8 @@ class ProviderSpec:
                         target cannot drive both; and the cases that pin a WRONG target
                         arity need their own value per case, not per mode. Empty for a
                         provider whose modes share one target.
+    selftest_messages:  optional ((case_name, message), ...): the exact output each named
+                        case must print, so a case pins why it failed, not only its code.
     lookup_targets:     optional (calls, target) -> list of LookupTarget, the targets a
                         lookup_read may be bound to (rule (a), condition 6). None binds
                         nothing, so a successful lookup read exits 4 and a denied one is a
@@ -467,6 +469,7 @@ class ProviderSpec:
     lookup_targets: "Callable[[list, str], list] | None" = None
     selftest_target: str = ""
     selftest_targets: tuple = ()
+    selftest_messages: tuple = ()
     selftest_cases: tuple = ()
 
 
@@ -2422,8 +2425,8 @@ def _cred_blobs(records, raw_lines):
 def credential_prepass(records, raw_lines, live_secrets_path):
     """Fail closed (4) when known live credential bytes or production-recognized
     credential material appear in the recorded audit. Runs before every mode assertion,
-    over both `arguments` (written verbatim for approval-gated I/O) and `result`
-    (redacted at source) of every record, plus the raw physical bytes. Three value-based
+    over both `arguments` (always sanitized at source, but only for the shapes the
+    redactor knows) and `result` (redacted at source) of every record, plus the raw physical bytes. Three value-based
     classes: class-1 exact live-secret values (literal AND percent-encoded); class-2
     whole-content secret shapes; class-3 positional credential fields and signing/session
     params. Every string is scanned in both its literal and its percent-decoded form, so
@@ -2540,21 +2543,21 @@ def _dump_names(provider):
 
 
 def _run_case(provider, mode, path, target, rest):
-    """Run one selftest case through main() in-process, returning its exit code. Mirrors
+    """Run one selftest case through main() in-process, returning its exit code and output. Mirrors
     the entrypoint's runtime guard so a hook that raises maps to 4, never to Python's
     default 1."""
     import io
     argv = ["x", provider, mode, path, target] + list(rest)
     old_argv, old_out = sys.argv, sys.stdout
     sys.argv = argv
-    sys.stdout = io.StringIO()
+    out = sys.stdout = io.StringIO()
     try:
         main(argv)
-        return 0
+        return 0, out.getvalue()
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else 1
+        return (e.code if isinstance(e.code, int) else 1), out.getvalue()
     except BaseException:  # noqa: BLE001 - a hook crash is fatal, as the entrypoint guard would make it.
-        return 4
+        return 4, out.getvalue()
     finally:
         sys.argv, sys.stdout = old_argv, old_out
 
@@ -2566,6 +2569,7 @@ def _provider_selftest(provider):
     failures = 0
     observed = []
     targets = dict(spec.selftest_targets)
+    messages = dict(spec.selftest_messages)
     for name, want, mode, lines, *rest in spec.selftest_cases:
         tmpdir = None
         if lines is None:
@@ -2586,7 +2590,7 @@ def _provider_selftest(provider):
                 fh.write("\n".join(lines) + "\n")
         observed.append("%s %d" % (name, want))
         try:
-            got = _run_case(provider, mode, path, targets.get(name, spec.selftest_target), rest)
+            got, out = _run_case(provider, mode, path, targets.get(name, spec.selftest_target), rest)
         finally:
             if tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
@@ -2595,6 +2599,9 @@ def _provider_selftest(provider):
         if got != want:
             failures += 1
             print("selftest FAIL %s: want %d got %d" % (name, want, got))
+        elif name in messages and out != messages[name] + "\n":
+            failures += 1
+            print("selftest FAIL %s: output %r, want %r" % (name, out, messages[name]))
     names_file = os.path.join(_testdata_dir(), "%s.names.txt" % provider)
     if os.path.exists(names_file):
         with open(names_file) as f:

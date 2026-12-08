@@ -330,9 +330,9 @@ PYEOF
 # values from SECRET_FILE and the class-2/class-3 secret-shape families, plus
 # meta.txt naming only the suite and the collected filenames - never secret bytes.
 #
-# Deliberately does NOT copy *.audit.log. http_request ARGUMENTS are written
-# verbatim for approval-gated I/O (RedactArgs is false for them), so on a
-# credential-prepass 4 the audit is known to contain a credential in `arguments`;
+# Deliberately does NOT copy *.audit.log. Tool ARGUMENTS are sanitized only for
+# the shapes the redactor knows, so on a credential-prepass 4 the audit is known
+# to contain a credential in `arguments`;
 # publishing it would leak exactly what cynative#56 detects. The raw evidence stays
 # only in the private WORKDIR (preserved today by each suite's *_KEEP_WORKDIR knob).
 #
