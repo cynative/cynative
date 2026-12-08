@@ -266,8 +266,8 @@ func TestMCP_ValidatedArgumentsReachLookupAndAuditUnchanged(t *testing.T) {
 		t.Fatalf("audit recorded %d events, want 2", len(sink.recs))
 	}
 	for _, rec := range sink.recs {
-		if string(rec.Arguments) != raw || !rec.RedactArgs {
-			t.Errorf("audit arguments = %q, redact = %t", rec.Arguments, rec.RedactArgs)
+		if string(rec.Arguments) != raw {
+			t.Errorf("audit arguments = %q", rec.Arguments)
 		}
 	}
 	if outcome.Decision != audit.DecisionUnprompted || !strings.Contains(outcome.Result, "fixture selector failed") {

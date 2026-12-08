@@ -901,6 +901,11 @@ func TestRejectModelSuppliedCredential_GitLabHeaders(t *testing.T) {
 		// Rails authorization fallbacks (X-HTTP_AUTHORIZATION / X_HTTP_AUTHORIZATION).
 		"X-HTTP_AUTHORIZATION": "Bearer smuggled",
 		"X_HTTP_AUTHORIZATION": "Bearer smuggled",
+		// The shared redact list also names these two.
+		"Set-Cookie":           "fixture-opaque",
+		"set_cookie":           "fixture-opaque",
+		"X-Amz-Security-Token": "fixture-opaque",
+		"X_Amz_Security_Token": "fixture-opaque",
 	}
 	for h, v := range headers {
 		t.Run(h, func(t *testing.T) {
@@ -914,6 +919,20 @@ func TestRejectModelSuppliedCredential_GitLabHeaders(t *testing.T) {
 				t.Fatalf("header %q: want ErrModelSuppliedCredential, got %v", h, err)
 			}
 		})
+	}
+}
+
+// TestRejectModelSuppliedCredential_NamesCanonicalHeader pins that the rejection
+// names the canonical header, not the spelling the model sent.
+func TestRejectModelSuppliedCredential_NamesCanonicalHeader(t *testing.T) {
+	t.Parallel()
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://gitlab.com/api/v4/user", nil)
+	req.Header["x_amz_security_token"] = []string{"fixture-opaque"}
+	err := rejectModelSuppliedCredential(req, "gitlab")
+	want := ": X-Amz-Security-Token header present (provider gitlab)"
+	if !errors.Is(err, ErrModelSuppliedCredential) || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("err = %v, want suffix %q", err, want)
 	}
 }
 

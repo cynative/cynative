@@ -131,7 +131,7 @@ func TestLogger_Log_MarshalError_WrapsErrLog(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	l := audit.New(&buf)
+	l := audit.New(&buf, audit.WithProjection(func(r audit.Record) audit.Record { return r }))
 	// An invalid json.RawMessage makes json.Marshal of the Record fail.
 	err := l.Log(audit.Record{ //nolint:exhaustruct // only Arguments matters here.
 		Tool: "x", Phase: audit.PhaseAttempt, Arguments: json.RawMessage("{bad"),
@@ -156,37 +156,33 @@ func TestNew_NilOptionsKeepDefaults(t *testing.T) {
 	}
 }
 
-func TestLogger_Log_RedactsArgumentsWhenRequested(t *testing.T) {
+func TestLogger_Log_SanitizesArguments(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
-	l := audit.New(&buf, audit.WithRedactor(fixedRedactor{}))
-
-	// RedactArgs set (inner code_execution / ungated / unknown call): arguments are
-	// redacted because they were never shown at an approval prompt.
-	if err := l.Log(audit.Record{ //nolint:exhaustruct // Logger stamps the rest.
-		Tool: "http_request", Phase: audit.PhaseAttempt, Via: audit.ViaCodeExecution,
-		Arguments: json.RawMessage(`{"url":"https://x?sig=SECRET"}`), RedactArgs: true,
-	}); err != nil {
-		t.Fatalf("Log: %v", err)
-	}
-	// RedactArgs unset (approval-gated I/O call): arguments stay verbatim.
-	if err := l.Log(audit.Record{ //nolint:exhaustruct // Logger stamps the rest.
-		Tool: "http_request", Phase: audit.PhaseAttempt,
-		Arguments: json.RawMessage(`{"url":"https://x?sig=SECRET"}`),
-	}); err != nil {
-		t.Fatalf("Log: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("want 2 lines, got %d", len(lines))
-	}
-	if strings.Contains(lines[0], "SECRET") || !strings.Contains(lines[0], "[REDACTED]") {
-		t.Errorf("RedactArgs record not redacted: %s", lines[0])
-	}
-	if !strings.Contains(lines[1], "sig=SECRET") {
-		t.Errorf("verbatim record should keep arguments: %s", lines[1])
+	in := `{"url":"https://opaque-user:opaque-pass@h/x","headers":[{"key":"Authorization","value":"fixture-opaque"}]}`
+	for _, tc := range []struct {
+		name string
+		opts []audit.Option
+		want string
+	}{
+		{"default", nil, `{"url":"https://redacted-userinfo@h/x","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`},
+		{"option", []audit.Option{audit.WithArgumentRedactor(fixedRedactor{}.Redact)}, `{"url":"[REDACTED]"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			arg := in
+			if tc.opts != nil {
+				arg = `{"url":"SECRET"}`
+			}
+			//nolint:exhaustruct // Logger stamps the rest.
+			if err := audit.New(&buf, tc.opts...).Log(audit.Record{Arguments: audit.RawArgs(arg)}); err != nil {
+				t.Fatalf("Log: %v", err)
+			}
+			if !strings.Contains(buf.String(), `"arguments":`+tc.want+`}`) {
+				t.Errorf("logged = %s, want arguments %s", buf.String(), tc.want)
+			}
+		})
 	}
 }
 
@@ -331,7 +327,7 @@ func TestLogger_Log_LatchesAMarshalFailure(t *testing.T) {
 	t.Parallel()
 
 	w := &flakyWriter{}
-	l := audit.New(w)
+	l := audit.New(w, audit.WithProjection(func(r audit.Record) audit.Record { return r }))
 	bad := audit.Record{Tool: "x", Arguments: json.RawMessage(`{`)} //nolint:exhaustruct // Logger stamps the rest.
 	first := l.Log(bad)
 	if !errors.Is(first, audit.ErrLog) {

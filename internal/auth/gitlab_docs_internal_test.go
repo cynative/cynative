@@ -16,6 +16,7 @@ import (
 	gitlabclass "github.com/cynative/cynative/internal/auth/gitlab"
 	"github.com/cynative/cynative/internal/auth/openapidoc"
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/redact"
 )
 
 func TestGitLabRefusedInput(t *testing.T) {
@@ -58,7 +59,7 @@ func TestGitLabRefusedInput(t *testing.T) {
 // list is refused in the docs with no second edit.
 func TestGitLabRefusedInput_CoversEveryListedName(t *testing.T) {
 	t.Parallel()
-	for _, h := range credentialHeaders {
+	for _, h := range redact.CredentialHeaders() {
 		if !gitlabRefusedInput(apiref.LocationHeader, h) {
 			t.Errorf("header %q not refused", h)
 		}

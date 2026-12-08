@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 )
 
@@ -98,8 +99,29 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`x["--token","<token>":0`)
 	f.Add("!!str \"password\": !!str 1\n- - &a token: b\n? &k\n  api_key\n: c\n? secret : d\n")
 	f.Add("x: {\"token\": !!str 1, k: v}\n!!str y: {password: z}\n\"secret\":\n  !!str 2\n")
+	f.Add(`{"headers":[{"key":"Content-Type","value":"a"},{"value":"b","KEY":"Cookie"},{"key":1,"value":"c"},"d"],` +
+		`"HEADERS":{"Accept":["e"],"h\u0065aders":"f"}}`)
+	f.Add(`{"headers":{"Accept":"a","accept":"b","X":{"y":"c"}}}{"headers":[{"key":"A","value":"d"}, "e`)
+	f.Add(`{"headers":[{"key":"A","value":"b","headers":[{"key":"C","value":"d"}]},{"key":"E","value":"f`)
+	f.Add(`{"headers": "a`)
+	f.Add("https://u:p@h/x?a@b //c@d https:/e@f HTTPS:\\\\g:h@i x/j@k ssh:/l@m mailto:n@o git@p:q/r")
+	f.Add(`{"u":"https:\/\/u:p@h\/x","v":"//a:b\u0040c","w":"\/\/d@e"} "https://f@g" <//h@i>`)
+	f.Add("https://u:p\tq@codeload.github.com:443?token=x https://codeload.github.com#y")
+	f.Add(signedQueryEscapedSpace)
+	f.Add(signedQueryEscapedQuote)
+	f.Add(signedQueryClosingQuote)
+	f.Add("see https://codeload.github.com/a?note=x then https://codeload.github.com/b#y")
+	f.Add(`{"u":"https://codeload.github.com/a?l=d\tx&t=o\n","v":" codeload.github.com:443/a%3Fl\u0020x"}`)
+	f.Add(
+		`{"u":"https://code\tload.github.com?x=1 y","v":"x@codeload.github.com#f g","w":"https://codeload%2egithub.com/a?q t"}`,
+	)
+	f.Add("codeload.github.com:443/a?x y")
+	f.Add(`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1"}]}`)
+	f.Add(`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`)
+	f.Add(`{"x":"\u004AKIAABCDEFGHIJKLMNOP \\\\u002eyJa.eyJb \\u0zeyJc.eyJd"} \u0000eyJe.eyJf`)
 
 	r := redact.New()
+	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
 	f.Fuzz(func(t *testing.T, s string) {
 		got := r.Redact(s)
 		if again := r.Redact(got); again != got {
@@ -113,6 +135,11 @@ func FuzzRedact(f *testing.F) {
 		}
 		if strings.Contains(s, pat) && !strings.Contains(got, "[REDACTED:") {
 			t.Fatalf("classic GitHub PAT matched but left no placeholder: %q", got)
+		}
+
+		got = mcp.Redact(s)
+		if again := mcp.Redact(got); again != got {
+			t.Fatalf("MCP Redact is not idempotent: first=%q second=%q", got, again)
 		}
 	})
 }

@@ -26,6 +26,7 @@ func TestLogger_ProjectsBeforeRedaction(t *testing.T) {
 			}
 			return "redacted"
 		}),
+		audit.WithArgumentRedactor(func(s string) string { t.Errorf("argument redactor ran on %s", s); return s }),
 	)
 	if err := l.Log(audit.Record{Arguments: audit.RawArgs("{}"), Result: "unprojected"}); err != nil {
 		t.Fatal(err)

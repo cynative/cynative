@@ -100,6 +100,7 @@ func buildController(editor *editorTarget, state *interrupt.State) *ui.TerminalC
 func newAuditSinkShell(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error) {
 	return openAuditSinkShell(cfg, prov, auditSinkOptions{
 		actor: cfg.LLM.Provider + "/" + cfg.LLM.Model, diagnostics: os.Stderr,
+		options: []audit.Option{auditArgumentRedactor()},
 	})
 }
 

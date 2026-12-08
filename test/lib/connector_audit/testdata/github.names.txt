@@ -37,3 +37,6 @@ secretscan_hdr 1
 secretscan_ok 0
 secretscan_succeeded 4
 status_boundary 4
+golden_authorization 1
+golden_sanctioned 0
+golden_userinfo 1

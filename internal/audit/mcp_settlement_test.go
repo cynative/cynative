@@ -37,10 +37,11 @@ func TestAudit_MCPAppendSettlement(t *testing.T) {
 			audit.WithAppendSettlement(g.StartAppend, appendTimeout),
 			audit.WithTextRedactor(nil),
 			audit.WithTextRedactor(fixedRedactor{}.Redact),
+			audit.WithArgumentRedactor(fixedRedactor{}.Redact),
 		)
 		err := logger.Log(audit.Record{
 			AdmissionContext: t.Context(), Phase: audit.PhaseAttempt,
-			Arguments: audit.RawArgs(`{"value":"SECRET"}`), RedactArgs: true, Result: "SECRET",
+			Arguments: audit.RawArgs(`{"value":"SECRET"}`), Result: "SECRET",
 		})
 		if err != nil || g.Reason() != nil || logger.Err() != nil {
 			t.Fatalf("Log = %v, gate reason = %v, sticky = %v", err, g.Reason(), logger.Err())

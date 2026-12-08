@@ -321,4 +321,4 @@ Anything else is recorded on the PR as an accepted limit (with its number) or fi
 
 **Release witnesses** are the connector e2e suites, `agent-e2e` and `llm-smoke`, dispatched from the branch.
 
-**Closing.** Each issue closes when the item that names it merges, or as an accepted limit with its number: #490 at 1b, #458 at 6, #441 and #443 at 7a and 7b (the later of the two), #440 at 7b, #492 and #504 at 8, #428 as limit 6. #512 closes when item 9 merges.
+**Closing.** Each issue closes when the item that names it merges, or as an accepted limit with its number: #490 at the 1b follow-up that masks percent-encoded userinfo, #458 at 6, #441 and #443 at 7a and 7b (the later of the two), #440 at 7b, #492 and #504 at 8, #428 as limit 6. #512 closes when item 9 merges.

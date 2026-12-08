@@ -13,14 +13,13 @@ import (
 
 // Invocation supplies the tool and the caller's audit and reply policies.
 type Invocation struct {
-	Sink       audit.Sink
-	Scope      audit.Scope
-	Tool       schema.InvokableTool
-	Name       string
-	Args       string
-	RedactArgs bool
-	Delegated  bool
-	Redact     func(string) string
+	Sink      audit.Sink
+	Scope     audit.Scope
+	Tool      schema.InvokableTool
+	Name      string
+	Args      string
+	Delegated bool
+	Redact    func(string) string
 	// ReplySuffix supplies host-validated reply-only text after result redaction and logging.
 	ReplySuffix func() string
 	// StopReason reports the delegated work gate's stop, which takes precedence over caller cancellation.
@@ -54,7 +53,7 @@ func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
 	rec := audit.Record{
 		SessionID: in.Scope.SessionID, RunID: in.Scope.RunID, CallID: in.Scope.CallID, Depth: in.Scope.Depth,
 		Origin: in.Scope.Origin, Phase: audit.PhaseAttempt, Tool: in.Name,
-		Arguments: audit.RawArgs(in.Args), RedactArgs: in.RedactArgs || in.Delegated,
+		Arguments: audit.RawArgs(in.Args),
 	}
 	if in.Delegated {
 		rec.AdmissionContext = ctx

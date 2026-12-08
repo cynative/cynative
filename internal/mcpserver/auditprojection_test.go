@@ -99,7 +99,7 @@ func TestMCP_AuditProjection(t *testing.T) {
 			project := mcpserver.ProjectAudit(redact.NewMCP(auth.IsSignedRedirectHost).Redact)
 			rec, line := logProjection(t, project, audit.Record{
 				Tool: tc.tool, Phase: audit.PhaseAttempt, Arguments: audit.RawArgs(tc.input),
-				Result: auditMarker, Route: auditMarker, RedactArgs: true,
+				Result: auditMarker, Route: auditMarker,
 			})
 			if string(rec.Arguments) != tc.expected || strings.Contains(line, auditMarker) {
 				t.Fatalf("got %s, want %s and no marker", line, tc.expected)
