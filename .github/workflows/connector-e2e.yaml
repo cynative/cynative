@@ -410,7 +410,7 @@ jobs:
       # Bedrock inline so the LLM path does not depend on the connector's scoped chain.
       - name: Authenticate to AWS (GitHub OIDC)
         id: aws
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.CYNATIVE_CLI_CI_AWS_ROLE }}
           aws-region: ${{ vars.CYNATIVE_CLI_CI_BEDROCK_REGION }}
@@ -532,7 +532,7 @@ jobs:
       # credential outputs feed Bedrock inline instead.
       - name: Authenticate to AWS for Bedrock (GitHub OIDC)
         id: aws
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.CYNATIVE_CLI_CI_AWS_ROLE }}
           aws-region: ${{ vars.CYNATIVE_CLI_CI_BEDROCK_REGION }}
