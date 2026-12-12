@@ -17,6 +17,7 @@ import (
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 
 	"github.com/cynative/cynative/internal/auth/cloudauth"
+	"github.com/cynative/cynative/internal/redact"
 )
 
 //go:generate go tool moq -out sts_mock_test.go . stsAPI
@@ -160,7 +161,7 @@ func (p *ScopedProvider) Retrieve(ctx context.Context) (aws.Credentials, error) 
 					"⚠️ aws_hardening: cred_scope degraded to disabled (reason=%s: %s) — "+
 						"requests now run with full base AWS credentials, no longer scoped to %s\n",
 					reasonAssumeRoleUnavailable,
-					cloudauth.ShortenError(err, cloudauth.DefaultMaxErrorLen), p.PolicyARN)
+					degradeReason(err), redact.New().Redact(p.PolicyARN))
 			}
 		})
 		return p.Base.Retrieve(ctx)
@@ -168,6 +169,13 @@ func (p *ScopedProvider) Retrieve(ctx context.Context) (aws.Credentials, error) 
 		return p.Base.Retrieve(ctx)
 	}
 	return aws.Credentials{}, fmt.Errorf("ScopedProvider: unknown CredScopeMode %v", mode)
+}
+
+// degradeReason renders an AssumeRole failure for the degrade warning. The STS
+// error text is redacted before it is shortened, so a credential that straddles
+// the length limit is masked whole rather than leaving its prefix.
+func degradeReason(err error) string {
+	return cloudauth.ShortenError(errors.New(redact.New().Redact(err.Error())), cloudauth.DefaultMaxErrorLen)
 }
 
 // codeAccessDenied and codeAccessDeniedException are the smithy API error codes

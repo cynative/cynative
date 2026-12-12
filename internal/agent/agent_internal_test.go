@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -2239,6 +2240,26 @@ func TestStoppedEarlyError_ErrorEscapesAndWraps(t *testing.T) {
 	}
 	if !errors.Is(err, errStoppedEarly) {
 		t.Error("stoppedEarlyError does not unwrap to errStoppedEarly")
+	}
+}
+
+// TestClampRawReason_RedactsBeforeClipping pins that a credential in a
+// backend stop reason is redacted before the 64-byte clip, so a token that
+// straddles the clip boundary leaves no prefix behind.
+func TestClampRawReason_RedactsBeforeClipping(t *testing.T) {
+	t.Parallel()
+
+	filler := strings.Repeat("r", 39) + " "
+	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
+
+	got := clampRawReason(filler + token)
+
+	want := strconv.Quote(filler + "[REDACTED:github-token]")
+	if got != want {
+		t.Errorf("clampRawReason() = %s, want %s", got, want)
+	}
+	if strings.Contains(got, "ghp_") || strings.Contains(got, "fixt") {
+		t.Errorf("clampRawReason() = %s, want no token fragment", got)
 	}
 }
 

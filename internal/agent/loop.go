@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
 )
@@ -98,11 +99,14 @@ func (e *stoppedEarlyError) Error() string {
 func (e *stoppedEarlyError) Unwrap() error { return errStoppedEarly }
 
 // clampRawReason renders a backend-supplied stop reason safely for an operator
-// notice. The value is provider-influenced text, so it is truncated and then
-// quoted: [strconv.Quote] escapes control characters and newlines, which is what
-// stops a crafted reason from forging extra lines in the terminal, and it renders
-// any byte left invalid by the truncation as an escape rather than raw output.
+// notice. The value is provider-influenced text, so it is redacted, truncated and
+// then quoted. Redaction runs before the clip so a credential that straddles the
+// limit is masked whole rather than leaving its prefix. [strconv.Quote] escapes
+// control characters and newlines, which is what stops a crafted reason from
+// forging extra lines in the terminal, and it renders any byte left invalid by
+// the truncation as an escape rather than raw output.
 func clampRawReason(raw string) string {
+	raw = redact.New().Redact(raw)
 	if len(raw) > maxRawReasonBytes {
 		raw = raw[:maxRawReasonBytes]
 	}

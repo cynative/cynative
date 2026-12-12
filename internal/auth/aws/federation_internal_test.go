@@ -170,6 +170,41 @@ func TestCredsFromSTS_NilExpiration(t *testing.T) {
 
 // --- New tests for degradation logic ---
 
+// TestScopedProvider_DegradeWarningRedacts pins that the degrade warning runs
+// the STS error text and the policy ARN through the redactor, so a token that
+// straddles the shortening limit leaves no prefix on the terminal.
+func TestScopedProvider_DegradeWarningRedacts(t *testing.T) {
+	t.Parallel()
+	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
+	api := &stsAPIMock{
+		AssumeRoleFunc: func(
+			_ context.Context, _ *sts.AssumeRoleInput, _ ...func(*sts.Options),
+		) (*sts.AssumeRoleOutput, error) {
+			return nil, &fakeAPIError{code: "AccessDeniedException", message: strings.Repeat("d", 80) + " " + token}
+		},
+	}
+	var buf bytes.Buffer
+	sp := &ScopedProvider{
+		Base:      &fakeBaseProvider{creds: aws.Credentials{AccessKeyID: "baseAK"}},
+		Mode:      CredScopeAssumeRole,
+		RoleARN:   "arn:aws:iam::123:role/AWSReservedSSO_Foo",
+		PolicyARN: "arn:aws:iam::aws:policy/" + token,
+		STS:       api,
+		ErrOut:    &buf,
+	}
+
+	if _, err := sp.Retrieve(t.Context()); err != nil {
+		t.Fatalf("Retrieve after degrade: %v", err)
+	}
+	want := "⚠️ aws_hardening: cred_scope degraded to disabled (reason=assume_role_unavailable: " +
+		"AssumeRole: AccessDeniedException: " + strings.Repeat("d", 80) + " [RED…) — " +
+		"requests now run with full base AWS credentials, no longer scoped to " +
+		"arn:aws:iam::aws:policy/[REDACTED:github-token]\n"
+	if got := buf.String(); got != want {
+		t.Errorf("degrade warning = %q, want %q", got, want)
+	}
+}
+
 func TestScopedProvider_AssumeRoleAccessDenied_degrades(t *testing.T) {
 	t.Parallel()
 	var assumeCalls int
