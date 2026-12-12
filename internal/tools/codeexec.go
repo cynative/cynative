@@ -128,7 +128,7 @@ func newCodeExecutionToolFor(
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
 			if surface == SurfaceMCP {
-				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact, sandbox.WithVerboseArgumentRedaction())
+				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
 			}
 			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
 			// responses whose signed Location URL must survive for redirect-following.

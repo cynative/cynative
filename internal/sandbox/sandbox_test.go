@@ -255,13 +255,13 @@ func TestRun_VerboseLogsCalls(t *testing.T) {
 	var log bytes.Buffer
 
 	funcs := map[string]sandbox.ToolFunc{
-		"probe": func(_ context.Context, _ string) (string, error) { return "ok", nil },
+		"probe": func(_ context.Context, _ string) (string, error) { return "fixture-token-result", nil },
 	}
 
-	run(t, newSandbox(t, funcs, &log), `probe({a:1})`)
+	run(t, newSandbox(t, funcs, &log), `await probe({a:"fixture-token-arg"})`)
 
-	if !strings.Contains(log.String(), "→ probe") || !strings.Contains(log.String(), "← probe") {
-		t.Errorf("verbose log = %q", log.String())
+	if got, want := log.String(), "\u2192 probe\n\u2190 probe returned\n"; got != want {
+		t.Errorf("verbose log = %q, want %q", got, want)
 	}
 }
 
@@ -271,18 +271,31 @@ func TestRun_VerboseLogsToolError(t *testing.T) {
 	var log bytes.Buffer
 
 	funcs := map[string]sandbox.ToolFunc{
-		"probe": func(_ context.Context, _ string) (string, error) { return "", context.Canceled },
+		"probe": func(_ context.Context, _ string) (string, error) {
+			return "", errors.New("fixture-token-err")
+		},
 	}
 
-	run(t, newSandbox(t, funcs, &log), `try { await probe({}) } catch (e) {}`)
+	run(t, newSandbox(t, funcs, &log), `try { await probe({a:"fixture-token-arg"}) } catch (e) {}`)
 
-	if !strings.Contains(log.String(), "→ probe") {
-		t.Errorf("expected request log, got %q", log.String())
+	if got, want := log.String(), "\u2192 probe\n\u2190 probe error\n"; got != want {
+		t.Errorf("verbose log = %q, want %q", got, want)
+	}
+}
+
+func TestRun_VerboseSilentOnRefusedCall(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	funcs := map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, _ string) (string, error) { return "ok", nil },
 	}
 
-	// On error the worker logs an error line rather than a result.
-	if !strings.Contains(log.String(), "← probe error: "+context.Canceled.Error()) {
-		t.Errorf("expected error result log, got %q", log.String())
+	run(t, newSandbox(t, funcs, &log), `try { await probe({a:"x".repeat(70000)}) } catch (e) {}`)
+
+	if got := log.String(); got != "" {
+		t.Errorf("verbose log = %q, want nothing for a refused call", got)
 	}
 }
 
@@ -492,25 +505,6 @@ func TestRun_ConcurrentCallsSerialize(t *testing.T) {
 	}
 
 	wg.Wait()
-}
-
-func TestRun_VerboseClipsLongStrings(t *testing.T) {
-	t.Parallel()
-
-	var log bytes.Buffer
-
-	// Build a string longer than 200 chars so clip truncates it.
-	long := strings.Repeat("x", 250)
-
-	funcs := map[string]sandbox.ToolFunc{
-		"probe": func(_ context.Context, _ string) (string, error) { return long, nil },
-	}
-
-	run(t, newSandbox(t, funcs, &log), `probe({a:"`+strings.Repeat("y", 210)+`"})`)
-
-	if !strings.Contains(log.String(), "…") {
-		t.Errorf("expected clip ellipsis in verbose log, got %q", log.String())
-	}
 }
 
 func TestRun_ConsoleOutputBeforeError(t *testing.T) {

@@ -160,7 +160,7 @@ func TestRunWorker_RedactsToolError(t *testing.T) {
 	}
 }
 
-func TestRunWorker_RedactsVerboseAndRawString(t *testing.T) {
+func TestRunWorker_RedactsRawStringAndLogsFixedLines(t *testing.T) {
 	t.Parallel()
 
 	var verbose strings.Builder
@@ -183,12 +183,9 @@ func TestRunWorker_RedactsVerboseAndRawString(t *testing.T) {
 	if strings.Contains(out, "SECRET") || !strings.Contains(out, "[REDACTED]") {
 		t.Fatalf("raw-string result not redacted: %q", out)
 	}
-	// ...and the verbose log shows the redacted (not raw) result.
-	if strings.Contains(verbose.String(), "SECRET") {
-		t.Fatalf("verbose log leaked raw secret: %q", verbose.String())
-	}
-	if !strings.Contains(verbose.String(), "[REDACTED]") {
-		t.Fatalf("verbose log missing redaction marker: %q", verbose.String())
+	// ...and the verbose log names the call without any of its text.
+	if got, want := verbose.String(), "\u2192 raw\n\u2190 raw returned\n"; got != want {
+		t.Fatalf("verbose log = %q, want %q", got, want)
 	}
 }
 

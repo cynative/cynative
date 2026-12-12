@@ -590,15 +590,17 @@ func TestRenderTurn_ToolCallVerbose(t *testing.T) {
 	t.Parallel()
 
 	var verbose bytes.Buffer
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
+	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{"echo": &echoTool{}})
 	a.verbose = &verbose
 
-	msg := toolCall("c1", "http_request", `{"url":"x"}`)
+	msg := schema.AssistantMessage("", []schema.ToolCallBlock{
+		{ID: "c1", Name: "echo", Arguments: `{"token":"fixture-token-arg"}`},
+		{ID: "c2", Name: "fixture-invented-name", Arguments: `{"token":"fixture-token-arg"}`},
+	})
 	a.renderTurn(msg, io.Discard)
 
-	out := verbose.String()
-	if !strings.Contains(out, "http_request") || !strings.Contains(out, `{"url":"x"}`) {
-		t.Errorf("verbose = %q, want tool-call notice", out)
+	if got, want := verbose.String(), "\n\U0001f527 echo\n\n\U0001f527 unknown tool\n"; got != want {
+		t.Errorf("verbose = %q, want %q", got, want)
 	}
 }
 

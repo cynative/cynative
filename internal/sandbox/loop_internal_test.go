@@ -454,7 +454,7 @@ func TestToJSResult_NonJSONStaysString(t *testing.T) {
 
 // queuedCallLine is the verbose line the sandbox writes when the script calls
 // the queued tool, ahead of spawning that call's worker.
-const queuedCallLine = "\u2192 queued "
+const queuedCallLine = "\u2192 queued\n"
 
 // callSignal reports the queued call's verbose line. The sandbox writes that
 // line on the loop goroutine inside toolFunc, immediately before that same
@@ -465,7 +465,7 @@ type callSignal chan struct{}
 // Write reports each queued-call line, up to the channel's capacity, and drops
 // every other line.
 func (c callSignal) Write(p []byte) (int, error) {
-	if bytes.HasPrefix(p, []byte(queuedCallLine)) {
+	if bytes.Equal(p, []byte(queuedCallLine)) {
 		select {
 		case c <- struct{}{}:
 		default:

@@ -9,7 +9,9 @@ import (
 )
 
 // renderTurn writes one assistant turn: prose through the markdown renderer, and
-// each tool call as a one-line notice to the verbose writer (when set).
+// each tool call as a one-line notice to the verbose writer (when set). The
+// notice names only a registered tool: a model-chosen name that matches no
+// tool, and every argument, stays off the terminal.
 func (a *Agent) renderTurn(msg *schema.Message, w io.Writer) {
 	if text := msg.Text(); text != "" {
 		a.renderer(schema.AssistantMessage(text, nil), a.style, w)
@@ -19,7 +21,11 @@ func (a *Agent) renderTurn(msg *schema.Message, w io.Writer) {
 		return
 	}
 	for _, tc := range msg.ToolCalls() {
-		fmt.Fprintf(a.verbose, "\n🔧 %s %s\n", tc.Name, tc.Arguments)
+		name := "unknown tool"
+		if _, ok := a.tools.tools[tc.Name]; ok {
+			name = tc.Name
+		}
+		fmt.Fprintf(a.verbose, "\n🔧 %s\n", name)
 	}
 }
 
