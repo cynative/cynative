@@ -62,7 +62,7 @@ starting a research session.`,
 	rootCmd.Flags().
 		BoolVarP(&printMode, "print", "p", false, "Run a single task non-interactively and print the result")
 	rootCmd.Flags().BoolVar(&flags.autoApprove, "auto-approve", false, "Skip interactive approval for tool calls")
-	rootCmd.Flags().BoolVarP(&flags.verbose, "verbose", "v", false, "Print tool call outputs to stderr")
+	rootCmd.Flags().BoolVarP(&flags.verbose, "verbose", "v", false, "Print tool call events to stderr")
 	rootCmd.Flags().
 		StringVar(&d.agentName, "agent", "", "Run a named agent file as the prompt for this run")
 	// The only error is an unknown flag name, and the flag is registered

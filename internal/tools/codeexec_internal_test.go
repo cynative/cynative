@@ -106,6 +106,7 @@ func TestNewCodeExecutionTool_Info(t *testing.T) {
 		"Run JavaScript",          // general-purpose lead (recognition fix)
 		"compute and shape data",  // general-compute framing, not only tool-calling
 		"call that tool directly", // single I/O goes direct, not wrapped in a script (approval granularity)
+		"returned. Log whole values or parsed fields, never substrings cut from JSON text. A tool result",
 	} {
 		if !strings.Contains(info.Desc, want) {
 			t.Errorf("description missing %q; got: %s", want, info.Desc)

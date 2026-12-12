@@ -163,6 +163,9 @@ func TestMCP_ToolArgumentContract(t *testing.T) {
 			t.Errorf("description before nested schema missing %q", fragment)
 		}
 	}
+	if !strings.Contains(desc, "is returned; a tool result") || strings.Contains(desc, "substrings cut from JSON") {
+		t.Errorf("MCP description must omit the CLI logging rule: %s", desc)
+	}
 }
 
 func TestMCP_FreshSandbox(t *testing.T) {
