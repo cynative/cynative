@@ -2,16 +2,20 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
-func TestAuditArgumentRedactor(t *testing.T) {
+func TestAuditRedactors_Arguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, in, want string }{
 		{"cut inside Authorization", `{"headers":[{"key":"Authorization","value":"fixture-op`, `"{\"headers\":[[REDACTED:header]"`},
@@ -33,7 +37,7 @@ func TestAuditArgumentRedactor(t *testing.T) {
 				want = tc.in
 			}
 			var buf bytes.Buffer
-			logger := audit.New(&buf, auditArgumentRedactor())
+			logger := audit.New(&buf, auditRedactors()...)
 			records := json.NewDecoder(&buf)
 			for _, phase := range []string{audit.PhaseAttempt, audit.PhaseResult} {
 				if err := logger.Log(audit.Record{Phase: phase, Arguments: audit.RawArgs(tc.in)}); err != nil {
@@ -48,8 +52,8 @@ func TestAuditArgumentRedactor(t *testing.T) {
 	}
 }
 
-// TestAuditArgumentRedactor_GitHubCanaryGolden writes the records that specs/github.py replays in its selftest.
-func TestAuditArgumentRedactor_GitHubCanaryGolden(t *testing.T) {
+// TestAuditRedactors_GitHubCanaryGolden writes the records that specs/github.py replays in its selftest.
+func TestAuditRedactors_GitHubCanaryGolden(t *testing.T) {
 	t.Parallel()
 	const (
 		url    = "https://api.github.com/repos/cynative/connector-e2e-fixture"
@@ -68,7 +72,7 @@ func TestAuditArgumentRedactor_GitHubCanaryGolden(t *testing.T) {
 			args := audit.RawArgs(`{"method":"PATCH","url":"` + tc.url + `","headers":[` + tc.headers +
 				`],"auth_provider":"github","body":"{\"has_issues\":false}"}`)
 			var buf bytes.Buffer
-			logger := audit.New(&buf, audit.WithActor("fixture"), auditArgumentRedactor())
+			logger := audit.New(&buf, append([]audit.Option{audit.WithActor("fixture")}, auditRedactors()...)...)
 			for _, rec := range []audit.Record{
 				{SessionID: "s", RunID: "r", CallID: "c1", Phase: audit.PhaseAttempt, Tool: "http_request", Arguments: args},
 				{
@@ -89,4 +93,128 @@ func TestAuditArgumentRedactor_GitHubCanaryGolden(t *testing.T) {
 			}
 		})
 	}
+}
+
+// resultTool is an http_request stand-in that returns a fixed result, marking
+// the call failed when failed is set.
+type resultTool struct {
+	out    string
+	failed bool
+}
+
+func (resultTool) Info() *schema.ToolInfo { return &schema.ToolInfo{Name: "http_request"} }
+
+func (r resultTool) Run(ctx context.Context, _ string) (string, error) {
+	if r.failed {
+		audit.MarkFailed(ctx)
+	}
+
+	return r.out, nil
+}
+
+// TestAuditSink_SignedRedirectResults drives one call through the production
+// audit sink and checks the result record it writes.
+func TestAuditSink_SignedRedirectResults(t *testing.T) {
+	t.Parallel()
+	const (
+		hidden = " [redacted Location data]"
+		signed = "https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque"
+	)
+	backslash := string(rune(92))
+	escapedKey := `"` + backslash + `u0070assword"`
+	escapedURL := "https://" + backslash + "u0063odeload.github.com/o/r?token=fixture-opaque"
+	for _, tc := range []struct {
+		name, out, want, outcome, keep string
+		failed                         bool
+	}{
+		{
+			name:    "redirect",
+			out:     "HTTP/1.1 302 Found\r\nLocation: " + signed + "\r\n\r\n",
+			want:    "HTTP/1.1 302 Found\r\nLocation: https://codeload.github.com/o/r/tar.gz/main" + hidden + "\r\n\r\n",
+			outcome: audit.OutcomeOK, keep: signed,
+		},
+		{
+			name: "failed with labels",
+			out: "https://codeload.github.com/o/r?token=fixture-one archive label\r\n" +
+				"https://release-assets.githubusercontent.com/x?token=fixture-two second label\r\n",
+			want: "https://codeload.github.com/o/r" + hidden + " archive label\r\n" +
+				"https://release-assets.githubusercontent.com/x" + hidden + " second label\r\n",
+			outcome: audit.OutcomeError, failed: true,
+		},
+		{
+			name:    "label in JSON",
+			out:     `{"message":"https://codeload.github.com/o/r?token=fixture-opaque archive label","status":302}`,
+			want:    `{"message":"https://codeload.github.com/o/r` + hidden + ` archive label","status":302}`,
+			outcome: audit.OutcomeOK,
+		},
+		{
+			name:    "escaped key",
+			out:     `x ` + signed + `,{` + escapedKey + `:"fixture-secret"}`,
+			want:    "[REDACTED:audit-result]",
+			outcome: audit.OutcomeOK,
+		},
+		{
+			name:    "headers across lines",
+			out:     "{\"headers\":{\"Content-Type\":[\"application/json\",\n\"text/plain\"]}}",
+			outcome: audit.OutcomeOK,
+		},
+		{
+			name: "withheld",
+			out:  `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
+			want: "[REDACTED:audit-result]", outcome: audit.OutcomeOK, keep: escapedURL,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := tc.want
+			if want == "" {
+				want = tc.out
+			}
+			result, reply := sinkResult(t, resultTool{out: tc.out, failed: tc.failed})
+			if result.Phase != audit.PhaseResult || result.Result != want || result.Outcome != tc.outcome {
+				t.Errorf("result record = %s %q %s\nwant          %s %q %s",
+					result.Phase, result.Result, result.Outcome, audit.PhaseResult, want, tc.outcome)
+			}
+			if !strings.Contains(reply, tc.keep) {
+				t.Errorf("reply = %q, want it to keep %s", reply, tc.keep)
+			}
+		})
+	}
+}
+
+// sinkResult runs tool once through the production audit sink and returns the
+// result record it wrote and the reply the model would see.
+func sinkResult(t *testing.T, tool resultTool) (audit.Record, string) {
+	t.Helper()
+	cfg := validCfg()
+	cfg.Audit.Enabled = true
+	cfg.Audit.Path = filepath.Join(t.TempDir(), "audit.jsonl")
+	sink, closeSink, err := newAuditSinkShell(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, _, err := toolcall.Invoke(context.Background(), toolcall.Invocation{
+		Sink: sink, Scope: audit.Scope{SessionID: "s", RunID: "r", CallID: "c1"},
+		Tool: tool, Name: "http_request", Args: "{}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = closeSink(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(cfg.Audit.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := json.NewDecoder(bytes.NewReader(data))
+	var attempt, result audit.Record
+	if err = records.Decode(&attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err = records.Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+
+	return result, reply
 }
