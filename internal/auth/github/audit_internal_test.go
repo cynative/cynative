@@ -1,7 +1,6 @@
 package github
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth/exposure"
@@ -34,8 +33,13 @@ func TestDriftWarning(t *testing.T) {
 			if warn != c.wantWarn {
 				t.Fatalf("DriftWarning(%v,%q) warn=%v, want %v", c.level, c.header, warn, c.wantWarn)
 			}
-			if warn && !strings.Contains(msg, "github_hardening") {
-				t.Fatalf("warn message missing prefix: %q", msg)
+			want := ""
+			if c.wantWarn {
+				want = "github_hardening: ⚠️  classified read but GitHub requires write/admin " +
+					"— possible classifier/table under-classification"
+			}
+			if msg != want {
+				t.Fatalf("DriftWarning(%v,%q) msg = %q, want %q", c.level, c.header, msg, want)
 			}
 		})
 	}

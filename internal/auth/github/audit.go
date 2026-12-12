@@ -1,7 +1,6 @@
 package github
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -11,10 +10,15 @@ import (
 // levelReadValue is the canonical permission value string for read access.
 const levelReadValue = "read"
 
+// driftWarning is the fixed text DriftWarning returns. It names no header value,
+// since the header is response data and the warning reaches the terminal.
+const driftWarning = "github_hardening: ⚠️  classified read but GitHub requires write/admin " +
+	"— possible classifier/table under-classification"
+
 // DriftWarning compares our access-level classification against GitHub's
 // authoritative X-Accepted-GitHub-Permissions response header. It returns a
 // warning (and true) only when we classified the request as read and allowed it
-// but GitHub considers read insufficient — a possible under-classification. It
+// but GitHub considers read insufficient, a possible under-classification. It
 // never blocks (the response already returned); it is advisory defense-in-depth.
 func DriftWarning(accessLevel exposure.Level, acceptedPermissionsHeader string) (string, bool) {
 	header := strings.TrimSpace(acceptedPermissionsHeader)
@@ -24,11 +28,7 @@ func DriftWarning(accessLevel exposure.Level, acceptedPermissionsHeader string) 
 	if headerReadSatisfiable(header) {
 		return "", false
 	}
-	return fmt.Sprintf(
-		"github_hardening: ⚠️  classified read but GitHub requires write/admin "+
-			"(X-Accepted-GitHub-Permissions: %s) — possible classifier/table under-classification",
-		header,
-	), true
+	return driftWarning, true
 }
 
 // headerReadSatisfiable reports whether at least one ";"-separated alternative
