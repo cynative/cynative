@@ -172,7 +172,9 @@ func TestCredsFromSTS_NilExpiration(t *testing.T) {
 
 // TestScopedProvider_DegradeWarningRedacts pins that the degrade warning runs
 // the STS error text and the policy ARN through the redactor, so a token that
-// straddles the shortening limit leaves no prefix on the terminal.
+// straddles the shortening limit leaves no prefix on the terminal. The reason is
+// quoted, so a tab or a Unicode line separator in valid STS XML text prints as an
+// escape instead of moving the cursor or breaking the one-line warning.
 func TestScopedProvider_DegradeWarningRedacts(t *testing.T) {
 	t.Parallel()
 	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
@@ -180,7 +182,8 @@ func TestScopedProvider_DegradeWarningRedacts(t *testing.T) {
 		AssumeRoleFunc: func(
 			_ context.Context, _ *sts.AssumeRoleInput, _ ...func(*sts.Options),
 		) (*sts.AssumeRoleOutput, error) {
-			return nil, &fakeAPIError{code: "AccessDeniedException", message: strings.Repeat("d", 80) + " " + token}
+			msg := "a\tb\u2028" + strings.Repeat("d", 74) + " " + token
+			return nil, &fakeAPIError{code: "AccessDeniedException", message: msg}
 		},
 	}
 	var buf bytes.Buffer
@@ -197,7 +200,7 @@ func TestScopedProvider_DegradeWarningRedacts(t *testing.T) {
 		t.Fatalf("Retrieve after degrade: %v", err)
 	}
 	want := "⚠️ aws_hardening: cred_scope degraded to disabled (reason=assume_role_unavailable: " +
-		"AssumeRole: AccessDeniedException: " + strings.Repeat("d", 80) + " [RED…) — " +
+		`"AssumeRole: AccessDeniedException: a\tb\u2028` + strings.Repeat("d", 74) + ` [RED…") — ` +
 		"requests now run with full base AWS credentials, no longer scoped to " +
 		"arn:aws:iam::aws:policy/[REDACTED:github-token]\n"
 	if got := buf.String(); got != want {

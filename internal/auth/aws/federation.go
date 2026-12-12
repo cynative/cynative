@@ -158,7 +158,7 @@ func (p *ScopedProvider) Retrieve(ctx context.Context) (aws.Credentials, error) 
 		p.degradeOnce.Do(func() {
 			if p.ErrOut != nil {
 				fmt.Fprintf(p.ErrOut,
-					"⚠️ aws_hardening: cred_scope degraded to disabled (reason=%s: %s) — "+
+					"⚠️ aws_hardening: cred_scope degraded to disabled (reason=%s: %q) — "+
 						"requests now run with full base AWS credentials, no longer scoped to %s\n",
 					reasonAssumeRoleUnavailable,
 					degradeReason(err), redact.New().Redact(p.PolicyARN))
