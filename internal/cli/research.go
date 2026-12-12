@@ -812,15 +812,12 @@ func isExitCommand(input string) bool {
 }
 
 // auditRedactors sanitizes research CLI audit records. Arguments go through
-// the signed-URL redactor. Results go through the default redactor and then the
-// plain-text signed-URL form, so a result keeps everything the default
-// redactor masks and also loses the query of a signed redirect URL.
+// the signed-URL redactor. Results go through redact.NewAuditText, so a result
+// keeps everything the default redactor masks and also loses the query of a
+// signed redirect URL.
 func auditRedactors() []audit.Option {
-	legacy := redact.New()
-	signed := redact.NewSignedText(auth.IsSignedRedirectHost)
-
 	return []audit.Option{
 		audit.WithArgumentRedactor(redact.NewMCP(auth.IsSignedRedirectHost).Redact),
-		audit.WithTextRedactor(func(s string) string { return signed.Redact(legacy.Redact(s)) }),
+		audit.WithTextRedactor(redact.NewAuditText(auth.IsSignedRedirectHost)),
 	}
 }

@@ -22,6 +22,31 @@ func NewSignedText(isSignedHost func(string) bool) *Redactor {
 	return newSigned(isSignedHost)
 }
 
+// NewAuditText returns the audit-record redactor for tool results. It runs the
+// default redactor and then NewSignedText. The default pass can hide a signed
+// URL from the signed scan, for example by breaking the JSON escape the host
+// sits behind. So the output is kept only when it equals the default redactor
+// applied after the signed cuts alone, which shows every cut found in the
+// original text is in place. Otherwise the whole result is withheld.
+func NewAuditText(isSignedHost func(string) bool) func(string) string {
+	legacy := New()
+	text := NewSignedText(isSignedHost)
+	cuts := &Redactor{
+		rules:  []rule{{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}},
+		marks:  text.marks,
+		rounds: maxRounds,
+	}
+
+	return func(s string) string {
+		out := text.Redact(legacy.Redact(s))
+		if out != legacy.Redact(cuts.Redact(s)) {
+			return placeholder("audit-result")
+		}
+
+		return out
+	}
+}
+
 // newSigned builds the signed-URL redactor, running first before the signed
 // scan, the object pass and the content rules.
 func newSigned(isSignedHost func(string) bool, first ...rule) *Redactor {

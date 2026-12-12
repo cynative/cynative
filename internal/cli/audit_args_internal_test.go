@@ -122,15 +122,16 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 	)
 	backslash := string(rune(92))
 	escapedKey := `"` + backslash + `u0070assword"`
+	escapedURL := "https://" + backslash + "u0063odeload.github.com/o/r?token=fixture-opaque"
 	for _, tc := range []struct {
-		name, out, want, outcome string
-		failed, reply            bool
+		name, out, want, outcome, keep string
+		failed                         bool
 	}{
 		{
 			name:    "redirect",
 			out:     "HTTP/1.1 302 Found\r\nLocation: " + signed + "\r\n\r\n",
 			want:    "HTTP/1.1 302 Found\r\nLocation: https://codeload.github.com/o/r/tar.gz/main" + hidden + "\r\n\r\n",
-			outcome: audit.OutcomeOK, reply: true,
+			outcome: audit.OutcomeOK, keep: signed,
 		},
 		{
 			name: "failed with labels",
@@ -149,13 +150,18 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 		{
 			name:    "escaped key",
 			out:     `x ` + signed + `,{` + escapedKey + `:"fixture-secret"}`,
-			want:    `x https://codeload.github.com/o/r/tar.gz/main` + hidden + escapedKey + `:"[REDACTED:credential-field]"}`,
+			want:    "[REDACTED:audit-result]",
 			outcome: audit.OutcomeOK,
 		},
 		{
 			name:    "headers across lines",
 			out:     "{\"headers\":{\"Content-Type\":[\"application/json\",\n\"text/plain\"]}}",
 			outcome: audit.OutcomeOK,
+		},
+		{
+			name: "withheld",
+			out:  `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
+			want: "[REDACTED:audit-result]", outcome: audit.OutcomeOK, keep: escapedURL,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,8 +175,8 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 				t.Errorf("result record = %s %q %s\nwant          %s %q %s",
 					result.Phase, result.Result, result.Outcome, audit.PhaseResult, want, tc.outcome)
 			}
-			if tc.reply && !strings.Contains(reply, signed) {
-				t.Errorf("reply = %q, want it to keep %s", reply, signed)
+			if !strings.Contains(reply, tc.keep) {
+				t.Errorf("reply = %q, want it to keep %s", reply, tc.keep)
 			}
 		})
 	}

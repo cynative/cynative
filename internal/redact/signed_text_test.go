@@ -18,8 +18,7 @@ type signedTextRow struct {
 func runSignedTextRows(t *testing.T, rows []signedTextRow) {
 	t.Helper()
 
-	text := redact.NewSignedText(auth.IsSignedRedirectHost)
-	legacy := redact.New()
+	text := redact.NewAuditText(auth.IsSignedRedirectHost)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -28,7 +27,7 @@ func runSignedTextRows(t *testing.T, rows []signedTextRow) {
 			if want == "" {
 				want = row.in
 			}
-			if got := text.Redact(legacy.Redact(row.in)); got != want {
+			if got := text(row.in); got != want {
 				t.Errorf("got  %q\nwant %q", got, want)
 			}
 		})
@@ -39,14 +38,7 @@ func TestSignedText_AuditRows(t *testing.T) {
 	t.Parallel()
 
 	const hidden = " [redacted Location data]"
-	escapedKey := `"` + backslash + `u0070assword"`
 	runSignedTextRows(t, []signedTextRow{
-		{
-			name: "unicode-escaped key after URL",
-			in:   `x https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque,{` + escapedKey + `:"fixture-secret"}`,
-			want: `x https://codeload.github.com/o/r/tar.gz/main` + hidden + escapedKey +
-				`:"[REDACTED:credential-field]"}`,
-		},
 		{
 			name: "structured JSON",
 			in:   `{"status":302,"headers":{"Location":["https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque"]}}`,
@@ -81,6 +73,51 @@ func TestSignedText_AuditRows(t *testing.T) {
 		{
 			name: "headers across lines",
 			in:   "{\"headers\":{\"Content-Type\":[\"application/json\",\n\"text/plain\"]}}",
+		},
+		{
+			name: "signed URL beside another secret",
+			in: "Location: https://codeload.github.com/o/r?token=fixture-opaque\r\n" +
+				"X-Debug: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.fixturesig\r\n",
+			want: "Location: https://codeload.github.com/o/r" + hidden + "\r\nX-Debug: [REDACTED:jwt]\r\n",
+		},
+		{
+			name: "signature masked by the default pass",
+			in:   "Location: https://release-assets.githubusercontent.com/r?sv=2018&sig=abcdEFGHijkl%2Bmnop%3D\r\n",
+			want: "Location: https://release-assets.githubusercontent.com/r" + hidden + "\r\n",
+		},
+	})
+}
+
+// TestSignedText_WithheldWhenPassesInterfere covers results where the default
+// pass hides a signed URL from the signed scan. The audit keeps no part of them.
+func TestSignedText_WithheldWhenPassesInterfere(t *testing.T) {
+	t.Parallel()
+
+	const withheld = "[REDACTED:audit-result]"
+	escapedKey := `"` + backslash + `u0070assword"`
+	escapedDot := backslash + "u002"
+	escapedHost := "https://" + backslash + "u0063odeload.github.com"
+	runSignedTextRows(t, []signedTextRow{
+		{
+			name: "escape damaged by the JWT rule",
+			in:   `{"message":"` + escapedDot + `eyJfoo.eyJbar ` + escapedHost + `/o/r?token=fixture-opaque"}`,
+			want: withheld,
+		},
+		{
+			name: "comma-joined signed URLs",
+			in: `{"message":"` + escapedDot + `eyJfoo.eyJbar ` + escapedHost + `/o/r?token=fixture-one,` +
+				`https://release-assets.githubusercontent.com/r?token=fixture-two"}`,
+			want: withheld,
+		},
+		{
+			name: "unicode-escaped key after URL",
+			in:   `x https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque,{` + escapedKey + `:"fixture-secret"}`,
+			want: withheld,
+		},
+		{
+			name: "host erased by the signing-value rule",
+			in:   "sig=https://codeload.github.com/o/r?part=fixture-one&token=fixture-opaque",
+			want: withheld,
 		},
 	})
 }
