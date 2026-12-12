@@ -9,15 +9,30 @@ import (
 // NewMCP builds a Redactor that scrubs query and fragment data on the registered
 // signed download hosts. isSignedHost receives a normalized DNS hostname.
 func NewMCP(isSignedHost func(string) bool) *Redactor {
+	signedJSON := rule{fn: func(s string) string { return redactSignedJSONURLs(s, isSignedHost) }}
+
+	return newSigned(isSignedHost, signedJSON)
+}
+
+// NewSignedText returns the NewMCP redactor without its JSON-string step. It
+// masks signed URLs in free text by scanning only, so text after a URL
+// survives: a URL ends at the first whitespace, control character, '"', '<'
+// or '>'.
+func NewSignedText(isSignedHost func(string) bool) *Redactor {
+	return newSigned(isSignedHost)
+}
+
+// newSigned builds the signed-URL redactor, running first before the signed
+// scan, the object pass and the content rules.
+func newSigned(isSignedHost func(string) bool, first ...rule) *Redactor {
 	r := New()
 	r.mcp = true
 	r.marks = regexp.MustCompile(`(?:\[(?:REDACTED:[a-z0-9-]+|redacted Location data)\]|redacted-userinfo@)+`)
-	signedJSON := rule{fn: func(s string) string { return redactSignedJSONURLs(s, isSignedHost) }}
 	signed := rule{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}
 	// The object pass also runs before the content rules, which can rewrite a
 	// JSON escape so that the object no longer parses.
 	objects := rule{fn: credentialMatchers().objects}
-	r.rules = ruleSet(signedJSON, signed, objects)
+	r.rules = ruleSet(append(first, signed, objects)...)
 	for i, ru := range r.rules {
 		if ru.re != nil && !strings.Contains(ru.repl, "$") {
 			r.rules[i] = rule{keywords: ru.keywords, fn: wholeEscapes(ru.re, ru.repl)}
