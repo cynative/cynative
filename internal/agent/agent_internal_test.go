@@ -677,8 +677,8 @@ func TestRenderTaskStart(t *testing.T) {
 	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
 	a.renderer = echoRenderer
 
-	a.renderTaskStart("investigate X", &buf)
-	if got := buf.String(); got != "▶ Delegating sub-task: investigate X" {
+	a.renderTaskStart(&buf)
+	if got := buf.String(); got != "▶ Delegating sub-task" {
 		t.Errorf("output = %q, want start notice", got)
 	}
 }
@@ -696,30 +696,6 @@ func TestRenderTaskEnd(t *testing.T) {
 		if got := buf.String(); got != want {
 			t.Errorf("renderTaskEnd(%v) = %q, want %q", ok, got, want)
 		}
-	}
-}
-
-// --- verboseWriter tests ---
-
-func TestVerboseWriter_Set(t *testing.T) {
-	t.Parallel()
-
-	var buf bytes.Buffer
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
-	a.verbose = &buf
-
-	if a.verboseWriter() != &buf {
-		t.Error("verboseWriter did not return the set verbose writer")
-	}
-}
-
-func TestVerboseWriter_NilDiscards(t *testing.T) {
-	t.Parallel()
-
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
-	// a.verbose is nil.
-	if a.verboseWriter() != io.Discard {
-		t.Error("verboseWriter did not fall back to io.Discard")
 	}
 }
 

@@ -29,10 +29,9 @@ func (a *Agent) renderTurn(msg *schema.Message, w io.Writer) {
 	}
 }
 
-// renderTodos renders the current todo list as a markdown checklist to w — the
-// owning run's output. A sub-run's plan therefore renders to the sub-run's
-// writer (verbose stderr, or discarded), keeping concurrent runs from
-// interleaving on the main transcript.
+// renderTodos renders the current todo list as a markdown checklist to w, the
+// owning run's output. A sub-run's output is discarded, so its plan never
+// reaches the main transcript.
 func (a *Agent) renderTodos(todos []todo, w io.Writer) {
 	var b strings.Builder
 	b.WriteString("## 📋 Investigation plan\n\n")
@@ -44,8 +43,9 @@ func (a *Agent) renderTodos(todos []todo, w io.Writer) {
 
 // renderTaskStart announces a delegated sub-task on w — the parent run's
 // output, so the bracket shows up in the transcript that delegated the work.
-func (a *Agent) renderTaskStart(description string, w io.Writer) {
-	a.renderer(schema.AssistantMessage("▶ Delegating sub-task: "+description, nil), a.style, w)
+// The description is model text, so it is not printed.
+func (a *Agent) renderTaskStart(w io.Writer) {
+	a.renderer(schema.AssistantMessage("▶ Delegating sub-task", nil), a.style, w)
 }
 
 // renderTaskEnd closes a sub-task bracket on w. ok reports whether the sub-run

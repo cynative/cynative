@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 
 	"github.com/cynative/cynative/internal/schema"
 )
@@ -59,8 +60,8 @@ const (
 )
 
 // subagentTruncatedMarker tells the parent model that a sub-agent's
-// conclusion was cut off. The sub-run renders its own notice to the verbose
-// writer, which is [io.Discard] without -v, so without this the parent would
+// conclusion was cut off. The sub-run renders its own notice to its output,
+// which is [io.Discard], so without this the parent would
 // build on a truncated finding with no signal. Host-authored: no backend text.
 const subagentTruncatedMarker = "[The sub-agent's answer reached the model's output limit and may be incomplete.]"
 
@@ -139,11 +140,12 @@ func (t *taskTool) runScoped(ctx context.Context, rs *runState, argumentsInJSON 
 		schema.UserMessage(args.Description),
 	}
 
-	// The sub-run gets its own state: elevated depth (immutable), the verbose
-	// writer as its output, and a fresh plan.
-	sub := &runState{depth: rs.depth + 1, out: t.agent.verboseWriter(), runID: rs.runID}
+	// The sub-run gets its own state: elevated depth (immutable), a discarded
+	// output, and a fresh plan. Its prose is model text that went through no
+	// redaction, so only its fixed -v tool events reach the terminal.
+	sub := &runState{depth: rs.depth + 1, out: io.Discard, runID: rs.runID}
 
-	t.agent.renderTaskStart(args.Description, rs.out)
+	t.agent.renderTaskStart(rs.out)
 	answer, err := t.agent.run(ctx, sub, seed, t.agent.maxSubagentIter)
 	// A sub-agent that ran out of iterations or could not produce an answer still
 	// completed as far as the parent is concerned: it reports the outcome as a tool

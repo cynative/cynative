@@ -112,11 +112,9 @@ type Agent struct {
 	tools    toolset
 	renderer func(*schema.Message, string, io.Writer)
 	style    string
-	// verbose is the writer sub-runs render their output to; renderTurn also writes
-	// per-tool-call notices here under --verbose. It is shared across all concurrent
-	// sub-runs (each sub-run's out is set to verbose), so it must remain a
-	// write-tolerant sink — stderr or io.Discard — until a future change adds framed per-run
-	// output. Nil when --verbose is not set (verboseWriter falls back to io.Discard).
+	// verbose receives the fixed per-tool-call notices renderTurn writes under
+	// --verbose. Concurrent sub-runs share it, so it must stay a write-tolerant
+	// sink such as stderr. Nil when --verbose is not set.
 	verbose         io.Writer
 	systemPrompt    string
 	maxIter         int
@@ -266,15 +264,6 @@ func (a *Agent) stopNotice(err error) (string, bool) {
 	}
 
 	return "", false
-}
-
-// verboseWriter returns the writer sub-runs render verbose output to.
-func (a *Agent) verboseWriter() io.Writer {
-	if a.verbose != nil {
-		return a.verbose
-	}
-
-	return io.Discard
 }
 
 // interrupted reports whether a graceful stop was requested; a nil interrupter never is.

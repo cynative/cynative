@@ -197,7 +197,7 @@ func TestTaskTool_RunBracketsSubRun(t *testing.T) {
 	}
 
 	out := buf.String()
-	if !strings.Contains(out, "▶ Delegating sub-task: investigate X") {
+	if !strings.Contains(out, "▶ Delegating sub-task") || strings.Contains(out, "investigate X") {
 		t.Errorf("out = %q, want start notice", out)
 	}
 	if !strings.Contains(out, "■ Sub-task complete") {
@@ -207,6 +207,39 @@ func TestTaskTool_RunBracketsSubRun(t *testing.T) {
 	// output — only the bracket notices may appear there.
 	if strings.Contains(out, "sub summary") {
 		t.Errorf("out = %q, sub-agent summary leaked onto the main output", out)
+	}
+}
+
+func TestTaskTool_SubRunProseStaysOffTheTerminal(t *testing.T) {
+	t.Parallel()
+
+	// Under -v the sub-run's prose and its task description reach neither the
+	// verbose writer nor the parent output; only the fixed tool event and the
+	// two bracket lines are printed.
+	model := &scriptedModel{msgs: []*schema.Message{
+		schema.AssistantMessage("fixture-sub-prose step", []schema.ToolCallBlock{
+			{ID: "c1", Name: "echo", Arguments: "{}"},
+		}),
+		schema.AssistantMessage("fixture-sub-prose answer", nil),
+	}}
+	a := newTestAgent(model, map[string]schema.InvokableTool{"echo": &echoTool{ran: nil}})
+	a.maxSubagentIter = 3
+	a.renderer = echoRenderer
+
+	var verbose, buf bytes.Buffer
+	a.verbose = &verbose
+
+	if _, err := newTaskTool(a).runScoped(
+		context.Background(), rootState(&buf), `{"description":"fixture-sub-description"}`,
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got, want := verbose.String(), "\n\U0001f527 echo\n"; got != want {
+		t.Errorf("verbose = %q, want %q", got, want)
+	}
+	if got, want := buf.String(), "▶ Delegating sub-task■ Sub-task complete"; got != want {
+		t.Errorf("out = %q, want %q", got, want)
 	}
 }
 
@@ -250,7 +283,7 @@ func TestTaskTool_RunBracketsFailureOnSubModelError(t *testing.T) {
 	}
 
 	out := buf.String()
-	if !strings.Contains(out, "▶ Delegating sub-task: go") {
+	if !strings.Contains(out, "▶ Delegating sub-task") {
 		t.Errorf("out = %q, want start notice", out)
 	}
 	if !strings.Contains(out, "■ Sub-task failed") {
