@@ -201,6 +201,7 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 - Header entries keep their names, multiplicity, and non-credential values (`Content-Type` survives for `specs/github.py:142-143` and `specs/aws.py:148`); credential-header values are masked.
 - The credential header list moves into `internal/redact` (a leaf package) as the union of `auth/provider.go:137-147` and `redact/rules.go:226-238`, 11 names pinned by count. Both `credentialHeaders` and `denylistedHeaders` read it, ending the hand sync described in `AGENTS.md` (item 1b updates that line). The request-side reject therefore also refuses model-supplied `Set-Cookie` and `X-Amz-Security-Token`, which is intended.
 - In item 1b the existing redactor applies the header rule; item 4 implements it in the JSON name/value matcher, item 5 wires it, and item 8 keeps it.
+- CLI audit results (item 1a) go through `redact.NewAuditText(auth.IsSignedRedirectHost)`. It runs `redact.New()` and then `redact.NewSignedText` over the whole result, and keeps that output only when it equals `redact.New()` applied after the signed cuts alone. If the two differ, the default pass hid a signed URL from the signed scan or the two passes overlap, and the whole result is recorded as `[REDACTED:audit-result]`. Two known cases: the default JWT rule breaks a `\u` escape in front of an escaped signed host, and a signed URL is followed by a JSON object with an escaped credential key. The signed pass is `NewMCP` without its JSON-string step: it finds a signed URL by scanning, and the URL ends at the first whitespace, control character, `"`, `<` or `>`, so text after it survives. The reply the model sees is unchanged and keeps the full URL. A signed host anywhere in a run of text cuts that run's query, so `https://example.com/codeload.github.com/items?page=2` loses `?page=2` in the audit copy.
 
 ### D13. Model boundary
 
@@ -258,7 +259,7 @@ The budget exhaustion row is pinned at 32 KiB.
 
 ## Accepted limits
 
-These six accepted limits require project owner approval and are listed in the disclosure spec. Limits 1 to 5 apply only to text layer A did not parse. "Today" is `redact.New()` at `de8dfde`.
+These nine accepted limits require project owner approval and are listed in the disclosure spec. Limits 1 to 5 apply only to text layer A did not parse. "Today" is `redact.New()` at `de8dfde`.
 
 1. **Names not spelled plainly:** escaped twice or more, `\u`-spelled where pass 1 did not decode the object or argv, split across lines, anchored or tagged. Pass 1 still masks a `\u` name in complete JSON (#420, `redact_prose_test.go:29,34`). **Today masks all of these.**
 2. **Pairs pass 1 cannot decode:** broken or wrapped JSON, Go `%q`, Python repr and `pprint`, `NaN`/`Infinity` objects, argv broken across lines or with a bad escape, logfmt. **Today masks** multi-line broken JSON, `%q`-wrapped pairs, `NaN`/`Infinity`, unprefixed `pprint`, and broken or badly escaped argv. **Unmasked today too:** bare logfmt (`name=DB_PASSWORD value=v`) and prefixed repr.
@@ -267,11 +268,17 @@ These six accepted limits require project owner approval and are listed in the d
 5. **Command shapes outside P1:** `curl -u user:v`, `--from-literal=password=v`, bare mid-line `key: v`, single-quoted pairs (`{'password': 'v'}`), escaped argv pairs (`\"--password\",\"v\"`). **Today masks** single-quoted pairs and escaped argv pairs. **Unmasked today too:** the first three.
 6. **Any unit:** #428 split XML strings, the interactive script literal (D11), a scalar `value` under a credential key (`{"adminPassword":{"value":"v"}}`). **Released today too.**
 
+Limits 7 to 9 apply only to CLI audit results (D12, item 1a). The project owner approved them on 2026-12-11.
+
+7. **A signed URL holding a raw space, line break, `"`, `<` or `>`** stays readable from that character on, in a `Location` header or in text. The signed hosts are three GitHub hosts and a family of GitHub's Azure Blob hosts. GitHub percent-encodes these URLs, and none of the seven captured redirects in `internal/auth/testdata/github_redirects.json` holds one of those characters. That does not cover every host in the Blob family. A real capture with the shape reopens this limit. **Released today too.**
+8. **In JSON, a signed URL without a query, then an escaped newline, then a word holding `?`:** `<URL>\narchive?label=kept` loses `?label=kept`. **Kept today.**
+9. **A signed URL followed by U+00A0** loses the next word. **Kept today.**
+
 ## Work plan
 
 ### Pre-merge gate
 
-Every item that changes audit bytes or response bodies (1b, 5, 6, 7a, 7b, 8) requires, before merge:
+Every item that changes audit bytes or response bodies (1a, 1b, 5, 6, 7a, 7b, 8) requires, before merge:
 
 - `make check`.
 - A live run of the affected connector suites and `agent-e2e` dispatched from the branch with the Python mirror active.
