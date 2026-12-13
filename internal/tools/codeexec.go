@@ -240,9 +240,24 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	return out, nil
 }
 
+// DecodeCodeScript returns the script the research CLI's code_execution tool
+// runs for arguments, decoded the way the tool decodes them.
+func DecodeCodeScript(arguments string) (string, error) {
+	var args codeArgs
+	if err := decodeCLICodeArgs(arguments, &args); err != nil {
+		return "", err
+	}
+
+	return args.Code, nil
+}
+
+func decodeCLICodeArgs(raw string, args *codeArgs) error {
+	return json.Unmarshal([]byte(raw), args) //nolint:wrapcheck // the caller supplies the context.
+}
+
 func (t *codeExecutionTool) decodeCodeArgs(raw string, args *codeArgs) error {
 	if t.surface != SurfaceMCP {
-		return json.Unmarshal([]byte(raw), args) //nolint:wrapcheck // Run supplies the tool context.
+		return decodeCLICodeArgs(raw, args)
 	}
 	mcp := struct {
 		*codeArgs

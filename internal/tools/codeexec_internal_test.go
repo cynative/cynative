@@ -459,3 +459,47 @@ func TestNewCodeExecutionTool_OptionalTimeout(t *testing.T) {
 		t.Errorf("required = %v, want [code]", got)
 	}
 }
+
+func TestDecodeCodeScript_AgreesWithTool(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range []string{
+		`{"code":"a()","Code":"b()"}`,
+		`{"Code":"a()","code":"b()"}`,
+		`{"code":"a()","code":"b()"}`,
+		`{"CODE":"b()"}`,
+	} {
+		var ran string
+		mock := &codeRunnerMock{ //nolint:exhaustruct // captures the script only
+			RunFunc: func(_ context.Context, code string, _ time.Duration) (string, error) {
+				ran = code
+				return "", nil
+			},
+		}
+		tl, _ := NewCodeExecutionToolWithOpts(
+			nil,
+			nil,
+			sandbox.DefaultMaxConcurrency,
+			WithCodeSandboxFactory(func(_ map[string]sandbox.ToolFunc, _ io.Writer, _ int) (codeRunner, error) {
+				return mock, nil
+			}),
+		)
+		if _, err := tl.Run(context.Background(), args); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+
+		got, err := DecodeCodeScript(args)
+		if err != nil || got != ran || got != "b()" {
+			t.Errorf("DecodeCodeScript(%s) = %q, %v; tool ran %q", args, got, err, ran)
+		}
+	}
+}
+
+func TestDecodeCodeScript_RefusesStringTimeout(t *testing.T) {
+	t.Parallel()
+
+	got, err := DecodeCodeScript(`{"code":"x","timeout_seconds":"10"}`)
+	if err == nil || got != "" {
+		t.Errorf("DecodeCodeScript = %q, %v; want an error and no script", got, err)
+	}
+}
