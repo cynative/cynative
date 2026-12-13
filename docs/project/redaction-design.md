@@ -187,7 +187,7 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 - CLI verbose output (`sandbox/loop.go:77-83,167-173`, `agent/render.go:22`) and the sub-run writer (`task.go:144`) become fixed diagnostic events with no raw arguments, bodies, or signed URLs, including for rejected calls.
 - Calls approved without a person deciding (`--auto-approve`, `ui.go:433`, and session grants) print a fixed event: tool, method, and host for `http_request`, and the tool name otherwise.
 - Interactive approval prompts (`ui.go:316-464`) show:
-  - `http_request` as tool, method, host, path, query keys, and header names, with values passed through the D12 sanitizer.
+  - `http_request` as tool, method, host, path, query keys, and header names; no header values, query values or body. All of it comes from the arguments after the D12 sanitizer.
   - `code_execution` as the script passed through the D12 sanitizer.
   - Other tools as their sanitized arguments.
 - Error text is redacted before clipping.
@@ -259,7 +259,7 @@ The budget exhaustion row is pinned at 32 KiB.
 
 ## Accepted limits
 
-These nine accepted limits require project owner approval and are listed in the disclosure spec. Limits 1 to 5 apply only to text layer A did not parse. "Today" is `redact.New()` at `de8dfde`.
+These twelve accepted limits require project owner approval and are listed in the disclosure spec. Limits 1 to 5 apply only to text layer A did not parse. "Today" is `redact.New()` at `de8dfde`.
 
 1. **Names not spelled plainly:** escaped twice or more, `\u`-spelled where pass 1 did not decode the object or argv, split across lines, anchored or tagged. Pass 1 still masks a `\u` name in complete JSON (#420, `redact_prose_test.go:29,34`). **Today masks all of these.**
 2. **Pairs pass 1 cannot decode:** broken or wrapped JSON, Go `%q`, Python repr and `pprint`, `NaN`/`Infinity` objects, argv broken across lines or with a bad escape, logfmt. **Today masks** multi-line broken JSON, `%q`-wrapped pairs, `NaN`/`Infinity`, unprefixed `pprint`, and broken or badly escaped argv. **Unmasked today too:** bare logfmt (`name=DB_PASSWORD value=v`) and prefixed repr.
@@ -273,6 +273,12 @@ Limits 7 to 9 apply only to CLI audit results (D12, item 1a). The project owner 
 7. **A signed URL holding a raw space, line break, `"`, `<` or `>`** stays readable from that character on, in a `Location` header or in text. The signed hosts are three GitHub hosts and a family of GitHub's Azure Blob hosts. GitHub percent-encodes these URLs, and none of the seven captured redirects in `internal/auth/testdata/github_redirects.json` holds one of those characters. That does not cover every host in the Blob family. A real capture with the shape reopens this limit. **Released today too.**
 8. **In JSON, a signed URL without a query, then an escaped newline, then a word holding `?`:** `<URL>\narchive?label=kept` loses `?label=kept`. **Kept today.**
 9. **A signed URL followed by U+00A0** loses the next word. **Kept today.**
+
+Limits 10 to 12 apply only to interactive approval prompts (D11, item 1a). The project owner approved them on 2026-12-11. Only the person approving sees the prompt, and the connector gates still check every request the script sends.
+
+10. **A signed URL in a script with a raw space in its query** shows the rest of the query after the space, with the masking note. **Today the whole script is shown raw.**
+11. **A trailing space in a script** is not visible, and a script can behave differently because of it. **Same today.**
+12. **On a marked line, CR and CRLF look the same**, and so do a real character and its spelled-out escape on a line that holds both. **Today CR is printed raw.**
 
 ## Work plan
 
