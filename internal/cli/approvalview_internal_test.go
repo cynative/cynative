@@ -178,3 +178,177 @@ func TestEscapeJSONText(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestView(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, args, block, event string
+	}{
+		{
+			name: "repeated and cased keys resolve like the transport",
+			args: `{"url":"https://a.example/x","URL":"https://api.github.com/y","method":"POST","Method":"PUT",` +
+				`"headers":[{"key":"A","value":"1"}],"Headers":[{"key":"B","value":"2"}],"auth_provider":"github"}`,
+			block: prefixLines("{\n  \"method\": \"PUT\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/y\",\n" +
+				"  \"query_keys\": [],\n  \"header_names\": [\n    \"B\"\n  ]\n}"),
+			event: "🔧 http_request PUT api.github.com\n",
+		},
+		{
+			name:  "signed url with a second key",
+			args:  `{"method":"GET","url":"` + fixtureSignedURL + `&T=1"}`,
+			block: prefixLines(previewJSON("GET", "codeload.github.com", "/o/r", `"[query keys withheld]"`)),
+			event: "🔧 http_request GET codeload.github.com\n",
+		},
+		{
+			name:  "signed url with a malformed second key",
+			args:  `{"method":"GET","url":"` + fixtureSignedURL + `&T=%zz"}`,
+			block: prefixLines(previewJSON("GET", "codeload.github.com", "/o/r", `"[query keys withheld]"`)),
+			event: "🔧 http_request GET codeload.github.com\n",
+		},
+		{
+			name:  "original query does not parse",
+			args:  `{"url":"https://api.example.com/x?sig=%zz&cursor=3"}`,
+			block: prefixLines(previewJSON("GET", "api.example.com", "/x", `"[query keys withheld]"`)),
+			event: "🔧 http_request GET api.example.com\n",
+		},
+		{
+			name:  "url does not parse",
+			args:  `{"url":"https://api.github.com/%zz"}`,
+			block: notShownBlock,
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "arguments are not json",
+			args:  `not json`,
+			block: notShownBlock,
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "empty method and empty port",
+			args:  `{"url":"https://api.github.com:/x"}`,
+			block: prefixLines(previewJSON("GET", "api.github.com", "/x", `[]`)),
+			event: "🔧 http_request GET api.github.com\n",
+		},
+		{
+			name:  "userinfo is not shown",
+			args:  `{"url":"https://u:p@api.github.com"}`,
+			block: prefixLines(previewJSON("GET", "api.github.com", "/", `[]`)),
+			event: "🔧 http_request GET api.github.com\n",
+		},
+		{
+			name:  "host with a character url.Parse allows but the event does not",
+			args:  `{"url":"https://api_x.example/"}`,
+			block: prefixLines(previewJSON("GET", "api_x.example", "/", `[]`)),
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "uppercase dotted host with a port",
+			args:  `{"method":"HEAD","url":"https://API.Example.COM.:8443/"}`,
+			block: prefixLines(previewJSON("HEAD", "API.Example.COM.:8443", "/", `[]`)),
+			event: "🔧 http_request HEAD API.Example.COM.:8443\n",
+		},
+		{
+			name:  "ipv6 host",
+			args:  `{"url":"https://[2001:db8::1]:443/"}`,
+			block: prefixLines(previewJSON("GET", "[2001:db8::1]:443", "/", `[]`)),
+			event: "🔧 http_request GET [2001:db8::1]:443\n",
+		},
+		{
+			name:  "ipv6 host with a zone",
+			args:  `{"url":"https://[fe80::1%25eth0]/"}`,
+			block: prefixLines(previewJSON("GET", "[fe80::1%eth0]", "/", `[]`)),
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "bracketed ipv4 host",
+			args:  `{"url":"https://[192.0.2.1]/"}`,
+			block: notShownBlock,
+			event: "🔧 http_request\n",
+		},
+		{
+			name: "percent-encoded and empty query keys",
+			args: `{"url":"https://api.github.com/x?a%3Db=1&&c"}`,
+			block: prefixLines("{\n  \"method\": \"GET\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/x\",\n" +
+				"  \"query_keys\": [\n    \"a%3Db\",\n    \"c\"\n  ],\n  \"header_names\": []\n}"),
+			event: "🔧 http_request GET api.github.com\n",
+		},
+		{name: "opaque url", args: `{"url":"https:opaque"}`, block: notShownBlock, event: "🔧 http_request\n"},
+		{name: "plain http", args: `{"url":"http://api.github.com/"}`, block: notShownBlock, event: "🔧 http_request\n"},
+		{name: "bad port", args: `{"url":"https://h:99999999/"}`, block: notShownBlock, event: "🔧 http_request\n"},
+		{name: "empty hostname", args: `{"url":"https://:443/x"}`, block: notShownBlock, event: "🔧 http_request\n"},
+		{
+			name:  "literal marker in the url",
+			args:  `{"url":"https://api.github.com/x [redacted Location data]"}`,
+			block: notShownBlock,
+			event: "🔧 http_request\n",
+		},
+		{
+			name: "values, query values and body are not shown",
+			args: `{"method":"POST","url":"https://api.github.com/x?q=` + fixtureToken + `",` +
+				`"headers":[{"key":"X-Fixture","value":"` + fixtureToken + `"}],"body":"` + fixtureToken + `"}`,
+			block: prefixLines("{\n  \"method\": \"POST\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/x\",\n" +
+				"  \"query_keys\": [\n    \"q\"\n  ],\n  \"header_names\": [\n    \"X-Fixture\"\n  ]\n}"),
+			event: "🔧 http_request POST api.github.com\n",
+		},
+		{
+			name:  "lowercase method",
+			args:  `{"method":"get","url":"https://api.github.com/"}`,
+			block: prefixLines(previewJSON("get", "api.github.com", "/", `[]`)),
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "esc in the method",
+			args:  `{"method":"G\u001bET","url":"https://api.github.com/"}`,
+			block: prefixLines(previewJSON(`G\u001bET`, "api.github.com", "/", `[]`)),
+			event: "🔧 http_request\n",
+		},
+		{
+			name:  "c1 in the method",
+			args:  `{"method":"G\u0085ET","url":"https://api.github.com/"}`,
+			block: prefixLines(previewJSON(`G\u0085ET`, "api.github.com", "/", `[]`)),
+			event: "🔧 http_request\n",
+		},
+		{
+			name: "controls and a character above the bmp in header names",
+			args: `{"url":"https://api.github.com/","headers":[{"key":"A\u001bB","value":"1"},` +
+				`{"key":"C\u0085D","value":"2"},{"key":"E\udb40\udc01F","value":"3"}]}`,
+			block: prefixLines("{\n  \"method\": \"GET\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/\",\n" +
+				"  \"query_keys\": [],\n  \"header_names\": [\n    \"A\\u001bB\",\n    \"C\\u0085D\",\n" +
+				"    \"E\\udb40\\udc01F\"\n  ]\n}"),
+			event: "🔧 http_request GET api.github.com\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sanitized := sanitizeArgs(tt.args)
+			want := "🔧 Tool Call: http_request\n\n" + tt.block + "\n"
+			got := approvalPrompt("http_request", tt.args, sanitized)
+			if got != want {
+				t.Errorf("approvalPrompt:\n got %q\nwant %q", got, want)
+			}
+			if event := approvalEvent("http_request", tt.args, sanitized); event != tt.event {
+				t.Errorf("approvalEvent = %q, want %q", event, tt.event)
+			}
+			if strings.Contains(got, fixtureToken) {
+				t.Errorf("prompt holds the token: %q", got)
+			}
+		})
+	}
+}
+
+// previewJSON writes the indented preview for a request with no headers.
+func previewJSON(method, host, path, keys string) string {
+	return "{\n  \"method\": \"" + method + "\",\n  \"host\": \"" + host + "\",\n  \"path\": \"" + path +
+		"\",\n  \"query_keys\": " + keys + ",\n  \"header_names\": []\n}"
+}
+
+func TestApprovalEvent_OtherTools(t *testing.T) {
+	t.Parallel()
+
+	args := scriptArgs(t, "console.log('"+fixtureSignedURL+"')")
+	if got := approvalEvent("code_execution", args, sanitizeArgs(args)); got != "🔧 code_execution\n" {
+		t.Errorf("approvalEvent = %q", got)
+	}
+}

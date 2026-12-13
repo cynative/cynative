@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
 	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/transport"
 )
 
 // The approval view prints only printable ASCII and the line breaks between
@@ -15,6 +19,12 @@ import (
 // sequences and invisible characters cannot change what the approver reads.
 const (
 	codeExecutionTool = "code_execution"
+	httpRequestTool   = "http_request"
+
+	// signedURLMarker is the text D12 leaves where it cut a signed URL.
+	signedURLMarker = " [redacted Location data]"
+	keysWithheld    = "[query keys withheld]"
+	portBits        = 16
 
 	printableFirst = 0x20
 	printableLast  = 0x7e
@@ -39,12 +49,150 @@ func approvalPrompt(name, original, sanitized string) string {
 	switch name {
 	case codeExecutionTool:
 		b.WriteString(codeView(original, sanitized))
+	case httpRequestTool:
+		b.WriteString(requestBlockView(original, sanitized))
 	default:
 		b.WriteString(jsonBlock(sanitized))
 	}
 	b.WriteString("\n")
 
 	return b.String()
+}
+
+// approvalEvent is the one line an unattended call prints. For http_request it
+// names the method and host when both are safe to print as they are.
+func approvalEvent(name, original, sanitized string) string {
+	if name == httpRequestTool {
+		if preview, ok := requestView(original, sanitized); ok && allowedMethod(preview.Method) &&
+			safeHost(preview.Host) {
+			return "🔧 " + name + " " + preview.Method + " " + preview.Host + "\n"
+		}
+	}
+
+	return "🔧 " + name + "\n"
+}
+
+// requestPreview is what an http_request approval shows: no body, no query
+// values and no header values.
+type requestPreview struct {
+	Method      string   `json:"method"`
+	Host        string   `json:"host"`
+	Path        string   `json:"path"`
+	QueryKeys   any      `json:"query_keys"`
+	HeaderNames []string `json:"header_names"`
+}
+
+// requestView derives the preview from the sanitized arguments. The original
+// arguments only decide whether the URL already held the marker and whether
+// its query parses; nothing from them is shown.
+func requestView(original, sanitized string) (requestPreview, bool) {
+	var run, shown transport.RequestArgs
+	if json.Unmarshal([]byte(original), &run) != nil || json.Unmarshal([]byte(sanitized), &shown) != nil ||
+		strings.Contains(run.URL, signedURLMarker) {
+		return requestPreview{}, false
+	}
+	runURL, err := url.Parse(run.URL)
+	if err != nil {
+		return requestPreview{}, false
+	}
+	cutURL, _, cut := strings.Cut(shown.URL, signedURLMarker)
+	u, err := url.Parse(cutURL)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || !validPort(u.Port()) {
+		return requestPreview{}, false
+	}
+	preview := requestPreview{
+		Method:      shown.Method,
+		Host:        strings.TrimSuffix(u.Host, ":"),
+		Path:        u.EscapedPath(),
+		QueryKeys:   queryKeys(u.RawQuery),
+		HeaderNames: []string{},
+	}
+	if preview.Method == "" {
+		preview.Method = "GET"
+	}
+	if preview.Path == "" {
+		preview.Path = "/"
+	}
+	if _, qErr := url.ParseQuery(runURL.RawQuery); cut || qErr != nil {
+		preview.QueryKeys = keysWithheld
+	}
+	for _, h := range shown.Headers {
+		preview.HeaderNames = append(preview.HeaderNames, h.Key)
+	}
+
+	return preview, true
+}
+
+// requestBlockView prints the preview as an indented, escaped JSON object.
+func requestBlockView(original, sanitized string) string {
+	preview, ok := requestView(original, sanitized)
+	if !ok {
+		return notShown
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(preview) // strings and string slices always encode.
+
+	return jsonBlock(buf.String())
+}
+
+// queryKeys splits a raw query on & and takes the text before the first =,
+// without decoding. Empty segments are skipped, as [url.ParseQuery] skips them.
+func queryKeys(rawQuery string) []string {
+	keys := []string{}
+	for part := range strings.SplitSeq(rawQuery, "&") {
+		if part == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(part, "=")
+		keys = append(keys, key)
+	}
+
+	return keys
+}
+
+// validPort accepts no port or a decimal port that fits in 16 bits. [url.Parse]
+// already rejects a port with anything but digits.
+func validPort(port string) bool {
+	_, err := strconv.ParseUint(port, 10, portBits)
+
+	return port == "" || err == nil
+}
+
+// allowedMethod reports whether method is one of the seven the http_request
+// schema allows.
+func allowedMethod(method string) bool {
+	switch method {
+	case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS":
+		return true
+	default:
+		return false
+	}
+}
+
+// safeHost reports whether a preview host may print in the unattended line:
+// letters, digits, dots and hyphens with an optional port, or a bracketed IPv6
+// address without a zone and an optional port. [url.Parse] has already checked
+// the brackets and that the port is digits.
+func safeHost(host string) bool {
+	if inner, ok := strings.CutPrefix(host, "["); ok {
+		addr, err := netip.ParseAddr(inner[:strings.IndexByte(inner, ']')])
+
+		return err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	name, _, _ := strings.Cut(host, ":")
+	for _, r := range name {
+		if !isHostNameRune(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isHostNameRune(r rune) bool {
+	return r == '.' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
 // codeView shows the script the tool would run after masking, with a note when
