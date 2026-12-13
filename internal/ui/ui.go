@@ -3,8 +3,6 @@ package ui
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -313,19 +311,21 @@ func (u *UI) RenderMessage(msg *schema.Message, style string, w io.Writer) {
 	fmt.Fprint(w, u.RenderOrRaw(text, style))
 }
 
-// PrintToolCall formats and prints a tool call to u.promptW.
-func (u *UI) PrintToolCall(name, arguments, style string) {
-	fmt.Fprint(u.promptW, u.RenderOrRaw(formatToolCall(name, arguments), style))
+// PrintToolCall writes an approval view to u.promptW unchanged. The caller
+// builds the view from sanitized arguments, so nothing here renders or reflows
+// it.
+func (u *UI) PrintToolCall(text string) {
+	fmt.Fprint(u.promptW, text)
 }
 
-// PromptToolApproval asks the user to approve a tool call interactively. When the
-// tool already holds a session grant (alreadyGranted), it prints the call plus a
-// session-approved note and returns ApproveOnce without reading input — the grant
-// is already latched in the decorator, so re-returning ApproveSession would be
-// redundant.
-func (u *UI) PromptToolApproval(name, arguments, style string, alreadyGranted bool) tools.Decision {
+// PromptToolApproval asks the user to approve a tool call interactively.
+// arguments is the view to print, already built and sanitized by the caller.
+// When the tool already holds a session grant (alreadyGranted), it prints the
+// view and returns ApproveOnce without reading input. The grant is already
+// latched in the decorator, so returning ApproveSession again would be redundant.
+func (u *UI) PromptToolApproval(_, arguments, _ string, alreadyGranted bool) tools.Decision {
 	if u.controller != nil {
-		return u.approveSingleKey(name, arguments, style, alreadyGranted)
+		return u.approveSingleKey(arguments, alreadyGranted)
 	}
 
 	// Fallback (no editor controller — the scanner path: headless, piped, or
@@ -342,14 +342,12 @@ func (u *UI) PromptToolApproval(name, arguments, style string, alreadyGranted bo
 	if u.isInterrupted() { // (1) pre-print: already tripped → deny before printing or reading.
 		return tools.Deny
 	}
-	u.PrintToolCall(name, arguments, style)
+	u.PrintToolCall(arguments)
 	if u.isInterrupted() { // (2) shared post-print: a stop raced in during the print → deny before reading or approving.
 		return tools.Deny
 	}
 
 	if alreadyGranted {
-		fmt.Fprintf(u.promptW, "↳ Auto-approved (session)\n")
-
 		return tools.ApproveOnce
 	}
 
@@ -369,17 +367,16 @@ func (u *UI) PromptToolApproval(name, arguments, style string, alreadyGranted bo
 // alreadyGranted fast-path), a stop that races in during the granted-call print
 // denies on a post-print re-check, and an Esc/Ctrl-C during the prompt denies this
 // call (the agent loop also halts at its next checkpoint).
-func (u *UI) approveSingleKey(name, arguments, style string, alreadyGranted bool) tools.Decision {
+func (u *UI) approveSingleKey(arguments string, alreadyGranted bool) tools.Decision {
 	if u.controller.Interrupted() { // D5: already tripped → deny, no read.
 		return tools.Deny
 	}
 
-	u.PrintToolCall(name, arguments, style)
+	u.PrintToolCall(arguments)
 	if alreadyGranted {
 		if u.controller.Interrupted() { // a stop that raced in during the print still denies the granted call.
 			return tools.Deny
 		}
-		fmt.Fprintf(u.promptW, "↳ Auto-approved (session)\n")
 
 		return tools.ApproveOnce
 	}
@@ -427,11 +424,10 @@ func parseDecision(raw string) tools.Decision {
 	}
 }
 
-// AutoApproveToolCall prints the tool call and auto-approves it. The session grant
-// is irrelevant here — --auto-approve approves every call unconditionally.
-func (u *UI) AutoApproveToolCall(name, arguments, style string, _ bool) tools.Decision {
-	u.PrintToolCall(name, arguments, style)
-	fmt.Fprintf(u.promptW, "Auto-approved\n")
+// AutoApproveToolCall prints the view the caller built and approves the call.
+// The session grant does not matter here: --auto-approve approves every call.
+func (u *UI) AutoApproveToolCall(_, arguments, _ string, _ bool) tools.Decision {
+	u.PrintToolCall(arguments)
 
 	return tools.ApproveOnce
 }
@@ -445,35 +441,6 @@ func (u *UI) PromptUserInput(prompt string) (string, bool) {
 	}
 
 	return strings.TrimSpace(line), true
-}
-
-// formatToolCall renders a tool call as markdown. A code_execution-style payload
-// (a non-empty "code" field) is shown as a readable script block so the host can
-// review it before approving; other tools render their arguments as JSON.
-func formatToolCall(name, arguments string) string {
-	if code, ok := codePayload(arguments); ok {
-		return fmt.Sprintf("🔧 Tool Call: `%s`\n\n```javascript\n%s\n```\n", name, code)
-	}
-
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, []byte(arguments), "", "  "); err == nil {
-		arguments = buf.String()
-	}
-
-	return fmt.Sprintf("🔧 Tool Call: `%s`\n\n```json\n%s\n```\n", name, arguments)
-}
-
-// codePayload returns the script when arguments carry a non-empty "code" field.
-func codePayload(arguments string) (string, bool) {
-	var probe struct {
-		Code string `json:"code"`
-	}
-
-	if err := json.Unmarshal([]byte(arguments), &probe); err != nil || probe.Code == "" {
-		return "", false
-	}
-
-	return probe.Code, true
 }
 
 // ConnectorState is the visual state of a connector inventory line. The glyph

@@ -186,6 +186,15 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 // result record it wrote and the reply the model would see.
 func sinkResult(t *testing.T, tool resultTool) (audit.Record, string) {
 	t.Helper()
+	_, result, reply := sinkRecords(t, tool, "{}")
+
+	return result, reply
+}
+
+// sinkRecords runs tool once with args through the production audit sink and
+// returns the attempt and result records it wrote and the reply.
+func sinkRecords(t *testing.T, tool resultTool, args string) (audit.Record, audit.Record, string) {
+	t.Helper()
 	cfg := validCfg()
 	cfg.Audit.Enabled = true
 	cfg.Audit.Path = filepath.Join(t.TempDir(), "audit.jsonl")
@@ -195,7 +204,7 @@ func sinkResult(t *testing.T, tool resultTool) (audit.Record, string) {
 	}
 	reply, _, err := toolcall.Invoke(context.Background(), toolcall.Invocation{
 		Sink: sink, Scope: audit.Scope{SessionID: "s", RunID: "r", CallID: "c1"},
-		Tool: tool, Name: "http_request", Args: "{}",
+		Tool: tool, Name: "http_request", Args: args,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -216,5 +225,27 @@ func sinkResult(t *testing.T, tool resultTool) (audit.Record, string) {
 		t.Fatal(err)
 	}
 
-	return result, reply
+	return attempt, result, reply
+}
+
+// TestAuditSink_SignedApprovalURLs records both #539 URLs through the
+// production audit sink; neither record keeps the token.
+func TestAuditSink_SignedApprovalURLs(t *testing.T) {
+	t.Parallel()
+	const (
+		token = "fixture-0123456789abcdef0123456789abcdef01"
+		want  = `{"method":"GET","url":"https://codeload.github.com/o/r [redacted Location data]","auth_provider":"github"}`
+	)
+	for _, query := range []string{"?token=" + token + "&" + token + "=1", "?token=" + token + "&" + token + "=%zz"} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			args := `{"method":"GET","url":"https://codeload.github.com/o/r` + query + `","auth_provider":"github"}`
+			attempt, result, _ := sinkRecords(t, resultTool{out: "ok"}, args)
+			for _, rec := range []audit.Record{attempt, result} {
+				if string(rec.Arguments) != want || strings.Contains(string(rec.Arguments), token) {
+					t.Errorf("%s arguments = %s, want %s", rec.Phase, rec.Arguments, want)
+				}
+			}
+		})
+	}
 }

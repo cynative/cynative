@@ -59,6 +59,20 @@ func approvalPrompt(name, original, sanitized string) string {
 	return b.String()
 }
 
+// wrapPrompter hands p a view of each call instead of its raw arguments: the
+// one-line event when the run is unattended or the call holds a session grant,
+// otherwise the full approval view. sanitize is the MCP redactor.
+func wrapPrompter(p tools.Prompter, sanitize func(string) string, unattended bool) tools.Prompter {
+	return func(name, args, style string, granted bool) tools.Decision {
+		shown := sanitize(args)
+		if unattended || granted {
+			return p(name, approvalEvent(name, args, shown), style, granted)
+		}
+
+		return p(name, approvalPrompt(name, args, shown), style, granted)
+	}
+}
+
 // approvalEvent is the one line an unattended call prints. For http_request it
 // names the method and host when both are safe to print as they are.
 func approvalEvent(name, original, sanitized string) string {

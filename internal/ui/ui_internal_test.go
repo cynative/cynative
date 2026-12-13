@@ -188,43 +188,18 @@ func TestRenderMessage_Nil(t *testing.T) {
 	}
 }
 
-func TestPrintToolCall_WritesToErrW(t *testing.T) {
-	t.Parallel()
-
-	u, errBuf := newTestUI(t, "", nil)
-
-	u.PrintToolCall("my_tool", `{"key":"value"}`, "dark")
-
-	if !strings.Contains(errBuf.String(), "my_tool") {
-		t.Errorf("expected tool name in errW output, got: %q", errBuf.String())
-	}
-}
-
-func TestPrintToolCall_RenderError(t *testing.T) {
+func TestPrintToolCall_WritesTextUnchanged(t *testing.T) {
 	t.Parallel()
 
 	u, errBuf := newTestUI(t, "", func(string, string) (string, error) {
-		return "", errors.New("render boom")
+		return "", errors.New("the renderer must not run")
 	})
 
-	// Should not panic; falls back to plain text.
-	u.PrintToolCall("test_tool", `{"key":"value"}`, "dark")
+	const text = "🔧 Tool Call: my_tool\n\n│ ```json\n│ {\"key\":\"value\"}\n\n"
+	u.PrintToolCall(text)
 
-	if !strings.Contains(errBuf.String(), "test_tool") {
-		t.Errorf("expected tool name in fallback output, got: %q", errBuf.String())
-	}
-}
-
-func TestPrintToolCall_InvalidJSON(t *testing.T) {
-	t.Parallel()
-
-	u, errBuf := newTestUI(t, "", nil)
-
-	// Invalid JSON in arguments should not panic; pretty-printing is skipped.
-	u.PrintToolCall("test_tool", `{bad json}`, "dark")
-
-	if !strings.Contains(errBuf.String(), "test_tool") {
-		t.Errorf("expected tool name in output, got: %q", errBuf.String())
+	if errBuf.String() != text {
+		t.Errorf("output = %q, want %q", errBuf.String(), text)
 	}
 }
 
@@ -294,11 +269,11 @@ func TestPromptToolApproval_AlreadyGranted_AutoApprovesWithoutReadingInput(t *te
 
 	u, errBuf := newTestUI(t, "should-not-be-read\n", nil)
 
-	if got := u.PromptToolApproval("code_execution", `{"code":"x"}`, "dark", true); got != tools.ApproveOnce {
+	if got := u.PromptToolApproval("code_execution", "🔧 code_execution\n", "dark", true); got != tools.ApproveOnce {
 		t.Errorf("granted path got %v, want ApproveOnce", got)
 	}
-	if !strings.Contains(errBuf.String(), "Auto-approved (session)") {
-		t.Errorf("granted path output = %q, want session note", errBuf.String())
+	if errBuf.String() != "🔧 code_execution\n" {
+		t.Errorf("granted path output = %q, want only the passed text", errBuf.String())
 	}
 	if in, ok := u.PromptUserInput("> "); !ok || in != "should-not-be-read" {
 		t.Errorf("granted path consumed input; PromptUserInput got (%q,%v)", in, ok)
@@ -355,10 +330,10 @@ func TestAutoApproveToolCall_WritesToErrW(t *testing.T) {
 
 	u, errBuf := newTestUI(t, "", nil)
 
-	u.AutoApproveToolCall("test_tool", `{}`, "dark", false)
+	u.AutoApproveToolCall("test_tool", "🔧 test_tool\n", "dark", false)
 
-	if !strings.Contains(errBuf.String(), "Auto-approved") {
-		t.Errorf("expected 'Auto-approved' in errW, got: %q", errBuf.String())
+	if errBuf.String() != "🔧 test_tool\n" {
+		t.Errorf("output = %q, want only the passed text", errBuf.String())
 	}
 }
 
@@ -401,50 +376,6 @@ func TestPromptUserInput_WritesPromptToErrW(t *testing.T) {
 
 	if !strings.Contains(errBuf.String(), "ask>") {
 		t.Errorf("expected prompt in errW, got: %q", errBuf.String())
-	}
-}
-
-func TestFormatToolCall_CodeRendersReadably(t *testing.T) {
-	t.Parallel()
-
-	out := formatToolCall("code_execution", `{"code":"const x = 1;\nconsole.log(x)"}`)
-
-	if !strings.Contains(out, "```javascript") {
-		t.Errorf("expected a javascript code fence, got: %s", out)
-	}
-
-	if !strings.Contains(out, "const x = 1;\nconsole.log(x)") {
-		t.Errorf("expected unescaped script, got: %s", out)
-	}
-}
-
-func TestFormatToolCall_RegularToolRendersJSON(t *testing.T) {
-	t.Parallel()
-
-	out := formatToolCall("http_request", `{"method":"GET"}`)
-
-	if !strings.Contains(out, "```json") || !strings.Contains(out, `"method": "GET"`) {
-		t.Errorf("expected indented JSON, got: %s", out)
-	}
-}
-
-func TestFormatToolCall_EmptyCodeFallsBackToJSON(t *testing.T) {
-	t.Parallel()
-
-	out := formatToolCall("x", `{"code":""}`)
-
-	if !strings.Contains(out, "```json") {
-		t.Errorf("empty code should render as JSON, got: %s", out)
-	}
-}
-
-func TestFormatToolCall_BadJSONRendersRaw(t *testing.T) {
-	t.Parallel()
-
-	out := formatToolCall("x", "not-json")
-
-	if !strings.Contains(out, "not-json") {
-		t.Errorf("expected raw arguments, got: %s", out)
 	}
 }
 
@@ -1002,7 +933,7 @@ func TestWithPromptWriter_RoutesPromptsAwayFromFooter(t *testing.T) {
 		errW:   footerBuf,
 	}, WithPromptWriter(promptBuf), WithInput(strings.NewReader("")))
 
-	u.PrintToolCall("my_tool", `{}`, "dark")
+	u.PrintToolCall("my_tool")
 	u.RenderFooter(metrics.Stats{}, "session") //nolint:exhaustruct // empty stats render the no-token footer.
 
 	if !strings.Contains(promptBuf.String(), "my_tool") {
@@ -1200,7 +1131,7 @@ func TestWithTerminalEditor_PinsPromptWriter(t *testing.T) {
 	if u.promptW != rw {
 		t.Errorf("WithTerminalEditor must pin promptW to the terminal writer")
 	}
-	u.PrintToolCall("my_tool", "{}", "dark")
+	u.PrintToolCall("my_tool")
 	if !strings.Contains(rw.String(), "my_tool") {
 		t.Errorf("tool preview must reach the terminal writer, got %q", rw.String())
 	}
@@ -1252,11 +1183,11 @@ func TestPromptToolApproval_FallbackGrantedInterruptedAfterPrintDenies(t *testin
 		promptW:     buf,
 		interrupted: func() bool { return calls.Add(1) > 1 },
 	}
-	if got := u.PromptToolApproval("t", "{}", "dark", true); got != tools.Deny {
+	if got := u.PromptToolApproval("t", "🔧 t\n", "dark", true); got != tools.Deny {
 		t.Errorf("granted fallback interrupted-after-print got %v, want Deny", got)
 	}
-	if strings.Contains(buf.String(), "Auto-approved") {
-		t.Errorf("must not auto-approve when a stop raced in: %q", buf.String())
+	if buf.String() != "🔧 t\n" {
+		t.Errorf("output = %q, want only the event printed before the stop", buf.String())
 	}
 }
 
