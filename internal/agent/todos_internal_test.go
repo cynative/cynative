@@ -158,8 +158,9 @@ func TestOrchestrationTools_PublicRunReturnsGuidance(t *testing.T) {
 func TestWriteTodos_SubRunDoesNotTouchParentState(t *testing.T) {
 	t.Parallel()
 
-	// A write_todos call inside a task sub-run renders to the sub-run's writer
-	// (the verbose writer) and leaves the parent run's output untouched.
+	// A write_todos call inside a task sub-run renders to the sub-run's
+	// discarded output: neither the parent output nor the verbose writer gets
+	// the checklist, only the fixed tool event.
 	model := &scriptedModel{msgs: []*schema.Message{
 		toolCall("c1", "write_todos", `{"todos":[{"content":"sub step","status":"pending"}]}`),
 		schema.AssistantMessage("sub done", nil),
@@ -185,7 +186,7 @@ func TestWriteTodos_SubRunDoesNotTouchParentState(t *testing.T) {
 	if strings.Contains(parentOut.String(), "sub step") {
 		t.Errorf("parent output %q contains the sub-run checklist", parentOut.String())
 	}
-	if !strings.Contains(verbose.String(), "sub step") {
-		t.Errorf("verbose output %q missing the sub-run checklist", verbose.String())
+	if got, want := verbose.String(), "\n\U0001f527 write_todos\n"; got != want {
+		t.Errorf("verbose output = %q, want %q", got, want)
 	}
 }

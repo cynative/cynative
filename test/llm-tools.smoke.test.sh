@@ -182,7 +182,7 @@ then
 fi
 
 # 4. Cross-check on the human-visible path: the --verbose per-tool-call notice on
-# stderr names code_execution. render.go writes "\n<glyph> <tool> <args>\n", so
+# stderr names code_execution. render.go writes "\n🔧 <tool>\n" with no arguments, so
 # this matches the notice, not the "Tool Call:" approval preview (which is
 # TTY-routed and may not reach stderr).
 if ! grep -Fq '🔧 code_execution' "$workdir/err"; then

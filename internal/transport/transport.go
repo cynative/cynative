@@ -395,8 +395,6 @@ func (c *Client) ExecuteStructured(
 
 	if c.mcpResponses {
 		dropLocationTrailers(resp)
-	} else {
-		c.redactor.RedactHeader(resp.Header)
 	}
 
 	redactedBody := c.redactor.Redact(string(body))
@@ -532,11 +530,13 @@ func (c *Client) tlsTransport(
 	return base, nil
 }
 
-// FormatResponse redacts, dumps, and truncates an HTTP response. The body is
-// read first so net/http populates resp.Trailer (trailer values are only filled
-// once the body reaches EOF); then headers, trailers, and body are redacted
-// before the dump, so no credential material reaches the model.
+// FormatResponse redacts, dumps, and truncates an HTTP response. It masks the
+// headers first, the step the client does in send before its advisory hook.
+// The body is then read so net/http populates resp.Trailer (trailer values are
+// only filled once the body reaches EOF); trailers and body are redacted before
+// the dump, so no credential material reaches the model.
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
+	r.RedactHeader(resp.Header)
 	return formatResponse(context.Background(), resp, maxBytes, r, false)
 }
 
@@ -559,8 +559,6 @@ func formatResponse(ctx context.Context, resp *http.Response, maxBytes int, r re
 
 	if mcp {
 		dropLocationTrailers(resp)
-	} else {
-		r.RedactHeader(resp.Header)
 	}
 	// Populated by the read above; chunked trailers can carry credentials.
 	// RedactTrailer (not RedactHeader) so a Location trailer gets no redirect

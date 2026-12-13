@@ -2411,8 +2411,9 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if fake.redactN < 1 {
 			t.Errorf("redactN = %d, want >= 1", fake.redactN)
 		}
-		// FormatResponse redacts the Header (RedactHeader) and the Trailer
-		// (RedactTrailer — no Location exemption), so each fires exactly once.
+		// send masks the Header (RedactHeader) before the advisory hook and the
+		// formatter masks the Trailer (RedactTrailer, no Location exemption), so
+		// each fires exactly once.
 		if fake.headerN != 1 {
 			t.Errorf("headerN = %d, want 1", fake.headerN)
 		}
@@ -2435,12 +2436,28 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if fake.redactN < 1 {
 			t.Errorf("redactN = %d, want >= 1", fake.redactN)
 		}
-		// ExecuteStructured redacts only the Header, not the Trailer.
+		// send masks only the Header; ExecuteStructured masks no Trailer.
 		if fake.headerN != 1 {
 			t.Errorf("headerN = %d, want 1", fake.headerN)
 		}
 		if fake.trailerN != 0 {
 			t.Errorf("trailerN = %d, want 0", fake.trailerN)
+		}
+	})
+
+	t.Run("format response", func(t *testing.T) {
+		t.Parallel()
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK, Status: "200 OK", Proto: "HTTP/1.1",
+			Body: io.NopCloser(strings.NewReader("body")), Header: http.Header{},
+		}
+		fake := &countingRedactor{}
+		if _, err := FormatResponse(resp, 4096, fake); err != nil {
+			t.Fatalf("FormatResponse: %v", err)
+		}
+		if fake.headerN != 1 {
+			t.Errorf("headerN = %d, want 1", fake.headerN)
 		}
 	})
 }
@@ -2519,10 +2536,39 @@ func TestExecute_RedactsRealTrailer(t *testing.T) {
 type auditProvider struct {
 	*authtest.LoopbackProvider
 
-	audited bool
+	audited  bool
+	accepted string
 }
 
-func (a *auditProvider) AuditResponse(_ authreq.AuditView, _ http.Header) { a.audited = true }
+func (a *auditProvider) AuditResponse(_ authreq.AuditView, h http.Header) {
+	a.audited = true
+	a.accepted = h.Get("X-Accepted-Github-Permissions")
+}
+
+// TestExecute_AuditorSeesMaskedHeaders pins that the advisory hook reads
+// response headers only after they are masked, since it can copy a header value
+// into diagnostics.
+func TestExecute_AuditorSeesMaskedHeaders(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
+	srv, providers := newTLSTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Accepted-Github-Permissions", "issues=write,contents="+token)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	ap := &auditProvider{LoopbackProvider: providers[0].(*authtest.LoopbackProvider)}
+	args := makeArgs(t, map[string]any{
+		"method": "GET", "url": srv.URL + "/x", "auth_provider": ap.Name(),
+	})
+
+	if _, _, err := NewClient().Execute(context.Background(), args, []auth.Provider{ap}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "issues=write,contents=[REDACTED:github-token]"; ap.accepted != want {
+		t.Errorf("auditor saw %q, want %q", ap.accepted, want)
+	}
+}
 
 func TestExecute_invokesResponseAuditor(t *testing.T) {
 	t.Parallel()

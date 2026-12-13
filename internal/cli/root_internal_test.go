@@ -274,6 +274,9 @@ func TestNewRootCmd_VerboseShorthandWinsOverVersion(t *testing.T) {
 	if sh := rootCmd.Flags().ShorthandLookup("v"); sh == nil || sh.Name != "verbose" {
 		t.Fatalf("-v must resolve to --verbose, got %+v", sh)
 	}
+	if got := rootCmd.Flags().Lookup("verbose").Usage; got != "Print tool call events to stderr" {
+		t.Errorf("verbose usage = %q", got)
+	}
 
 	vf := rootCmd.Flags().Lookup("version")
 	if vf == nil {

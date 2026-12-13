@@ -38,7 +38,6 @@ const (
 	noOutputMessage   = "[script completed with no output]"
 	incompleteMessage = "[script did not complete]"
 	emptyObject       = "{}"
-	verboseClipLimit  = 200
 	interruptReason   = "sandbox: execution interrupted"
 	scriptErrorSuffix = "\n[error] script execution failed"
 )
@@ -56,7 +55,6 @@ type Sandbox struct {
 	out          *bytes.Buffer
 	maxOutput    int
 	verbose      io.Writer
-	redactArgs   bool
 	redact       func(string) string
 	sem          chan struct{}
 	pendingLimit int
@@ -96,18 +94,10 @@ type Sandbox struct {
 	outputTruncated bool
 }
 
-// Option configures one sandbox.
-type Option func(*Sandbox)
-
-// WithVerboseArgumentRedaction applies the sandbox redactor before clipping
-// verbose tool arguments. Workers receive the original converted arguments.
-func WithVerboseArgumentRedaction() Option {
-	return func(s *Sandbox) { s.redactArgs = true }
-}
-
 // New builds a sandbox whose runtime exposes console.log/console.error plus one
-// JS function per entry in funcs. verbose, when non-nil, receives a line per
-// inner tool call. maxOutput caps console capture and the host diagnostic
+// JS function per entry in funcs. verbose, when non-nil, receives a fixed line
+// naming the tool when each inner call starts and when it settles, never its
+// arguments or result. maxOutput caps console capture and the host diagnostic
 // separately. Each section that exceeds the cap adds a truncation marker. The
 // diagnostic follows the console section. redact is applied to the final output
 // and to every tool result and error message at the sandbox boundary (ahead
@@ -116,7 +106,6 @@ func WithVerboseArgumentRedaction() Option {
 // rather than silently leaking unredacted content.
 func New(
 	funcs map[string]ToolFunc, verbose io.Writer, maxOutput, maxConcurrency int, redact func(string) string,
-	opts ...Option,
 ) (*Sandbox, error) {
 	if maxConcurrency < 1 {
 		// A zero-capacity semaphore would park every tool call until the Run
@@ -135,10 +124,6 @@ func New(
 		funcs:        funcs,
 		build:        buildRuntime,
 		withTimeout:  context.WithTimeout,
-	}
-
-	for _, opt := range opts {
-		opt(s)
 	}
 
 	return s, s.build(s, funcs)
@@ -390,14 +375,4 @@ func (s *Sandbox) writeConsoleByte(b byte) bool {
 	s.out.WriteByte(b)
 
 	return true
-}
-
-// clip shortens a string to a single line for verbose logging.
-func clip(s string) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) > verboseClipLimit {
-		return s[:verboseClipLimit] + "…"
-	}
-
-	return s
 }

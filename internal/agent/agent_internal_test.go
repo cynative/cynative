@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -590,15 +591,17 @@ func TestRenderTurn_ToolCallVerbose(t *testing.T) {
 	t.Parallel()
 
 	var verbose bytes.Buffer
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
+	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{"echo": &echoTool{}})
 	a.verbose = &verbose
 
-	msg := toolCall("c1", "http_request", `{"url":"x"}`)
+	msg := schema.AssistantMessage("", []schema.ToolCallBlock{
+		{ID: "c1", Name: "echo", Arguments: `{"token":"fixture-token-arg"}`},
+		{ID: "c2", Name: "fixture-invented-name", Arguments: `{"token":"fixture-token-arg"}`},
+	})
 	a.renderTurn(msg, io.Discard)
 
-	out := verbose.String()
-	if !strings.Contains(out, "http_request") || !strings.Contains(out, `{"url":"x"}`) {
-		t.Errorf("verbose = %q, want tool-call notice", out)
+	if got, want := verbose.String(), "\n\U0001f527 echo\n\n\U0001f527 unknown tool\n"; got != want {
+		t.Errorf("verbose = %q, want %q", got, want)
 	}
 }
 
@@ -675,8 +678,8 @@ func TestRenderTaskStart(t *testing.T) {
 	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
 	a.renderer = echoRenderer
 
-	a.renderTaskStart("investigate X", &buf)
-	if got := buf.String(); got != "▶ Delegating sub-task: investigate X" {
+	a.renderTaskStart(&buf)
+	if got := buf.String(); got != "▶ Delegating sub-task" {
 		t.Errorf("output = %q, want start notice", got)
 	}
 }
@@ -694,30 +697,6 @@ func TestRenderTaskEnd(t *testing.T) {
 		if got := buf.String(); got != want {
 			t.Errorf("renderTaskEnd(%v) = %q, want %q", ok, got, want)
 		}
-	}
-}
-
-// --- verboseWriter tests ---
-
-func TestVerboseWriter_Set(t *testing.T) {
-	t.Parallel()
-
-	var buf bytes.Buffer
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
-	a.verbose = &buf
-
-	if a.verboseWriter() != &buf {
-		t.Error("verboseWriter did not return the set verbose writer")
-	}
-}
-
-func TestVerboseWriter_NilDiscards(t *testing.T) {
-	t.Parallel()
-
-	a := newTestAgent(&scriptedModel{}, map[string]schema.InvokableTool{})
-	// a.verbose is nil.
-	if a.verboseWriter() != io.Discard {
-		t.Error("verboseWriter did not fall back to io.Discard")
 	}
 }
 
@@ -2261,6 +2240,26 @@ func TestStoppedEarlyError_ErrorEscapesAndWraps(t *testing.T) {
 	}
 	if !errors.Is(err, errStoppedEarly) {
 		t.Error("stoppedEarlyError does not unwrap to errStoppedEarly")
+	}
+}
+
+// TestClampRawReason_RedactsBeforeClipping pins that a credential in a
+// backend stop reason is redacted before the 64-byte clip, so a token that
+// straddles the clip boundary leaves no prefix behind.
+func TestClampRawReason_RedactsBeforeClipping(t *testing.T) {
+	t.Parallel()
+
+	filler := strings.Repeat("r", 39) + " "
+	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
+
+	got := clampRawReason(filler + token)
+
+	want := strconv.Quote(filler + "[REDACTED:github-token]")
+	if got != want {
+		t.Errorf("clampRawReason() = %s, want %s", got, want)
+	}
+	if strings.Contains(got, "ghp_") || strings.Contains(got, "fixt") {
+		t.Errorf("clampRawReason() = %s, want no token fragment", got)
 	}
 }
 

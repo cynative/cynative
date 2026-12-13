@@ -270,9 +270,9 @@ func TestIntegration_SubagentIOStaysGated(t *testing.T) {
 		t.Error("sub-agent echo did not run on the approve path")
 	}
 	for _, want := range []string{
-		"step one",                       // Todo checklist surfaced without approval.
-		"▶ Delegating sub-task: sub job", // Task bracket start.
-		"■ Sub-task complete",            // Task bracket close.
+		"step one",              // Todo checklist surfaced without approval.
+		"▶ Delegating sub-task", // Task bracket start.
+		"■ Sub-task complete",   // Task bracket close.
 		"parent final",
 	} {
 		if !strings.Contains(out, want) {

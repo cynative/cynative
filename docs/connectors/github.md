@@ -111,7 +111,7 @@ Read-only is the default. The in-process classifier resolves each REST request t
 
 The category routing table is live-fetched from `raw.githubusercontent.com` and cached under `<cache.dir>/github`. The connector needs egress to `raw.githubusercontent.com`; with no network **and** no local cache, the connector fails closed — every `api.github.com` request is denied with a `github_hardening: category table not ready` error returned to the model. This matches how the cloud connectors fail closed without access to their vendor-hosted specification. Enterprise egress allow-lists that permit `api.github.com` but block the CDN should also allow `raw.githubusercontent.com`, or pre-prime the cache with one online run.
 
-A post-response advisory audit compares GitHub's authoritative `X-Accepted-GitHub-Permissions` response header against the classification and logs a one-line `github_hardening:` drift warning if a request classified as read appears to have needed more — defense-in-depth against an under-classification. It never blocks (the response already returned).
+A post-response advisory audit compares GitHub's authoritative `X-Accepted-GitHub-Permissions` response header against the classification and logs a one-line `github_hardening:` drift warning if a request classified as read appears to have needed more. The warning is fixed text and carries no header value. It is a defense-in-depth check against under-classification and never blocks, since the response has already returned.
 
 ### Credential injection
 

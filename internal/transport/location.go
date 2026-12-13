@@ -130,6 +130,8 @@ func (c *Client) send(
 			recordSendError(req.Context(), err)
 			return nil, fmt.Errorf("http request failed: %w", err)
 		}
+		// The advisory hook can write response header values to diagnostics.
+		c.redactor.RedactHeader(resp.Header)
 		return resp, nil
 	}
 

@@ -128,7 +128,7 @@ func newCodeExecutionToolFor(
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
 			if surface == SurfaceMCP {
-				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact, sandbox.WithVerboseArgumentRedaction())
+				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
 			}
 			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
 			// responses whose signed Location URL must survive for redirect-following.
@@ -457,6 +457,8 @@ func mcpCodePreamble() string {
 		"the way to execute code within Cynative",
 		cliCodeRedirect,
 		"Redirects are not followed. "+mcpLocationRule+"\n",
+		"returned. "+cliCodeLogging+" A tool result",
+		"returned; a tool result",
 		cliCodeState,
 		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n"+
 			"- "+mcpCredentialRule+" "+mcpUntrustedRule+"\n\n",
@@ -466,7 +468,8 @@ func mcpCodePreamble() string {
 const (
 	cliCodeRedirect = "Redirects are not followed — a 3xx resolves normally; follow headers.Location[0] with a new http_request " +
 		"if the target host is authorized.\n"
-	cliCodeState = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
+	cliCodeLogging = "Log whole values or parsed fields, never substrings cut from JSON text."
+	cliCodeState   = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
 		"are scoped to a single call.\n\n"
 )
 
@@ -478,8 +481,8 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"arithmetic); use this tool to compute or transform values you don't have (the current date/time, " +
 	"non-trivial or precision-sensitive math, parsing/reshaping data) and to orchestrate multi-step or " +
 	"multi-call work — but for a single host-tool request with no computation, call that tool directly instead " +
-	"of wrapping it in a script. Only what you console.log(...) is returned; a tool result that is JSON " +
-	"arrives as an object, otherwise a string.\n\n" +
+	"of wrapping it in a script. Only what you console.log(...) is returned. " + cliCodeLogging +
+	" A tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 	"Runtime: the sobek engine — ECMAScript 5.1 plus most of ES2015 (ES6); arrow functions, let/const, " +
 	"template strings, async/await, Promises, and top-level await all work. It is NOT Node or a browser: no " +
 	"fetch, require, filesystem, timers, URLSearchParams, or Buffer — build query strings with " +
