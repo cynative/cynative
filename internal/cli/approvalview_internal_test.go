@@ -378,7 +378,7 @@ func TestApprovalView_HandleFallsBack(t *testing.T) {
 	t.Parallel()
 	for _, suffix := range []string{
 		"N:1:::1", "N:1:h:8443", "N:1:h/x", "N:1:h x", "N:1:", "N:1:h%41", "N:1:h_x",
-		"N:1", "N:1:h:extra", ":1:h", "N:x:h",
+		"N:1", "N:1:h:extra", ":1:h", "N:x:h", "N:1:[h", "N:1:[h]",
 	} {
 		t.Run(suffix, func(t *testing.T) {
 			t.Parallel()
