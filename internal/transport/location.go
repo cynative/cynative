@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,9 +24,17 @@ import (
 const (
 	maxSignedURLs     = 8
 	maxSignedURLBytes = 4096
+	maxRunHandles     = 64
 	locationHeader    = "Location"
 	trailerHeader     = "Trailer"
 )
+
+// HandlePrefix starts both run-scoped handles and MCP markers.
+const HandlePrefix = "cynative-location:"
+
+// ErrRedirectHandle indicates that a run-scoped handle cannot be resolved for the connector.
+var ErrRedirectHandle = errors.New("http_request: redirect handle is unknown, expired or bound to another connector; " +
+	"request the original URL again to get a new handle")
 
 // WithMCPResponses enables MCP Location handling and uses the [redact.NewMCP]
 // redactor supplied by the caller.
@@ -59,8 +69,7 @@ func (s *redirectState) add(host, exactURL string) (string, bool) {
 	if len(s.urls) >= maxSignedURLs || len(exactURL) > maxSignedURLBytes {
 		return "", false
 	}
-	index := strconv.Itoa(len(s.urls) + 1)
-	marker := "cynative-location:" + s.nonce + ":" + index + ":" + host
+	marker := formatHandle(s.nonce, len(s.urls)+1, host)
 	s.markers[marker] = exactURL
 	s.urls = append(s.urls, exactURL)
 	return marker, true
@@ -99,6 +108,66 @@ func redirectTarget(ctx context.Context, rawURL string) string {
 		}
 	}
 	return rawURL
+}
+
+type runRedirectKey struct{}
+
+type runRedirects struct {
+	mu      sync.Mutex
+	nonce   string
+	next    int
+	entries []runHandle
+}
+
+type runHandle struct {
+	handle   string
+	url      string
+	provider string
+}
+
+// WithRunRedirects creates a redirect handle table for one run and its inner calls.
+func WithRunRedirects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runRedirectKey{}, &runRedirects{nonce: rand.Text(), next: 1})
+}
+
+func runTable(ctx context.Context) *runRedirects {
+	table, _ := ctx.Value(runRedirectKey{}).(*runRedirects)
+	return table
+}
+
+func formatHandle(nonce string, index int, host string) string {
+	return HandlePrefix + nonce + ":" + strconv.Itoa(index) + ":" + host
+}
+
+func (r *runRedirects) mint(host, exactURL, provider string) (string, bool) {
+	if r == nil || len(exactURL) > maxSignedURLBytes {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	handle := formatHandle(r.nonce, r.next, host)
+	r.next++
+	if len(r.entries) == maxRunHandles {
+		r.entries = slices.Delete(r.entries, 0, 1)
+	}
+	r.entries = append(r.entries, runHandle{handle: handle, url: exactURL, provider: provider})
+	return handle, true
+}
+
+func (r *runRedirects) lookup(handle, provider string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, entry := range r.entries {
+		if entry.handle == handle && strings.EqualFold(entry.provider, provider) {
+			return entry.url, true
+		}
+	}
+	return "", false
 }
 
 // locationTransport removes the first Location and any duplicates before
