@@ -110,6 +110,19 @@ func redirectTarget(ctx context.Context, rawURL string) string {
 	return rawURL
 }
 
+func (c *Client) resolveRequestURL(ctx context.Context, rawURL, provider string) (string, bool, error) {
+	if c.mcpResponses {
+		return redirectTarget(ctx, rawURL), false, nil
+	}
+	if !strings.HasPrefix(rawURL, HandlePrefix) {
+		return rawURL, false, nil
+	}
+	if exactURL, found := runTable(ctx).lookup(rawURL, provider); found {
+		return exactURL, true, nil
+	}
+	return "", false, ErrRedirectHandle
+}
+
 type runRedirectKey struct{}
 
 type runRedirects struct {
@@ -191,37 +204,36 @@ func (tr *locationTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (c *Client) send(
-	client *http.Client, req *http.Request, providerName string, providers []auth.Provider, view authreq.View,
+	client *http.Client,
+	req *http.Request,
+	providerName string,
+	providers []auth.Provider,
+	view authreq.View,
+	resolved bool,
 ) (*http.Response, error) {
-	if !c.mcpResponses {
-		resp, err := client.Do(req)
-		if err != nil {
-			recordSendError(req.Context(), err)
-			return nil, fmt.Errorf("http request failed: %w", err)
-		}
-		// The advisory hook can write response header values to diagnostics.
-		c.redactor.RedactHeader(resp.Header)
-		return resp, nil
-	}
-
 	tr := &locationTransport{
 		next: client.Transport,
 		sanitize: func(status int, raw string) string {
-			return safeLocation(req.Context(), providerName, providers, view, status, raw)
+			return c.safeLocation(req.Context(), providerName, providers, view, status, raw)
 		},
 	}
 	client.Transport = tr
 	resp, err := client.Do(req)
 	if err != nil {
 		recordSendError(req.Context(), err)
-		return nil, mcpResponseError(err)
+		if c.mcpResponses || resolved {
+			return nil, mcpResponseError(err)
+		}
+		return nil, fmt.Errorf("http request failed: %w", err)
 	}
 	if tr.replacement != nil {
 		resp.Header[locationHeader] = tr.replacement
 	}
 	// The advisory hook can write response header values to diagnostics.
 	c.redactor.RedactHeader(resp.Header)
-	resp.Status = c.redactor.Redact(resp.Status)
+	if c.mcpResponses {
+		resp.Status = c.redactor.Redact(resp.Status)
+	}
 	return resp, nil
 }
 
@@ -234,18 +246,25 @@ func recordSendError(ctx context.Context, err error) {
 	}
 }
 
-func safeLocation(
+func (c *Client) safeLocation(
 	ctx context.Context, providerName string, providers []auth.Provider, view authreq.View, status int, raw string,
 ) string {
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "[invalid Location]"
 	}
-	if state, ok := ctx.Value(redirectKey{}).(*redirectState); ok &&
-		auth.EligibleRedirect(ctx, providerName, providers, view, status, raw) {
-		if marker, added := state.add(parsed.Hostname(), raw); added {
-			return marker
+	var marker string
+	if c.mcpResponses {
+		if state, ok := ctx.Value(redirectKey{}).(*redirectState); ok &&
+			auth.EligibleRedirect(ctx, providerName, providers, view, status, raw) {
+			marker, _ = state.add(parsed.Hostname(), raw)
 		}
+	} else if table := runTable(ctx); table != nil &&
+		auth.EligibleRedirect(ctx, providerName, providers, view, status, raw) {
+		marker, _ = table.mint(parsed.Hostname(), raw, providerName)
+	}
+	if marker != "" {
+		return marker
 	}
 	return locationWithoutData(parsed, raw)
 }
@@ -356,4 +375,11 @@ func (c *Client) scrubRequestError(err error) error {
 		}
 	}
 	return err
+}
+
+func (c *Client) requestError(resolved bool, err error) error {
+	if resolved || errors.Is(err, ErrRedirectHandle) {
+		return err
+	}
+	return c.scrubRequestError(err)
 }

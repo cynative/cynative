@@ -86,6 +86,15 @@ func newTLSTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, []aut
 
 // --- FormatResponse tests ---
 
+// locationTransport strips Location before [http.Client] reads it, so no wire test
+// reaches CheckRedirect. This pins the second guard directly.
+func TestNoRedirectClient_RefusesHops(t *testing.T) {
+	t.Parallel()
+	if err := noRedirectClient(1).CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("CheckRedirect = %v, want http.ErrUseLastResponse", err)
+	}
+}
+
 func TestFormatResponse_Truncation(t *testing.T) {
 	t.Parallel()
 
@@ -2086,7 +2095,7 @@ func TestDoGateAndWireSeeTheSameBody(t *testing.T) {
 	args := fmt.Sprintf(`{"method":"POST","url":%q,"body":%q,"auth_provider":"spy"}`,
 		srv.URL+"/v1/things", sentinel)
 
-	resp, _, cleanup, err := c.do(t.Context(), args, spy)
+	resp, _, _, cleanup, err := c.do(t.Context(), args, spy)
 	defer cleanup()
 
 	if err != nil {
@@ -2117,7 +2126,7 @@ func TestDoRejectsNonHTTPSBeforeAuthorization(t *testing.T) {
 	c := NewClient()
 	args := `{"method":"GET","url":"http://example.com/api/v4/user","auth_provider":"gitlab"}`
 
-	if _, _, _, err := c.do(t.Context(), args, providers); err == nil {
+	if _, _, _, _, err := c.do(t.Context(), args, providers); err == nil {
 		t.Fatal("do() error = nil, want a scheme rejection")
 	}
 
@@ -2144,7 +2153,7 @@ func TestDoRejectsMalformedArgsBeforeAuthorization(t *testing.T) {
 	// missing-field or scheme check.
 	const malformed = `{"auth_provider":"gitlab","url":"https://gitlab.com/api/v4/user","method":"GET",`
 
-	if _, _, _, err := c.do(t.Context(), malformed, providers); err == nil {
+	if _, _, _, _, err := c.do(t.Context(), malformed, providers); err == nil {
 		t.Fatal("do() error = nil, want a JSON parse failure")
 	}
 

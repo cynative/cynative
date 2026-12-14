@@ -8,6 +8,11 @@ import (
 // DialGuardForTest exposes the pre-connect address check without opening a socket.
 var DialGuardForTest = dialGuard //nolint:gochecknoglobals // Test export.
 
+// WithRedirectCheckFunc replaces the per-request redirect proof initializer.
+func WithRedirectCheckFunc(f func(context.Context) context.Context) Option {
+	return func(c *Client) { c.redirectCheck = f }
+}
+
 // WithResponseTransport wraps the request's wire transport for tests.
 func WithResponseTransport(wrap func(http.RoundTripper) http.RoundTripper) Option {
 	return func(c *Client) { c.wrapResponseTransport = wrap }

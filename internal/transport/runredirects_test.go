@@ -2,13 +2,21 @@ package transport_test
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/transport"
 )
 
@@ -183,4 +191,273 @@ func runHandleIndex(t *testing.T, handle string) int {
 		t.Fatalf("handle %q: %v", handle, err)
 	}
 	return index
+}
+
+const (
+	wantUnknownHandle = "http_request: redirect handle is unknown, expired or bound to another connector; " +
+		"request the original URL again to get a new handle"
+	wantFollowRefused    = "http_request: redirect follow refused before sending"
+	wantHTTPS            = `http_request requires an https URL, got scheme "cynative-location"`
+	fixedLocationFailure = "http request failed"
+)
+
+func newCLILocationClient(trip locationRoundTrip, opts ...transport.Option) *transport.Client {
+	return transport.NewClient(append(opts, transport.WithResponseTransport(
+		func(http.RoundTripper) http.RoundTripper { return trip },
+	))...)
+}
+
+func eligibleLocation(_ context.Context, _ authreq.View, status int, _ string) bool {
+	return status == http.StatusFound
+}
+
+func cliLocation(ctx context.Context, t *testing.T, c *transport.Client, p auth.Provider, structured bool) string {
+	t.Helper()
+	out, err := executeLocation(ctx, c, requestArgsForLocation(t, locationIssuer, 0), p, structured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLocationAbsent(t, out, "?token=", "TESTFIXTURE0123456789ALPHA", "?sig=", "TESTSIG")
+	pattern := regexp.MustCompile(transport.HandlePrefix + `[^"\r\n ]+`)
+	return pattern.FindString(out)
+}
+
+func TestCLI_HandleFollowPermitted(t *testing.T) {
+	t.Parallel()
+	for _, structured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("structured=%t", structured), func(t *testing.T) {
+			t.Parallel()
+			ctx := transport.WithRunRedirects(t.Context())
+			var sent []string
+			c := newCLILocationClient(func(req *http.Request) (*http.Response, error) {
+				sent = append(sent, req.URL.String())
+				if req.URL.String() == locationIssuer {
+					return wireRedirect(req, locationURL)
+				}
+				return rawLocationWire("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")(req)
+			})
+			p := &locationProvider{eligible: eligibleLocation}
+			handle := cliLocation(ctx, t, c, p, structured)
+			p.calls = new(locationCalls)
+			_, err := executeLocation(ctx, c, requestArgsForLocation(t, handle, 0), p, structured)
+			if err != nil || !slices.Equal(sent, []string{locationIssuer, locationURL}) {
+				t.Fatalf("requests = %q, err = %v", sent, err)
+			}
+			assertLocationCalls(t, p.calls, locationCalls{host: locationHost, hostChecks: 1, actions: 1, injections: 1})
+		})
+	}
+}
+
+func TestCLI_HandleFollowDeniedByHostGate(t *testing.T) {
+	t.Parallel()
+	const host = "fixtureaccount7.blob.core.windows.net"
+	p := &locationProvider{hosts: func(h string) bool { return !strings.HasSuffix(h, ".blob.core.windows.net") }}
+	testCLIHandleDenial(t, p, "https://"+host+"/actions-results/x?sig=TESTSIG", host, 0, audit.ReasonRefused)
+}
+
+func TestCLI_HandleFollowActionDenied(t *testing.T) {
+	t.Parallel()
+	const path = "/unmatched"
+	p := &locationProvider{
+		authorize: func(_ context.Context, v authreq.View, _ authreq.ProviderArgs) error {
+			if v.EscapedPath == path {
+				return &authreq.UnmatchedRequestError{Err: errors.New("fixture operation not found")}
+			}
+			return nil
+		},
+	}
+	testCLIHandleDenial(t, p, "https://api.github.com"+path, "api.github.com", 1, audit.ReasonGateDenied)
+}
+
+func testCLIHandleDenial(t *testing.T, p *locationProvider, target, host string, actions int, reason audit.Reason) {
+	t.Helper()
+	sends := 0
+	c := newCLILocationClient(func(req *http.Request) (*http.Response, error) {
+		sends++
+		return wireRedirect(req, target)
+	})
+	p.eligible = eligibleLocation
+	ctx, result := audit.WithResult(transport.WithRunRedirects(t.Context()))
+	handle := cliLocation(ctx, t, c, p, true)
+	p.calls = new(locationCalls)
+	_, err := executeLocation(ctx, c, requestArgsForLocation(t, handle, 0), p, true)
+	if !errors.Is(err, transport.ErrRedirectFollowRefused) || err.Error() != wantFollowRefused ||
+		result.Facts().Reason != reason || sends != 1 {
+		t.Fatalf("error = %v, facts = %+v, sends = %d", err, result.Facts(), sends)
+	}
+	assertLocationCalls(t, p.calls, locationCalls{host: host, hostChecks: 1, actions: actions})
+}
+
+func assertLocationCalls(t *testing.T, got *locationCalls, want locationCalls) {
+	t.Helper()
+	if *got != want {
+		t.Fatalf("calls = %+v, want %+v", *got, want)
+	}
+}
+
+func TestCLI_UnknownHandle(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unknown index", "evicted", "other connector", "no scope", "MCP marker"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls locationCalls
+			p := &locationProvider{calls: &calls}
+			other := &locationProvider{calls: &calls}
+			other.ProviderName = "other"
+			providers := []auth.Provider{p, other}
+			scope := transport.WithRunRedirects(t.Context())
+			handle := requireRunHandle(scope, t, locationURL, p.Name())
+			switch name {
+			case "unknown index":
+				handle = strings.Replace(handle, ":1:", ":2:", 1)
+			case "evicted":
+				const newerHandles = 64
+				for range newerHandles {
+					requireRunHandle(scope, t, locationURL, p.Name())
+				}
+			case "other connector":
+				p = other
+			case "no scope":
+				scope = t.Context()
+			case "MCP marker":
+				scope, _ = transport.WithRedirects(scope, "fixture")
+				handle = locationMarker
+			}
+			ctx, result := audit.WithResult(scope)
+			sends := 0
+			c := newCLILocationClient(func(*http.Request) (*http.Response, error) {
+				sends++
+				return nil, errors.New("unknown handle reached wire")
+			})
+			args := strings.Replace(requestArgsForLocation(t, handle, 0), `"loopback"`, fmt.Sprintf("%q", p.Name()), 1)
+			_, err := c.ExecuteStructured(ctx, args, providers)
+			if sends != 0 || !errors.Is(err, transport.ErrRedirectHandle) || err.Error() != wantUnknownHandle ||
+				errors.Unwrap(err) != nil || result.Facts().Reason != audit.ReasonRefused {
+				t.Fatalf("error = %v, facts = %+v, sends = %d", err, result.Facts(), sends)
+			}
+			assertLocationCalls(t, &calls, locationCalls{})
+		})
+	}
+}
+
+func TestClient_HandleTablesBySurface(t *testing.T) {
+	t.Parallel()
+	ctx, suffix := transport.WithRedirects(transport.WithRunRedirects(t.Context()), "fixture")
+	p := &locationProvider{eligible: eligibleLocation}
+	trip := rawLocationWire("HTTP/1.1 302 Found\r\nLocation: " + locationURL + "\r\n\r\n")
+	handle := cliLocation(ctx, t, newCLILocationClient(trip), p, true)
+	if got, ok := transport.LookupRunHandle(ctx, handle, p.Name()); !ok || got != locationURL || suffix() != "" {
+		t.Fatalf("CLI Location %q did not resolve in its own table, MCP suffix = %q", handle, suffix())
+	}
+	mcp := newLocationClient(redact.NewMCP(auth.IsSignedRedirectHost), trip)
+	marker := cliLocation(ctx, t, mcp, p, true)
+	if _, ok := transport.LookupRunHandle(ctx, marker, p.Name()); ok ||
+		marker != locationMarker || suffix() != locationHeading+"1: "+locationURL+"\n" {
+		t.Fatalf("MCP Location = %q, suffix = %q, CLI lookup succeeded = %t", marker, suffix(), ok)
+	}
+	_, err := executeLocation(ctx, mcp, requestArgsForLocation(t, handle, 0), p, false)
+	if err == nil || err.Error() != wantHTTPS {
+		t.Fatalf("MCP follow of CLI handle = %v, want %q", err, wantHTTPS)
+	}
+	_, err = executeLocation(ctx, newCLILocationClient(trip), requestArgsForLocation(t, marker, 0), p, false)
+	if !errors.Is(err, transport.ErrRedirectHandle) {
+		t.Fatalf("CLI follow of a live MCP marker = %v", err)
+	}
+}
+
+func TestCLI_LocationOn200(t *testing.T) {
+	t.Parallel()
+	c := newCLILocationClient(rawLocationWire("HTTP/1.1 200 OK\r\nLocation: " + locationURL + "\r\n\r\n"))
+	p := &locationProvider{eligible: eligibleLocation}
+	ctx := transport.WithRunRedirects(t.Context())
+	resp, err := c.ExecuteStructured(ctx, requestArgsForLocation(t, locationIssuer, 0), []auth.Provider{p})
+	assertLocationResult(t, locationResult{resp: resp, err: err}, locationBase+locationHidden)
+}
+
+type followErrorCase struct {
+	cause  error
+	want   string
+	reason audit.Reason
+}
+
+func TestCLI_FollowSendErrorIsFixed(t *testing.T) {
+	t.Parallel()
+	const handshakeFailure = 40
+	testCLIFollowErrors(t, false, map[string]followErrorCase{
+		"dial guard": {auth.ErrAddrNotAuthorized, "http request blocked by dial guard", audit.ReasonRefused},
+		"TLS":        {tls.AlertError(handshakeFailure), "http request TLS failed", audit.ReasonTransportError},
+		"timeout":    {context.DeadlineExceeded, "http request timed out", audit.ReasonCancelled},
+		"plain":      {errors.New("fixture send failed"), fixedLocationFailure, audit.ReasonTransportError},
+	})
+}
+
+func TestCLI_FollowReadErrorIsFixed(t *testing.T) {
+	t.Parallel()
+	testCLIFollowErrors(t, true, map[string]followErrorCase{
+		"deadline": {context.DeadlineExceeded, "http request timed out", audit.ReasonCancelled},
+		"plain":    {errors.New("fixture read failed"), fixedLocationFailure, audit.ReasonTransportError},
+	})
+}
+
+func testCLIFollowErrors(t *testing.T, read bool, cases map[string]followErrorCase) {
+	t.Helper()
+	const bare, signed = "ghs_PLANTEDbare000", "sig%3DPLANTEDSIG"
+	for name, tc := range cases {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/structured=%t", name, structured), func(t *testing.T) {
+				t.Parallel()
+				cause := fmt.Errorf("%s %s: %w", bare, signed, tc.cause)
+				c := newCLILocationClient(func(*http.Request) (*http.Response, error) {
+					if !read {
+						return nil, cause
+					}
+					body := locationErrorBody{ReadCloser: http.NoBody, cause: cause}
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				})
+				ctx, result := audit.WithResult(transport.WithRunRedirects(t.Context()))
+				p := new(locationProvider)
+				handle := requireRunHandle(ctx, t, locationURL, p.Name())
+				_, err := executeLocation(ctx, c, requestArgsForLocation(t, handle, 0), p, structured)
+				if err == nil || err.Error() != tc.want || errors.Unwrap(err) != nil ||
+					errors.Is(err, cause) || errors.Is(err, tc.cause) || result.Facts().Reason != tc.reason {
+					t.Fatalf("error = %v, facts = %+v, want %q with reason %q and no cause",
+						err, result.Facts(), tc.want, tc.reason)
+				}
+				assertLocationAbsent(t, err.Error(), bare, signed)
+			})
+		}
+	}
+}
+
+func TestCLI_FreshRedirectProofPerRequest(t *testing.T) {
+	t.Parallel()
+	type sequenceKey struct{}
+	var sequence int
+	proofs := make(map[any]bool)
+	c := newCLILocationClient(rawLocationWire("HTTP/1.1 302 Found\r\nLocation: "+locationURL+"\r\n\r\n"),
+		transport.WithRedirectCheckFunc(func(ctx context.Context) context.Context {
+			sequence++
+			return context.WithValue(auth.WithRedirectCheck(ctx), sequenceKey{}, sequence)
+		}))
+	p := &locationProvider{
+		authorize: func(ctx context.Context, _ authreq.View, _ authreq.ProviderArgs) error {
+			if key := ctx.Value(sequenceKey{}); key == 1 {
+				proofs[key] = true
+			}
+			return nil
+		},
+		eligible: func(ctx context.Context, _ authreq.View, _ int, _ string) bool {
+			return proofs[ctx.Value(sequenceKey{})]
+		},
+	}
+	ctx := transport.WithRunRedirects(t.Context())
+	handle := cliLocation(ctx, t, c, p, true)
+	if _, ok := transport.LookupRunHandle(ctx, handle, p.Name()); !ok {
+		t.Errorf("first Location %q was not a live handle", handle)
+	}
+	resp, err := c.ExecuteStructured(ctx, requestArgsForLocation(t, locationIssuer, 0), []auth.Provider{p})
+	assertLocationResult(t, locationResult{resp: resp, err: err}, locationBase+locationHidden)
+	if sequence != 2 {
+		t.Fatalf("redirect check ran %d times, want 2", sequence)
+	}
 }
