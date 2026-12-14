@@ -168,7 +168,7 @@ The request's TLS **port** is pinned too: the request URL's port must match the 
 
 The connector serves the `/api/v4` REST API only. A request whose path is not under `/api/v4` — a web-UI page or a `/-/jobs/artifacts/...`, `/uploads/...`, or `/<group>/<project>/-/raw/...` download link — is not category-classifiable and fails closed (`ErrUnclassifiable`), regardless of the configured ceiling. Use the `/api/v4` artifact and release REST endpoints to fetch those resources instead.
 
-Redirects are never followed. A 3xx is returned to the model, which must request the `Location` URL explicitly — re-entering host pinning and action authorization on each hop.
+Following a redirect requires a new `http_request` and repeats host pinning and action authorization. The CLI strips query, fragment and userinfo from GitLab `Location` values.
 
 ### Per-category exposure classification
 
