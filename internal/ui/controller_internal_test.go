@@ -188,11 +188,11 @@ func TestApproveSingleKey_GrantedAutoApproves(t *testing.T) {
 	c := &fakeController{interrupted: false, dec: nil, intr: nil, cleanups: 0}
 	u, buf := newControllerUI(t, c)
 
-	if got := u.PromptToolApproval("code_execution", `{"code":"x"}`, "dark", true); got != tools.ApproveOnce {
+	if got := u.PromptToolApproval("code_execution", "🔧 code_execution\n", "dark", true); got != tools.ApproveOnce {
 		t.Errorf("granted got %v, want ApproveOnce", got)
 	}
-	if !strings.Contains(buf.String(), "Auto-approved (session)") {
-		t.Errorf("granted output = %q, want session note", buf.String())
+	if buf.String() != "🔧 code_execution\n" {
+		t.Errorf("granted output = %q, want only the passed text", buf.String())
 	}
 	if c.cleanups != 0 {
 		t.Errorf("cleanup called %d times, want 0 (granted fast-path)", c.cleanups)
@@ -208,11 +208,11 @@ func TestApproveSingleKey_GrantedInterruptedAfterPrintDenies(t *testing.T) {
 	c := &fakeController{tripAtCall: 2, dec: nil, intr: nil, cleanups: 0}
 	u, buf := newControllerUI(t, c)
 
-	if got := u.PromptToolApproval("t", "{}", "dark", true); got != tools.Deny {
+	if got := u.PromptToolApproval("t", "🔧 t\n", "dark", true); got != tools.Deny {
 		t.Errorf("granted but interrupted-after-print got %v, want Deny", got)
 	}
-	if strings.Contains(buf.String(), "Auto-approved (session)") {
-		t.Errorf("must not print the auto-approve note when a raced interrupt denies: %q", buf.String())
+	if buf.String() != "🔧 t\n" {
+		t.Errorf("output = %q, want only the event printed before the stop", buf.String())
 	}
 	if c.cleanups != 0 {
 		t.Errorf("cleanup called %d times, want 0 (granted path, no BeginApproval)", c.cleanups)

@@ -50,6 +50,7 @@ func (d *deps) buildToolSet(
 	if flags.autoApprove {
 		prompter = d.ui.AutoApproveToolCall
 	}
+	prompter = wrapPrompter(prompter, redact.NewMCP(auth.IsSignedRedirectHost).Redact, flags.autoApprove)
 	for i, tool := range set {
 		if _, ungated := tool.(interface{ UngatedIO() }); !ungated {
 			set[i] = tools.NewApprovalTool(tool, prompter, cfg.RenderStyle)

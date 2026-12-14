@@ -182,10 +182,11 @@ then
 fi
 
 # 4. Cross-check on the human-visible path: the --verbose per-tool-call notice on
-# stderr names code_execution. render.go writes "\n🔧 <tool>\n" with no arguments, so
-# this matches the notice, not the "Tool Call:" approval preview (which is
-# TTY-routed and may not reach stderr).
-if ! grep -Fq '🔧 code_execution' "$workdir/err"; then
+# stderr names code_execution. render.go writes "\n🔧 <tool>\n" with no arguments.
+# Without a TTY, --auto-approve also writes "🔧 code_execution\n" to stderr, but
+# with no empty line before it, so only a match after an empty line is the notice.
+if ! awk 'NR > 1 && prev == "" && $0 == "🔧 code_execution" { found = 1 } { prev = $0 } END { exit !found }' \
+	"$workdir/err"; then
 	printf 'FAIL: no verbose code_execution notice on stderr. stderr tail:\n' >&2
 	tail -n 20 "$workdir/err" >&2
 	exit 1
