@@ -30,7 +30,7 @@ func TestRunHandles_Syntax(t *testing.T) {
 	t.Parallel()
 	ctx := transport.WithRunRedirects(t.Context())
 	first := requireRunHandle(ctx, t, runHandleURL, runHandleProvider)
-	pattern := regexp.MustCompile(`^cynative-location:[A-Z2-7]{16,}:1:objects\.githubusercontent\.com$`)
+	pattern := regexp.MustCompile(`^cynative-location:[a-z2-7]{26}:1:objects\.githubusercontent\.com$`)
 	if !pattern.MatchString(first) {
 		t.Fatalf("first handle = %q, want a match for %s", first, pattern)
 	}
@@ -38,6 +38,21 @@ func TestRunHandles_Syntax(t *testing.T) {
 	const secondIndex = 2
 	if got := runHandleIndex(t, second); got != secondIndex {
 		t.Fatalf("second handle index = %d, want %d", got, secondIndex)
+	}
+}
+
+func TestRunHandles_SurviveRedaction(t *testing.T) {
+	t.Parallel()
+	// A lower-case nonce shaped like an AWS key ID must not be rewritten.
+	handle := "cynative-location:akiaabcdefghijklmnopqrstuv:1:" + runHandleHost
+	r := redact.New()
+	if got := r.Redact(handle); got != handle {
+		t.Fatalf("Redact(%q) = %q, want unchanged", handle, got)
+	}
+	h := http.Header{"Location": {handle}}
+	r.RedactHeader(h)
+	if got := h.Get("Location"); got != handle {
+		t.Fatalf("RedactHeader Location = %q, want %q", got, handle)
 	}
 }
 

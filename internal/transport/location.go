@@ -139,8 +139,10 @@ type runHandle struct {
 }
 
 // WithRunRedirects creates a redirect handle table for one run and its inner calls.
+// The nonce is lower case because the redactor's AWS key rule matches upper-case
+// runs such as AKIA followed by 16 characters, which would rewrite a handle.
 func WithRunRedirects(ctx context.Context) context.Context {
-	return context.WithValue(ctx, runRedirectKey{}, &runRedirects{nonce: rand.Text(), next: 1})
+	return context.WithValue(ctx, runRedirectKey{}, &runRedirects{nonce: strings.ToLower(rand.Text()), next: 1})
 }
 
 func runTable(ctx context.Context) *runRedirects {
