@@ -130,9 +130,7 @@ func newCodeExecutionToolFor(
 			if surface == SurfaceMCP {
 				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
 			}
-			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
-			// responses whose signed Location URL must survive for redirect-following.
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactPreservingLocation)
+			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().Redact)
 		},
 		newID: uuid.NewString,
 	}

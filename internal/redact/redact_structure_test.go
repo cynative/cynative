@@ -925,32 +925,3 @@ func TestRedact_StructuredShapeNegatives(t *testing.T) {
 		}
 	}
 }
-
-// TestRedactPreservingLocation_StructuralPass redacts an escaped JSON key in a
-// body that also carries a preserved Location, so the stash must not break the
-// structural JSON pass.
-func TestRedactPreservingLocation_StructuralPass(t *testing.T) {
-	t.Parallel()
-
-	in := `{"Location":["https://e.test/x?sig=abc"],"DB_PASSW\u004fRD":"hunter2"}`
-	want := `{"Location":["https://e.test/x?sig=abc"],"DB_PASSW\u004fRD":"[REDACTED:credential-field]"}`
-
-	if got := redact.New().RedactPreservingLocation(in); got != want {
-		t.Fatalf("RedactPreservingLocation(%q)\n got %q\nwant %q", in, got, want)
-	}
-}
-
-// TestRedactPreservingLocation_SuppliedSentinel redacts content that already holds
-// the sentinel delimiter like Redact does, so a supplied sentinel cannot move a
-// restored URL elsewhere.
-func TestRedactPreservingLocation_SuppliedSentinel(t *testing.T) {
-	t.Parallel()
-
-	in := "{\"public\":\"\ue000cynative-loc-0\ue000\",\"Location\":[\"https://e.test/x?sig=abc\"]}"
-	want := "{\"public\":\"\ue000cynative-loc-0\ue000\",\"Location\":[\"https://e.test/x?sig=[REDACTED:signed-url-signature]\"]}"
-
-	r := redact.New()
-	if got := r.RedactPreservingLocation(in); got != want {
-		t.Fatalf("RedactPreservingLocation(%q)\n got %q\nwant %q", in, got, want)
-	}
-}

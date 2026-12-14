@@ -2382,14 +2382,12 @@ func TestExecuteStructured_CapsBodyAfterRedactionGrowth(t *testing.T) {
 // countingRedactor records how many times each redaction entry point fires so a
 // test can prove neither response exit silently skips redaction.
 type countingRedactor struct {
-	redactN  int
-	headerN  int
-	trailerN int
+	redactN int
+	headerN int
 }
 
-func (c *countingRedactor) Redact(s string) string    { c.redactN++; return s }
-func (c *countingRedactor) RedactHeader(http.Header)  { c.headerN++ }
-func (c *countingRedactor) RedactTrailer(http.Header) { c.trailerN++ }
+func (c *countingRedactor) Redact(s string) string   { c.redactN++; return s }
+func (c *countingRedactor) RedactHeader(http.Header) { c.headerN++ }
 
 // TestClient_InvokesRedactorOnBothExits pins that both Execute and
 // ExecuteStructured route their body and headers through the injected redactor —
@@ -2420,14 +2418,9 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if fake.redactN < 1 {
 			t.Errorf("redactN = %d, want >= 1", fake.redactN)
 		}
-		// send masks the Header (RedactHeader) before the advisory hook and the
-		// formatter masks the Trailer (RedactTrailer, no Location exemption), so
-		// each fires exactly once.
-		if fake.headerN != 1 {
-			t.Errorf("headerN = %d, want 1", fake.headerN)
-		}
-		if fake.trailerN != 1 {
-			t.Errorf("trailerN = %d, want 1", fake.trailerN)
+		// send redacts the headers and the formatter redacts the trailers.
+		if fake.headerN != 2 {
+			t.Errorf("headerN = %d, want 2", fake.headerN)
 		}
 	})
 
@@ -2445,12 +2438,9 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if fake.redactN < 1 {
 			t.Errorf("redactN = %d, want >= 1", fake.redactN)
 		}
-		// send masks only the Header; ExecuteStructured masks no Trailer.
+		// send accounts for the header redaction in ExecuteStructured.
 		if fake.headerN != 1 {
 			t.Errorf("headerN = %d, want 1", fake.headerN)
-		}
-		if fake.trailerN != 0 {
-			t.Errorf("trailerN = %d, want 0", fake.trailerN)
 		}
 	})
 
@@ -2465,20 +2455,21 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if _, err := FormatResponse(resp, 4096, fake); err != nil {
 			t.Fatalf("FormatResponse: %v", err)
 		}
-		if fake.headerN != 1 {
-			t.Errorf("headerN = %d, want 1", fake.headerN)
+		if fake.headerN != 2 {
+			t.Errorf("headerN = %d, want 2", fake.headerN)
 		}
 	})
 }
 
-func TestFormatResponse_LocationExemptFromRedaction(t *testing.T) {
+func TestFormatResponse_PreservesLocationHandle(t *testing.T) {
 	t.Parallel()
 
+	const handle = "cynative-location:abcd1234:1:objects.githubusercontent.com"
 	resp := &http.Response{
 		StatusCode: http.StatusFound, Status: "302 Found", Proto: "HTTP/1.0",
 		Body: io.NopCloser(strings.NewReader("")),
 		Header: http.Header{
-			"Location": []string{"https://objects.githubusercontent.com/o?X-Amz-Signature=deadbeefsig&t=1"},
+			"Location": {handle},
 		},
 	}
 
@@ -2486,8 +2477,8 @@ func TestFormatResponse_LocationExemptFromRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(out, "X-Amz-Signature=deadbeefsig") {
-		t.Errorf("Location signature must survive for redirect-following: %q", out)
+	if !strings.Contains(out, "\r\nLocation: "+handle+"\r\n") {
+		t.Errorf("formatted response lost Location handle %q: %q", handle, out)
 	}
 }
 

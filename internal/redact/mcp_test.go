@@ -100,7 +100,7 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		})
 	}
 
-	t.Run("header trailer and sandbox", func(t *testing.T) {
+	t.Run("header and trailer", func(t *testing.T) {
 		t.Parallel()
 		h := http.Header{"Location": {raw}, "X-Echo": {raw}}
 		r.RedactHeader(h)
@@ -109,12 +109,11 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 			t.Fatalf("headers = %v", h)
 		}
 		trailer := http.Header{"Location": {raw}}
-		r.RedactTrailer(trailer)
-		r.RedactTrailer(trailer)
+		r.RedactHeader(trailer)
+		r.RedactHeader(trailer)
 		if trailer.Get("Location") != safe {
 			t.Fatalf("trailer = %v", trailer)
 		}
-		assertMCPRedaction(t, r.RedactPreservingLocation, "Location: "+raw, "Location: "+safe)
 	})
 }
 

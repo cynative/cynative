@@ -82,7 +82,6 @@ type readAllFunc func(io.Reader) ([]byte, error)
 type redactor interface {
 	Redact(s string) string
 	RedactHeader(h http.Header)
-	RedactTrailer(h http.Header)
 }
 
 // Option configures a Client.
@@ -586,7 +585,7 @@ func formatResponse(
 
 	dropLocationTrailers(resp)
 	// Populated by the read above; chunked trailers can carry credentials.
-	r.RedactTrailer(resp.Trailer)
+	r.RedactHeader(resp.Trailer)
 
 	redacted := r.Redact(string(body))
 	resp.Body = io.NopCloser(strings.NewReader(redacted))

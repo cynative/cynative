@@ -144,41 +144,26 @@ func FuzzRedact(f *testing.F) {
 	})
 }
 
-// FuzzRedactHeader pins panic-freedom and denylist / Location-exemption
-// behavior over arbitrary header values (#181).
+// FuzzRedactHeader checks denylist and content redaction over arbitrary header values.
 func FuzzRedactHeader(f *testing.F) {
 	f.Add("Authorization", "Bearer abc")
-	f.Add("Location", "https://x/o?X-Amz-Signature=keepme&t=1")
+	f.Add("Location", "https://x/o?X-Amz-Signature=deadbeefcafe&t=1")
 	f.Add("X-Custom", "token=ghp_"+strings.Repeat("a", 36))
 	f.Add("Content-Type", "application/json")
 	f.Add("Set-Cookie", "session=topsecret; Path=/")
 
 	r := redact.New()
 	f.Fuzz(func(t *testing.T, name, value string) {
-		if name == "" {
-			return
-		}
 		h := http.Header{}
 		h.Set(name, value)
-		locBefore := h.Get("Location")
 		r.RedactHeader(h)
 
-		canon := http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-"))
-		switch canon {
-		case "Authorization", "Set-Cookie", "Proxy-Authorization",
-			"Private-Token", "Job-Token", "Deploy-Token",
-			"X-Gitlab-Static-Object-Token", "X-Amz-Security-Token",
-			"X-Ms-Authorization-Auxiliary":
-			if value == "" {
-				return
-			}
-			if got := h.Get(name); got != "[REDACTED:header]" {
-				t.Fatalf("%s denylist miss: %q", canon, got)
-			}
-		case "Location":
-			if got := h.Get("Location"); got != locBefore {
-				t.Fatalf("Location must stay exempt: before=%q after=%q", locBefore, got)
-			}
+		want := r.Redact(value)
+		if _, deny := redact.IsCredentialHeader(name); deny {
+			want = "[REDACTED:header]"
+		}
+		if got := h.Get(name); got != want {
+			t.Fatalf("RedactHeader(%q, %q) = %q, want %q", name, value, got, want)
 		}
 	})
 }
