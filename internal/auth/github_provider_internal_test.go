@@ -13,6 +13,7 @@ import (
 	"github.com/cynative/cynative/internal/auth/exposure"
 	githubhardening "github.com/cynative/cynative/internal/auth/github"
 	"github.com/cynative/cynative/internal/cache"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 )
 
 const provFixtureOpenAPI = `{"paths":{
@@ -283,6 +284,17 @@ func TestGithubProvider_AuditResponse_drift(t *testing.T) {
 	if !strings.Contains(buf.String(), "github_hardening") {
 		t.Errorf("expected drift warning, got %q", buf.String())
 	}
+}
+
+// TestCorpusAdvisory is the auth leaf of b-d9-advisory; see the transport leaf of the same name.
+func TestCorpusAdvisory(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusAdvisory", func(t *testing.T, n *corpustest.Named) {
+		p, buf := testGithubProvider(t, githubhardening.BaselineExposure(), okFetch)
+		h := http.Header{"X-Accepted-Github-Permissions": {n.Input}}
+		p.AuditResponse(authreq.NewAuditView(getReq(t, "https://api.github.com/repos/o/r/issues/1")), h)
+		corpustest.Check(t, n, buf.String(), nil, "github_hardening")
+	})
 }
 
 func TestGithubProvider_AuditResponse_noop(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/cynative/cynative/internal/llm"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 	"github.com/cynative/cynative/internal/schema"
 )
 
@@ -237,4 +238,57 @@ func TestRedactingChatModel_PassesReasoningThroughUnchanged(t *testing.T) {
 	if s := original.Content[1].(schema.TextBlock).Text; s != "prose "+tok {
 		t.Fatalf("caller message was mutated: %q", s)
 	}
+}
+
+// sentText returns the text a block carries to the provider.
+func sentText(b schema.Block) string {
+	switch b := b.(type) {
+	case schema.TextBlock:
+		return b.Text
+	case schema.ToolResultBlock:
+		return b.Content
+	case schema.ToolCallBlock:
+		return b.Arguments
+	case schema.ReasoningBlock:
+		return *b.Text
+	}
+	return ""
+}
+
+func TestCorpusModel(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusModel", func(t *testing.T, n *corpustest.Named) {
+		// A token the redactor does recognize rides along, so a bypass shows even while the plant is Pending.
+		scanned := n.Input + ghToken()
+		blocks := map[string]schema.Block{
+			"text":            schema.TextBlock{Text: scanned},
+			"tool-result":     schema.ToolResultBlock{ToolCallID: "c1", Content: scanned},
+			"tool-call-exact": schema.ToolCallBlock{ID: "c1", Name: "http_request", Arguments: n.Input},
+			"reasoning-exact": schema.ReasoningBlock{Text: &n.Input},
+		}
+		blk, ok := blocks[n.Name]
+		if !ok {
+			t.Fatalf("unknown scenario %s/%s", n.Row, n.Name)
+		}
+		before := strings.Clone(n.Input) // an independent copy taken before the call
+		inner := &captureModel{}
+		msgs := []*schema.Message{{Content: []schema.Block{blk}}}
+		if _, err := llm.NewRedactingChatModel(inner, redact.New()).Generate(t.Context(), msgs, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := sentText(inner.last[0].Content[0])
+		// Pending: the Bearer header line is not masked yet, so the plant survives once in the text.
+		wantPlants := 0
+		if n.State == corpustest.Pending {
+			wantPlants = 1
+		}
+		if strings.HasSuffix(n.Name, "-exact") {
+			if got != before {
+				t.Fatalf("replayed %q, want %q", got, before)
+			}
+		} else if strings.Count(got, n.Plants[0]) != wantPlants || strings.Contains(got, ghToken()) ||
+			!strings.Contains(got, n.Keep[0]) {
+			t.Fatalf("sent %q, want %d plant copies and no token", got, wantPlants)
+		}
+	})
 }

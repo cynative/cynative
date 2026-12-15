@@ -37,6 +37,7 @@ import (
 	"github.com/cynative/cynative/internal/auth/authtest"
 	awshardening "github.com/cynative/cynative/internal/auth/aws"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 )
 
 // --- helpers ---
@@ -2568,6 +2569,44 @@ func TestExecute_AuditorSeesMaskedHeaders(t *testing.T) {
 	if want := "issues=write,contents=[REDACTED:github-token]"; ap.accepted != want {
 		t.Errorf("auditor saw %q, want %q", ap.accepted, want)
 	}
+}
+
+// TestCorpusAdvisory is the transport leaf of b-d9-advisory. The scenario is proven only when this leaf and the
+// auth leaf of the same name in internal/auth both pass, since each package marks it done after its own half.
+func TestCorpusAdvisory(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusAdvisory", func(t *testing.T, n *corpustest.Named) {
+		if n.Row+"/"+n.Name != "b-d9-advisory/drift" {
+			t.Fatalf("unknown scenario %s/%s", n.Row, n.Name)
+		}
+		// The plant text has no credential shape, so the redactor leaves it for the auditor: the provider's fixed
+		// warning is what keeps it out of the output. A real token appended to the value proves the masking.
+		token := "ghp_" + strings.Repeat("fixture", 6)[:36]
+		srv, providers := newTLSTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Accepted-Github-Permissions", n.Input+","+token)
+			_, _ = w.Write([]byte("ok"))
+		})
+		for _, structured := range []bool{false, true} {
+			ap := &auditProvider{LoopbackProvider: providers[0].(*authtest.LoopbackProvider)}
+			args := makeArgs(t, map[string]any{"method": "GET", "url": srv.URL + "/x", "auth_provider": ap.Name()})
+			var err error
+			if structured {
+				_, err = NewClient().ExecuteStructured(t.Context(), args, []auth.Provider{ap})
+			} else {
+				_, _, err = NewClient().Execute(t.Context(), args, []auth.Provider{ap})
+			}
+			if err != nil || !ap.audited || strings.Contains(ap.accepted, token) ||
+				!strings.Contains(ap.accepted, n.Keep[0]+":") {
+				t.Fatalf(
+					"structured=%t: err = %v, audited = %t, auditor saw %q",
+					structured,
+					err,
+					ap.audited,
+					ap.accepted,
+				)
+			}
+		}
+	})
 }
 
 func TestExecute_invokesResponseAuditor(t *testing.T) {

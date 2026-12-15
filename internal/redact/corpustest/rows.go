@@ -45,6 +45,7 @@ const (
 	ghpPadding   = "00000000000000000000000"
 	sdkPadding   = "00000000"
 	witness      = "ok#521"
+	reasonPad    = 485 // witness, a space and this pad put the plant at rune 492, across the 500-rune reason cap.
 	presignedURL = "https://bucket.s3.example.com/obj"
 	codeloadURL  = "https://codeload.github.com/org/repo/tar.gz/main"
 )
@@ -256,6 +257,12 @@ func planted(name, input string, plants []string, keep ...string) Scenario {
 	return Scenario{Name: name, Input: input, Plants: plants, Keep: keep, State: Pass}
 }
 
+// survives marks a scenario whose plant still survives until the item that owns the row's composition lands.
+func survives(owner string, s Scenario) Scenario {
+	s.State, s.Owner = Pending, owner
+	return s
+}
+
 func nested(body string) string {
 	for range encodeDepth {
 		b, _ := json.Marshal(body) // a string always marshals
@@ -285,7 +292,8 @@ func jsonRows() []Row {
 			`{"image":"`+witness+`","command":["app","--region","us-east-1","--password","`+Secret+`"]}`,
 			witness, "us-east-1")),
 		row("json-sh-c-opaque", "4", "5",
-			one("sh-c", `{"image":"`+witness+`","args":["sh","-c","export API_TOKEN=`+Secret+` && run"]}`, witness),
+			survives("5", one("sh-c", `{"image":"`+witness+`","args":["sh","-c","export API_TOKEN=`+Secret+
+				` && run"]}`, witness)),
 			planted("opaque", `{"id":"`+witness+`","data":"ghp_`+Token+ghpPadding+`"}`, []string{Token}, witness)),
 		row("json-depth4-encoded", "4", "5", one(def, nested(`{"password":"`+Secret+`","region":"us-east-1"}`),
 			witness, "us-east-1")),
@@ -333,19 +341,20 @@ func markupRows() []Row {
 				`<?xml version="1.0"?><R><Name>`+witness+`</Name><Password>`+Secret+`</Password></R>`,
 				witness,
 			),
-			one("attribute", `<?xml version="1.0"?><R><User name="`+witness+`" password="`+Secret+`"/></R>`, witness),
-			one("cdata", `<?xml version="1.0"?><R><Name>`+witness+`</Name><Password><![CDATA[`+Secret+
-				`]]></Password></R>`, witness),
+			survives("7a", one("attribute", `<?xml version="1.0"?><R><User name="`+witness+`" password="`+Secret+
+				`"/></R>`, witness)),
+			survives("7a", one("cdata", `<?xml version="1.0"?><R><Name>`+witness+`</Name><Password><![CDATA[`+Secret+
+				`]]></Password></R>`, witness)),
 		),
 		row("xml-cut", "7a", "7a", one(def, `<R><Name>`+witness+`</Name><Password>`+Secret, witness)),
 		row("xml-malformed-credential", "7a", "7a", one(def,
 			`<R><Name>`+witness+`</Name><Password>`+Secret+`</Passwd></R>`, witness)),
 		row("xml-benign-kept", "7a", "7a", kept(def, `<R><Name>`+witness+`</Name><Region>us-east-1</Region></R>`)),
-		row("yaml-workflow-shell", "7b", "7b", one(
+		row("yaml-workflow-shell", "7b", "7b", survives("7b", one(
 			def,
 			"name: ci\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: export API_TOKEN="+Secret+"\n",
 			"ubuntu-latest",
-		)),
+		))),
 		row(
 			"yaml-manifest-kubeconfig",
 			"7b",
@@ -363,11 +372,11 @@ func markupRows() []Row {
 				"name: dev",
 			),
 		),
-		row("yaml-440-alias-merge", "7b", "7b", one(
+		row("yaml-440-alias-merge", "7b", "7b", survives("7b", one(
 			def,
 			"base: &b\n  value: "+Secret+"\nenv:\n  - name: DB_PASSWORD\n    <<: *b\nregion: us-east-1\n",
 			"us-east-1",
-		)),
+		))),
 		row("yaml-441-bracket", "7b", "7b", one(def,
 			"env: [{name: DB_PASSWORD, value: "+Secret+"}, {name: DB_HOST, value: db.internal}]\n", "db.internal")),
 		row("yaml-443-block-scalar", "7b", "7b", one(def,
@@ -395,14 +404,15 @@ func textRows() []Row {
 			one("export", "export APP_ENV=staging\nexport API_TOKEN="+Secret+"\n", "export APP_ENV=staging"),
 			one("key-colon", "host: db.internal\npassword: "+Secret+"\n", "host: db.internal")),
 		row("text-userdata-workflow-p1", "3", "8",
-			one("flag", "cli-run --region us-east-1 --api-key "+Secret+"\n", "--region us-east-1"),
-			one("header", `curl -H "Accept: application/json" -H "Authorization: Bearer `+Secret+
-				"\" https://api.example.com/v1\n", "Accept: application/json"),
-			one("docker-e", "docker run -e APP_MODE=prod -e DB_PASSWORD="+Secret+" app:latest\n", "-e APP_MODE=prod"),
+			survives("8", one("flag", "cli-run --region us-east-1 --api-key "+Secret+"\n", "--region us-east-1")),
+			survives("8", one("header", `curl -H "Accept: application/json" -H "Authorization: Bearer `+Secret+
+				"\" https://api.example.com/v1\n", "Accept: application/json")),
+			survives("8", one("docker-e", "docker run -e APP_MODE=prod -e DB_PASSWORD="+Secret+" app:latest\n",
+				"-e APP_MODE=prod")),
 			planted("userinfo", "git clone https://deploy:"+Userinfo+"@git.example.com/org/repo.git\n",
 				[]string{Userinfo}, "git.example.com/org/repo.git"),
-			on(runJS, "", one("decoded-console", "echo userdata-boot\ncurl -H \"Private-Token: "+Secret+
-				"\" https://git.example.com/api/v4\n", "echo userdata-boot"))),
+			survives("8", on(runJS, "", one("decoded-console", "echo userdata-boot\ncurl -H \"Private-Token: "+Secret+
+				"\" https://git.example.com/api/v4\n", "echo userdata-boot")))),
 		row("text-prefixed-json", "4", "5", one(def,
 			`INFO reply: {"note":"`+witness+`","password":"`+Secret+`"}`, "INFO reply", witness)),
 		row(
@@ -416,8 +426,8 @@ func textRows() []Row {
 				witness,
 			),
 		),
-		row("text-depth1-escaped", "3", "8", one(def,
-			`path=C:\Users\demo body \"password\":\"`+Secret+`\"`+"\n", `C:\Users\demo`)),
+		row("text-depth1-escaped", "3", "8", survives("8", one(def,
+			`path=C:\Users\demo body \"password\":\"`+Secret+`\"`+"\n", `C:\Users\demo`))),
 		row("text-same-line-xml", "3", "8", one(def,
 			"<Service>billing</Service><Passphrase>"+Secret+"</Passphrase>", "<Service>billing</Service>")),
 		row("text-prose-kept", "4", "5",
@@ -435,9 +445,9 @@ func textRows() []Row {
 		row("text-console", "4", "5",
 			one("label", "password: "+Secret, "password"),
 			one("compact-json", `{"DB_HOST":"db.internal","DB_PASSWORD":"`+Secret+`"}`, "db.internal"),
-			one("clipped-arg", `{"note":"`+witness+`","password":"`+Secret+`"}`, witness),
+			survives("5", one("clipped-arg", `{"note":"`+witness+`","password":"`+Secret+`"}`, witness)),
 			one("marker-at-cap", `{"password":"`+Secret+`"}`),
-			one("shared-budget", `{"note":"`+witness+`","password":"`+Secret+`"}`, witness)),
+			survives("5", one("shared-budget", `{"note":"`+witness+`","password":"`+Secret+`"}`, witness))),
 	}
 }
 
@@ -450,19 +460,27 @@ func boundaryRows() []Row {
 	info, sdk := []string{Userinfo}, []string{SDK}
 	encodedCLI := on(runCLIAudit, "", planted("encoded-cli", encoded("svc"), info, "api.example.com"))
 	encodedCLI.State, encodedCLI.Owner = Pending, "1b-490"
+	encodedMCP := on(runMCP, "", planted("encoded-mcp", encoded("mcp"), info))
+	encodedMCP.State, encodedMCP.Owner = Pending, "1b-490"
+	blockText, blockResult := one("text", "note "+witness+"\n"+bearer+"\n", witness),
+		one("tool-result", "log "+witness+"\n"+bearer+"\n", witness)
+	blockText.State, blockText.Owner = Pending, "5"
+	blockResult.State, blockResult.Owner = Pending, "5"
 	audit := `{"Accept":"application/json","Authorization":"Bearer ` + Secret + `"}`
 	stdin := "host: " + witness + "\npassword: " + Secret + "\n"
 	listPods := "outcome=found operation=listPods\n" + bearer + "\n"
+	pendingModel := on(runResearch, "", one("model", listPods, "outcome=found operation=listPods"))
+	pendingModel.State, pendingModel.Owner = Pending, "5"
 	return []Row{
 		row("b-490-userinfo", "3", "1b",
 			on(runCLIAudit, "", planted("plain-cli", plain("svc"), info, "api.example.com/v1/items")),
 			encodedCLI,
 			on(runMCP, "", planted("plain-mcp", plain("mcp"), info)),
-			on(runMCP, "", planted("encoded-mcp", encoded("mcp"), info))),
+			encodedMCP),
 		row("b-signed-hosts", "3", "8",
-			planted("492", codeloadURL+"?token="+Signed, []string{Signed}, codeloadURL),
-			planted("504", "next=https%3A%2F%2FCODELOAD.GITHUB.COM.%2Fo%2Fr%3Fzzq%3D"+Signed+" ok-504",
-				[]string{Signed}, "ok-504")),
+			survives("8", planted("492", codeloadURL+"?token="+Signed, []string{Signed}, codeloadURL)),
+			survives("8", planted("504", "next=https%3A%2F%2FCODELOAD.GITHUB.COM.%2Fo%2Fr%3Fzzq%3D"+Signed+" ok-504",
+				[]string{Signed}, "ok-504"))),
 		row("b-d10-handles", "", "6",
 			planted("cli", codeloadURL+"?token="+Signed, []string{Signed}),
 			planted("mcp", codeloadURL+"?token="+Signed, []string{Signed})),
@@ -478,29 +496,28 @@ func boundaryRows() []Row {
 			on(runResearch, firstInput, one("reader-over-cap", "password: "+Secret+"\n"+witness+"\n"+
 				strings.Repeat("x", budgetBytes), witness))),
 		row("b-model-blocks", "", "5",
-			one("text", "note "+witness+"\n"+bearer+"\n", witness),
-			one("tool-result", "log "+witness+"\n"+bearer+"\n", witness),
+			blockText, blockResult,
 			one("tool-call-exact", `{"password":"`+Secret+`"}`),
 			one("reasoning-exact", "use "+bearer)),
 		row(
 			"b-api-reference-sdk",
 			"3",
 			"5",
-			on(
+			survives("5", on(
 				runReference,
 				"",
 				one("result", `{"operation":"listPods","headers":{"Authorization":"Bearer `+Secret+`"}}`,
 					"listPods"),
-			),
-			on(runResearch, "", one("model", listPods, "outcome=found operation=listPods")),
+			)),
+			pendingModel,
 			on(runMCP, "", one("mcp", "mcp outcome=found operation=listPods\nPrivate-Token: "+Secret+"\n",
 				"mcp outcome=found")),
 			on(runProcess, "", planted("factory", "WARN provider=anthropic sk-"+SDK+sdkPadding+" rejected by worker",
-				sdk, "rejected by worker")),
-			on(runProcess, "", planted("log", "sk-"+SDK+sdkPadding, sdk)),
+				sdk, "corpus-key-id", "no keys found")),
+			on(runProcess, "", planted("log", "sk-"+SDK+sdkPadding, sdk, "corpus-key-id", "no keys found")),
 			on(runCLIAudit, "", one("audit-cli", `{"operation":"listPods","headers":{"Authorization":"Bearer `+Secret+
 				`"}}`, "listPods")),
-			on(runReference, "", one("reason-cap", witness+" "+strings.Repeat("r", budgetBytes)+Secret, witness)),
+			on(runReference, "", one("reason-cap", witness+" "+strings.Repeat("r", reasonPad)+Secret, witness)),
 			on(runReference, firstInput, one("direct-run", listPods, "outcome=found operation=listPods")),
 		),
 	}

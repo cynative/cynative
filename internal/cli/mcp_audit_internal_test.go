@@ -15,6 +15,7 @@ import (
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authtest"
 	"github.com/cynative/cynative/internal/config"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 )
 
 const projectionMarker = "fixture-16b-opaque-signing-value"
@@ -161,4 +162,108 @@ func (mcpProjectionLookup) Admit(_ auth.Target, r auth.MetadataRead) bool {
 func (mcpProjectionLookup) Answer(ctx context.Context, _ auth.Target, rd auth.MetadataReader) apiref.Result {
 	_, _ = rd.Read(ctx, auth.MetadataRead{Path: "/version"})
 	return apiref.Result{Outcome: apiref.OutcomeUnavailable, Reason: projectionMarker}
+}
+
+// corpusTarget answers every api_reference lookup with the planted text as its reason.
+type corpusTarget struct {
+	mcpProjectionTarget
+
+	reason string
+}
+
+func (c corpusTarget) PrepareLookup(apiref.Query, json.RawMessage) (auth.TargetLookup, error) {
+	return corpusLookup{reason: c.reason}, nil
+}
+
+type corpusLookup struct {
+	mcpProjectionLookup
+
+	reason string
+}
+
+func (corpusLookup) Resolve(context.Context) (auth.Target, error) {
+	return auth.Target{Endpoint: "https://k8s.example", Identity: "fixture"}, nil
+}
+
+func (l corpusLookup) Answer(context.Context, auth.Target, auth.MetadataReader) apiref.Result {
+	return apiref.Result{Outcome: apiref.OutcomeNotFound, Reason: l.reason}
+}
+
+// corpusMCPRecords applies the four assertions to the MCP reply and to both records of its audit file.
+func corpusMCPRecords(t *testing.T, n *corpustest.Named, reply string, data []byte) {
+	t.Helper()
+	var recs []audit.Record
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		var rec audit.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rec)
+	}
+	if len(recs) != 2 || recs[0].CallID == "" || recs[0].CallID != recs[1].CallID {
+		t.Fatalf("records = %+v", recs)
+	}
+	var proj struct {
+		Path        string `json:"path"`
+		HeaderCount int    `json:"header_count"`
+	}
+	for _, rec := range recs {
+		text := string(rec.Arguments) + rec.Result
+		corpustest.Check(t, n, text, corpustest.Pins(n, 1))
+		if err := json.Unmarshal(rec.Arguments, &proj); err != nil {
+			t.Fatal(err)
+		}
+		if n.State == corpustest.Pending && !strings.Contains(proj.Path, n.Plants[0]) {
+			t.Errorf("%s: the plant left the path field: %s", rec.Phase, text)
+		}
+		corpusSecondPass(t, rec, text)
+	}
+	if n.Row == "b-d12-audit" && proj.HeaderCount != 4 { // The MCP projection keeps no header names.
+		t.Errorf("header_count = %d", proj.HeaderCount)
+	}
+	corpustest.Check(t, n, reply, nil)
+}
+
+func TestCorpusMCP(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusMCP", func(t *testing.T, n *corpustest.Named) {
+		tool, args := "http_request", `{"method":"GET","url":"`+n.Input+`","auth_provider":"kubernetes"}`
+		switch n.Row {
+		case "b-d12-audit":
+			args = `{"method":"GET","url":"https://k8s.example/v1","auth_provider":"kubernetes","headers":[` +
+				`{"key":"Accept","value":"application/json"},{"key":"Authorization","value":"Bearer ` + n.Plants[0] +
+				`"},{"key":"Content-Type","value":"a"},{"key":"Content-Type","value":"b"}]}`
+		case "b-api-reference-sdk":
+			tool, args = "api_reference", `{"connector":"kubernetes","model":"core/v1","operation":"listPods","kubernetes_auth":{}}`
+		}
+		p := newMCPTestPorts(t)
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		p.d.loadConfig = func(string) (config.Config, error) {
+			cfg := validCfg()
+			cfg.Audit.Enabled, cfg.Audit.Path = true, path
+			return cfg, nil
+		}
+		p.d.getProvidersContext = func(context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus)) []auth.Provider {
+			return []auth.Provider{&corpusTarget{reason: n.Input}}
+		}
+		done := p.execute(t, "mcp")
+		writeMCPFrame(t, p.in, mcpInitialize)
+		assertMCPFrame(t, p.read, "cynative")
+		writeMCPFrame(t, p.in, mcpInitialized)
+		writeMCPFrame(t, p.in, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args))
+		reply, err := p.read.ReadString('\n')
+		if err != nil || !strings.Contains(reply, `"id":7`) {
+			t.Fatalf("reply = %q, %v", reply, err)
+		}
+		_ = p.in.Close()
+		if err = awaitMCP(t, done); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		corpusMCPRecords(t, n, reply, data)
+	})
 }

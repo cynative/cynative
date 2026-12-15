@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/cynative/cynative/internal/auth/authtest"
 	githubauth "github.com/cynative/cynative/internal/auth/github"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 	"github.com/cynative/cynative/internal/toolcall"
 	"github.com/cynative/cynative/internal/transport"
 )
@@ -851,4 +853,67 @@ func testLocationLaterAudit(t *testing.T) {
 		}
 	}
 	assertLocationAbsent(t, reply+log, "unique-audit-fixture", "unique-fragment-fixture")
+}
+
+func TestCorpusStructuredLimits(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusStructuredLimits", func(t *testing.T, n *corpustest.Named) {
+		// The cap equals the input in the cut case: the raw body fits and only redaction pushes it over.
+		limit, wantBody, truncated := 0, `{"note":"ok#521","password":"[REDACTED:credential-field]"}`, false
+		switch n.Row + "/" + n.Name {
+		case "json-cut-body/grows-after-redaction":
+			limit, wantBody, truncated = len(n.Input), `{"note":"ok#521","password":"[REDACTED`, true
+		case "b-structured-header/default":
+		default:
+			t.Fatalf("unknown scenario %s/%s", n.Row, n.Name)
+		}
+		c := newCLILocationClient(rawLocationWire("HTTP/1.1 200 OK\r\nX-Echo: " + n.Input + "\r\n\r\n" + n.Input))
+		args := requestArgsForLocation(t, locationIssuer, limit)
+		resp, err := c.ExecuteStructured(t.Context(), args, []auth.Provider{new(locationProvider)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		echo := http.Header(resp.Headers).Get("X-Echo")
+		if resp.Body != wantBody || resp.Truncated != truncated || !strings.Contains(echo, n.Keep[0]) {
+			t.Fatalf("response = %+v, err = %v, want body %q truncated %t", resp, err, wantBody, truncated)
+		}
+		assertLocationAbsent(t, resp.Body+echo, n.Plants...)
+		if again := redact.New().Redact(echo); again != echo {
+			t.Fatalf("second pass changed the header: %q", again)
+		}
+	})
+}
+
+func TestCorpusHandles(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusHandles", func(t *testing.T, n *corpustest.Named) {
+		p := &locationProvider{eligible: eligibleLocation}
+		trip := rawLocationWire("HTTP/1.1 302 Found\r\nLocation: " + n.Input + "\r\n\r\n")
+		switch n.Row + "/" + n.Name {
+		case "b-d10-handles/cli":
+			ctx := transport.WithRunRedirects(t.Context())
+			for _, structured := range []bool{false, true} {
+				out := cliLocation(ctx, t, newCLILocationClient(trip), p, structured)
+				assertLocationAbsent(t, out, n.Plants...)
+				if !strings.HasPrefix(out, transport.HandlePrefix) || redact.New().Redact(out) != out {
+					t.Fatalf("handle = %q", out)
+				}
+			}
+		case "b-d10-handles/mcp":
+			r := redact.NewMCP(auth.IsSignedRedirectHost)
+			ctx, suffix := transport.WithRedirects(t.Context(), "fixture")
+			args := requestArgsForLocation(t, locationIssuer, 0)
+			reply, _, err := invokeLocation(ctx, r, args, func(ctx context.Context, args string) (string, error) {
+				return executeLocation(ctx, newLocationClient(r, trip), args, p, false)
+			}, suffix)
+			rest := strings.Replace(reply, n.Input, "", 1)
+			decoded, _ := url.QueryUnescape(rest)
+			if err != nil || strings.Count(reply, n.Input) != 1 || !strings.HasSuffix(reply, "\n</tool_output>") {
+				t.Fatalf("reply = %q, err = %v", reply, err)
+			}
+			assertLocationAbsent(t, rest+decoded, n.Plants...)
+		default:
+			t.Fatalf("unknown scenario %s/%s", n.Row, n.Name)
+		}
+	})
 }

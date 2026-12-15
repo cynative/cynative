@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/redact/corpustest"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
 )
@@ -248,4 +249,65 @@ func TestAuditSink_SignedApprovalURLs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// corpusSecondPass logs rec through the audit sink again and fails when its text changes.
+func corpusSecondPass(t *testing.T, rec audit.Record, text string) {
+	t.Helper()
+	var again bytes.Buffer
+	var twice audit.Record
+	if err := audit.New(&again, auditRedactors()...).
+		Log(rec); err != nil ||
+		json.Unmarshal(again.Bytes(), &twice) != nil ||
+		string(twice.Arguments)+twice.Result != text {
+		t.Errorf("%s changed on a second pass: %s", rec.Phase, again.String())
+	}
+}
+
+// corpusAuditRecord applies the four assertions to one record of the research CLI audit.
+func corpusAuditRecord(t *testing.T, n *corpustest.Named, rec audit.Record) {
+	t.Helper()
+	var a struct {
+		URL     string `json:"url"`
+		Headers []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"headers"`
+	}
+	text := string(rec.Arguments) + rec.Result
+	if err := json.Unmarshal(rec.Arguments, &a); err != nil {
+		t.Fatal(err)
+	}
+	corpustest.Check(t, n, text, corpustest.Pins(n, 1), n.Keep[0])
+	var keys []string
+	for _, h := range a.Headers {
+		keys = append(keys, h.Key)
+	}
+	if n.Row == "b-d12-audit" && strings.Join(keys, ",") != "Accept,Authorization,Content-Type,Content-Type" {
+		t.Errorf("header order = %v", keys)
+	}
+	if n.State == corpustest.Pending && !strings.Contains(a.URL, n.Plants[0]) {
+		t.Errorf("%s: the plant left the url field: %s", rec.Phase, text)
+	}
+	corpusSecondPass(t, rec, text)
+}
+
+func TestCorpusCLIAudit(t *testing.T) {
+	t.Parallel()
+	corpustest.Run(t, "TestCorpusCLIAudit", func(t *testing.T, n *corpustest.Named) {
+		args, tool := `{"method":"GET","url":"`+n.Input+`","auth_provider":"github"}`, resultTool{out: "ok"}
+		switch n.Row {
+		case "b-d12-audit":
+			args = `{"headers":[{"key":"Accept","value":"application/json"},{"key":"Authorization","value":"Bearer ` +
+				n.Plants[0] + `"},{"key":"Content-Type","value":"a"},{"key":"Content-Type","value":"b"}]}`
+		case "b-api-reference-sdk":
+			args, tool.out = `{"operation":"listPods"}`, n.Input
+		}
+		attempt, result, _ := sinkRecords(t, tool, args)
+		if attempt.CallID == "" || attempt.CallID != result.CallID {
+			t.Errorf("call IDs %q, %q", attempt.CallID, result.CallID)
+		}
+		corpusAuditRecord(t, n, attempt)
+		corpusAuditRecord(t, n, result)
+	})
 }
