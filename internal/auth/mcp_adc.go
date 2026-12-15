@@ -75,22 +75,28 @@ func (e *Egress) findMCPADC(ctx context.Context, scopes ...string) (*google.Cred
 		return e.parseMCPADC(ctx, raw, err, scopes)
 	}
 
-	raw, err := e.adc.readFile(e.adc.wellKnownPath())
-	if !errors.Is(err, fs.ErrNotExist) {
-		return e.parseMCPADC(ctx, raw, err, scopes)
+	if path := e.adc.wellKnownPath(); path != "" {
+		raw, err := e.adc.readFile(path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return e.parseMCPADC(ctx, raw, err, scopes)
+		}
 	}
 
 	return e.findMetadataADC(ctx, scopes)
 }
 
+// wellKnownPath returns "" unless the base directory is absolute. An empty or
+// relative base would read credentials from the working directory.
 func (a adcInputs) wellKnownPath() string {
-	const filename = "application_default_credentials.json"
+	base := filepath.Join(a.homeDir(), ".config")
 	if a.goos == "windows" {
-		appData, _ := a.lookup("APPDATA")
-		return filepath.Join(appData, "gcloud", filename)
+		base, _ = a.lookup("APPDATA")
+	}
+	if !filepath.IsAbs(base) {
+		return ""
 	}
 
-	return filepath.Join(a.homeDir(), ".config", "gcloud", filename)
+	return filepath.Join(base, "gcloud", "application_default_credentials.json")
 }
 
 func (e *Egress) parseMCPADC(

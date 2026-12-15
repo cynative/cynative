@@ -195,6 +195,7 @@ func TestMCP_StartupFailures(t *testing.T) {
 		name   string
 		change func(*mcpTestPorts)
 		ok     bool
+		diag   string
 	}{
 		{name: "open streams", change: func(p *mcpTestPorts) {
 			p.d.mcpPorts.openStreams = func() (mcpStreams, error) { return mcpStreams{}, boom }
@@ -207,10 +208,10 @@ func TestMCP_StartupFailures(t *testing.T) {
 				return streams, err
 			}
 		}},
-		{name: "config", change: func(p *mcpTestPorts) {
+		{name: "config", diag: "cynative mcp: config failed\n", change: func(p *mcpTestPorts) {
 			p.d.loadConfig = func(string) (config.Config, error) { return config.Config{}, boom }
 		}},
-		{name: "egress", change: func(p *mcpTestPorts) {
+		{name: "egress", diag: "cynative mcp: egress failed\n", change: func(p *mcpTestPorts) {
 			p.d.newEgress = func() (*auth.Egress, error) { return nil, boom }
 		}},
 		{name: "audit", change: func(p *mcpTestPorts) {
@@ -258,6 +259,9 @@ func TestMCP_StartupFailures(t *testing.T) {
 			if err := awaitMCP(t, p.execute(t, "mcp")); (err == nil) != tc.ok {
 				t.Fatalf("startup result = %v", err)
 			}
+			if tc.diag != "" && p.diag.String() != tc.diag {
+				t.Fatalf("diagnostics = %q, want %q", p.diag.String(), tc.diag)
+			}
 		})
 	}
 }
@@ -304,6 +308,38 @@ func TestMCP_SessionSettlement(t *testing.T) {
 			}}
 			if err := p.closeSession(t.Context()); !errors.Is(err, tc.want) {
 				t.Fatalf("closeSession = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMCP_StuckSessionClose(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	block := func() error { <-release; return nil }
+	for _, tc := range []struct {
+		name    string
+		session mcpSession
+	}{
+		{name: "close", session: mcpSession{close: block, wait: block}},
+		{name: "wait", session: mcpSession{close: func() error { return nil }, wait: block}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newMCPTestPorts(t)
+			connected := make(chan struct{})
+			p.d.mcpPorts.connect = func(context.Context, *mcpserver.Server, *mcpserver.Stdio) (mcpSession, error) {
+				close(connected)
+				return tc.session, nil
+			}
+			done := p.execute(t, "mcp")
+			awaitMCP(t, connected)
+			_ = p.in.Close()
+			// awaitMCP gives up long before the 50 s shutdown deadline.
+			if err := awaitMCP(t, done); err == nil || awaitMCP(t, p.exits) != 1 ||
+				p.diag.String() != "cynative mcp: session failed\n" {
+				t.Fatalf("stuck session = %v, diagnostics = %q", err, p.diag.String())
 			}
 		})
 	}

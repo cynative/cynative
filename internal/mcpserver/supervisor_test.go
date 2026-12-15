@@ -387,12 +387,12 @@ func TestMCP_ShutdownDeadline(t *testing.T) {
 		block func(*testing.T, chan struct{}, *mcpserver.SupervisorConfig) func(lifecycleFixture)
 		diag  string
 	}{
-		{name: "unopened discovery", block: blockStartup},
-		{name: "audit disabled", block: blockDisabledStartup},
+		{name: "unopened discovery", block: blockStartup, diag: mcpserver.ShutdownExpired},
+		{name: "audit disabled", block: blockDisabledStartup, diag: mcpserver.ShutdownExpired},
 		{name: "active handler", block: blockHandler, diag: mcpserver.AuditIncomplete},
 		{name: "detached slot", block: blockDetached, diag: mcpserver.AuditIncomplete},
 		{name: "audit closer", block: blockCloser, diag: mcpserver.AuditIncomplete},
-		{name: "SDK close", block: blockSession},
+		{name: "SDK close", block: blockSession, diag: mcpserver.ShutdownExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -406,6 +406,18 @@ func TestMCP_ShutdownDeadline(t *testing.T) {
 	t.Run("reserved deadline line", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) { testDeadlineNotice(t, false) })
+	})
+	t.Run("reserved stop reason", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, testReservedStopReason)
+	})
+	t.Run("no diagnostics", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			f := newLifecycle(t, func(cfg *mcpserver.SupervisorConfig) { cfg.Diagnostics = nil })
+			f.sup.Stop(audit.ErrLog)
+			f.expectExit(t, 1, audit.ErrLog)
+		})
 	})
 	t.Run("stdout grace", func(t *testing.T) {
 		t.Parallel()
@@ -551,6 +563,38 @@ func testDeadlineNotice(t *testing.T, stalled bool) {
 		strings.Repeat("cynative mcp: audit_wait duration_ms=2000\n", mcpserver.DiagnosticLines)
 	if output.String() != want {
 		t.Fatalf("reserved notice output = %q", output.String())
+	}
+}
+
+// A full queue drops events, but never the line that says why the server exited.
+func testReservedStopReason(t *testing.T) {
+	t.Helper()
+	started, release := make(chan struct{}), make(chan struct{})
+	defer closeIfOpen(release)
+	var output bytes.Buffer
+	diag := mcpserver.NewDiagnostics(writeFunc(func(p []byte) (int, error) {
+		if output.Len() == 0 {
+			close(started)
+			<-release
+		}
+		return output.Write(p)
+	}))
+	f := newLifecycle(t, func(cfg *mcpserver.SupervisorConfig) { cfg.Diagnostics = diag })
+	diag.AuditDrain(time.Second)
+	<-started
+	for range mcpserver.DiagnosticLines {
+		diag.AuditDrain(2 * time.Second)
+	}
+	f.sup.Stop(errors.New("private SDK detail"))
+	synctest.Wait()
+	close(release)
+	if code := <-f.exit; code != 1 {
+		t.Errorf("exit = %d", code)
+	}
+	want := "cynative mcp: audit_wait duration_ms=1000\ncynative mcp: session failed\n" +
+		strings.Repeat("cynative mcp: audit_wait duration_ms=2000\n", mcpserver.DiagnosticLines)
+	if output.String() != want {
+		t.Fatalf("stop reason output = %q", output.String())
 	}
 }
 

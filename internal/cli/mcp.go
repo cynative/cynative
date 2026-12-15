@@ -91,7 +91,7 @@ func (d *deps) loadMCPConfig(cmd *cobra.Command, path string) error {
 	}
 	cfg, err := d.loadConfig(path)
 	if err != nil {
-		return p.finishStartup(err)
+		return p.finishStartup(mcpserver.ErrConfig)
 	}
 	d.cfg = cfg
 	return nil
@@ -168,7 +168,7 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	}
 	egress, err := p.deps.resolveEgress()
 	if err != nil {
-		return err
+		return mcpserver.ErrEgress
 	}
 	egress = egress.WithWorkGate(p.gate)
 	providers, views := p.discover(cfg, egress)
@@ -226,7 +226,22 @@ func (p *mcpProcess) finishStartup(err error) error {
 	return p.supervisor.Wait(context.Background())
 }
 
-func (p *mcpProcess) closeSession(_ context.Context) error {
+var errSessionClose = errors.New("cynative mcp: session did not close")
+
+// closeSession stops waiting when ctx ends and reports a failure, so a stuck
+// close never looks like a clean exit. Its goroutine lasts until process exit.
+func (p *mcpProcess) closeSession(ctx context.Context) error {
+	done := make(chan error, 1)
+	go func() { done <- p.settleSession() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return errSessionClose
+	}
+}
+
+func (p *mcpProcess) settleSession() error {
 	if p.session.close == nil {
 		return p.stdio.Close()
 	}

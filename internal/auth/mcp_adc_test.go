@@ -31,6 +31,7 @@ func TestMCP_GoogleADCBoundary(t *testing.T) {
 	}{
 		{"file selection", testADCFiles},
 		{"Windows path", testADCWindowsPath},
+		{"relative base directory", testADCRelativeBase},
 		{"ADC file cap", testADCOversizeFile},
 		{"metadata wiring", testMetadataWiring},
 		{"lazy identity", testMetadataLazyIdentity},
@@ -128,7 +129,8 @@ func assertADCFileSelection(t *testing.T, tc adcFileCase) {
 }
 
 func testADCWindowsPath(t *testing.T) {
-	const appData = `C:\Users\fixture\AppData\Roaming`
+	// IsAbs follows the platform running the test, not the fixture's GOOS.
+	appData := filepath.Join(t.TempDir(), "AppData", "Roaming")
 	want := filepath.Join(appData, "gcloud", adcFilename)
 	var got string
 	e := adcFixture(t, map[string]string{"APPDATA": appData}, func(path string) ([]byte, error) {
@@ -138,6 +140,35 @@ func testADCWindowsPath(t *testing.T) {
 	creds, err := auth.FindGCPADCForTest(t.Context(), auth.WithADCGOOSForTest(e, "windows"))
 	if err != nil || creds.ProjectID != "windows" || got != want {
 		t.Fatalf("ADC path = %q, want %q, err = %v", got, want, err)
+	}
+}
+
+// An empty or relative base directory must not turn the well-known file into one
+// read from the working directory.
+func testADCRelativeBase(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		for _, base := range []string{"", ".", "checkout"} {
+			t.Run(goos+" "+base, func(t *testing.T) {
+				t.Parallel()
+				e := auth.WithADCInputs(
+					auth.NoProxy().WithWorkGate(workgate.New(t.Context(), workgate.Config{})),
+					func(key string) (string, bool) {
+						value, ok := map[string]string{"APPDATA": base}[key]
+						return value, ok
+					},
+					func(path string) ([]byte, error) {
+						t.Errorf("read %q from the working directory", path)
+						return []byte(adcJSON("checkout")), nil
+					}, base,
+					mcpAWSWire(func(*http.Request) (*http.Response, error) {
+						return adcMetadataReply(http.StatusOK, "metadata"), nil
+					}))
+				creds, err := auth.FindGCPADCForTest(t.Context(), auth.WithADCGOOSForTest(e, goos))
+				if err != nil || creds.ProjectID != "metadata" {
+					t.Fatalf("finding metadata credentials returned %v", err)
+				}
+			})
+		}
 	}
 }
 
