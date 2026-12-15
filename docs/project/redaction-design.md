@@ -240,6 +240,33 @@ The CLI path applies `RedactHeader` before `AuditResponse` (`transport.go:322`).
 | Model blocks | not applicable | 5 |
 | `api_reference` and SDK `sk-` (today's redactor already masks the SDK log line, so it must not regress) | 3 | 5 |
 
+#### Disclosure contract (item 2)
+
+The corpus lives in `internal/redact/corpustest`. `Rows()` holds the 43 rows with both cells, and each row lists scenarios. A scenario names its runner, the item that first runs it and its composition outcome: `Pass`, `Limit` with an accepted limit number, or `Pending` with the item that flips it. The row's composition cell is derived from its scenarios: `Pending` if any scenario is, else `Limit` if any is, else `Pass`. `rows_test.go` pins the row, scenario, runner and first-item tuples by hash, and refuses a `Pending` scenario owned by a landed item (0, 1b, 1a, 6). The #490 encoded userinfo follow-up is owner `1b-490`, separate from 1b.
+
+Per layer, at the composition this item records:
+
+- **Transport (`http_request`, both result modes):** delivers the body with credential values masked. Keys, structure and must-survive values stay at their typed location (JSON is walked with a duplicate-preserving token reader). The dump and structured caps are enforced on the redacted output, so a body that fits before redaction can come back `Truncated` after it.
+- **Sandbox (`code_execution`):** the script receives what transport delivered, and console output is redacted again and clipped at the console cap. A cut inside a credential value can swallow the truncation marker today (pending on 5).
+- **Redirects:** the CLI reply holds a handle and no signed query; the MCP reply holds the signed URL once, in its suffix.
+- **Audit:** CLI and MCP records hold no planted credential header, userinfo or `api_reference` secret, except the encoded userinfo pending on `1b-490`. MCP keeps a header count, not header names.
+- **Diagnostics:** verbose events and the advisory warning are fixed strings. The interactive preview shows a script literal (limit 6).
+- **Model boundary:** text and tool results pass through the redactor; tool calls and reasoning blocks are sent byte-identical, the only places a plant may survive under `Pass`.
+- **SDK log:** the key value is masked and the key ID kept.
+
+Each runner checks delivery (the boundary ran and consumed the plant), preservation, disclosure per decoded view and per source field (a percent-encoded sibling copy counts), and a second pass where the boundary can take its own output. Replacing a runner's real redactor with identity fails at least one of its scenarios; the item 2 PR records that mutation per runner.
+
+Recorded today and owned by later items (25 of 108 scenarios): a plain `Bearer <opaque>` line in model text, tool results and the `api_reference` answer (5); `sh -c` export and the clipped and shared-budget console cases (5); `Bearer <token>` prose, which today loses the words after `<token>` (5); XML attribute and CDATA (7a); workflow `export` and #440 alias YAML (7b); the P1 command forms, depth-1 escaped quotes and #492/#504 signed hosts in text (8); encoded userinfo in the CLI and MCP audit (`1b-490`). A pending kept scenario pins today's exact over-redacted text.
+
+Amendments to the rules above:
+
+- Composition scenarios run from item 2 even where the sanitizer cell names a later owner. A pending scenario pins the exact surviving copies per view, so a pending mismatch can disclose nothing new.
+- Legacy redact tests stay until their owning item migrates them; fuzz seeds move with that item.
+- Deferred scenarios (`b-stdin/reader`, `reader-over-cap`, the seven YAML stdin scenarios and `b-api-reference-sdk/direct-run`) first run in item 5, which runs them on its parent before changing input handling. An earlier diff that touches one of their paths runs them in its own PR.
+- `make check` does not notice a deleted runner, because the table cannot name tests in other packages. Each item's PR reconciles an uncached `go test -json -run TestCorpus` against the table: every scenario first run in item 2 or earlier passes once (`b-d9-advisory` once per package), and every deferred one skips with its item.
+
+Latency baseline: `BenchmarkFormatResponse32KiB` (`internal/transport/redact_benchmark_test.go`, outside `make check`) formats exact 32 KiB bodies with `redact.New()` and a 1 MiB cap. Median of `-count=10` on go1.27.4 linux/amd64, Intel Xeon @ 2.20GHz, test-only changes over ce4a848: JSON 82.1 ms and 36,277 allocs/op; YAML 115.4 ms and 28,411; text 17.5 ms and 124.
+
 ### D15. Python mirror retired last
 
 Retire the Python grammar mirror in item 9 while keeping exact-value scans in all spellings, raw partial-line scans (`engine.py:2410`), token shapes, authorization, canary, and lookup checks. Fix the empty ambient live-secret list (`connector-e2e.sh:186`, written by `e2e_write_live_secrets` at `:384`) so a planted live secret is proven absent, and `testdata/*.names.txt`. Artifact scrubbing (`_e2e_scrub_file`, `connector-e2e.sh:201`, called at `:361`) scrubs exact values instead of using the grammar.
@@ -298,7 +325,7 @@ Every item that changes audit bytes or response bodies (1a, 1b, 5, 6, 7a, 7b, 8)
 | 0 | `docs(redact): redaction design` (this file) | Reviewed and merged. | none | 0/0 | 0/0 |
 | 1b | `fix(audit): always sanitize CLI tool arguments` (#490, D12) | Planted userinfo, credential-header values and `codeload` tokens absent; `Content-Type` kept; header list single-sourced (11 names); GitHub canary predicate fails on the positive fixture and passes on the negative through the production sanitizer; live suites green. | 0 | +80/-30 | +150/-25 |
 | 1a | `fix(cli): fixed diagnostics and sanitized previews` (D11, D9) | Captured writers for approved, rejected, failed, auto-approved and session-granted calls hold no secret planted in a tool result, signed URL or raw body; auto-approved and session-granted calls print only the fixed event, including the `mcp_verbose_test.go:19` script; interactive previews per D11; the D9 advisory warning is a fixed string carrying no header value (`github/audit.go:27`). | 1b | +120/-80 | +200/-50 |
-| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 43-row corpus with per-row expectations runs in `make check`, with the two D14 columns; latency baseline at 32 KiB. | 0 | 0/0 | +600/0 |
+| 2 | `docs+test(redact): disclosure contract and corpus` (D14) | Spec reviewed; 43-row corpus with per-row expectations runs in `make check`, with the two D14 columns; latency baseline at 32 KiB. Landed as `internal/redact/corpustest`, its runners and `BenchmarkFormatResponse32KiB` (see Disclosure contract); the owner raised the test cap to 2,000 lines on 2026-12-15. | 0 | 0/0 | +1,900/0 |
 | 3 | `feat(redact): single-pass text and URL sanitizer` (unwired; D1, D2, D7 flat flags; flat key-value rule, XML rule (a), depth 0 to 1 scanner; no line rules and no one-line pairing) | Corpus rows that need layer B alone pass in the new-sanitizer column (embedded JSON rows and the console row are item 4's); D1 detector and D7 flat flag rows; idempotence fuzz; escaped-quote scanner rows at depth 0 and 1 (`"key":"v"`, `\"key\":\"v\"`). | 2 | +350/0 | +500/0 |
 | 4 | `feat(redact): content selection, typed JSON and strict pass 1 with D3 steps 2 to 4` (unwired; D3, D4) | JSON, selection, parse-failure and embedded rows pass (encoded strings, quote before an object, trailing text, whole-unit budget exhaustion, `return "{"` unchanged); D3 selection for JSON (the XML and YAML branches land with 7a and 7b); D7 `sh -c` argv rows; fuzz properties; a pagination cursor survives sanitizer output byte for byte; every other new-sanitizer cell D14 gives item 4 passes. | 2, 3 | +450/0 | +650/0 |
 | 6 | `refactor(transport,cli): run-scoped redirect handles; delete RedactPreservingLocation and the Location forks` (#458 rest, D10) | Scope, binding, expiry, error-scrub tests; permitted and denied follow. | 1a | +120/-150 | +300/-150 |

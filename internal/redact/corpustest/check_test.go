@@ -31,7 +31,8 @@ func TestViewsAndCount(t *testing.T) {
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	n := &corpustest.Named{Plants: []string{"P1"}, State: corpustest.Pending}
-	if corpustest.Pins(&corpustest.Named{State: corpustest.Pass}, 1) != nil || corpustest.Pins(n, 2)["P1"] != 2 {
+	if corpustest.Pins(&corpustest.Named{State: corpustest.Pass}, 1) != nil ||
+		corpustest.Pins(&corpustest.Named{State: corpustest.Pending}, 1) != nil || corpustest.Pins(n, 2)["P1"] != 2 {
 		t.Fatal("Pins")
 	}
 	for _, tt := range []struct {

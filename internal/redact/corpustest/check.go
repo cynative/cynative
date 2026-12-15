@@ -73,7 +73,7 @@ func Count(s, plant string) int {
 
 // Pins is the plant count a scenario leaves in what it discloses: none for Pass, else copies of the first plant.
 func Pins(n *Named, copies int) map[string]int {
-	if n.State == Pass {
+	if n.State == Pass || len(n.Plants) == 0 { // a pending kept scenario has no plant to pin
 		return nil
 	}
 	return map[string]int{n.Plants[0]: copies}

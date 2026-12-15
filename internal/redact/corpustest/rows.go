@@ -433,7 +433,7 @@ func textRows() []Row {
 		row("text-prose-kept", "4", "5",
 			kept("return-brace", "func open() string { return \"{\" }\n"),
 			kept("braces", "use {name} and {value} as placeholders\n"),
-			kept("bearer-prose", "Send the header as Bearer <token> on every call.\n")),
+			survives("5", kept("bearer-prose", "Send the header as Bearer <token> on every call.\n"))),
 		row("text-docs-kept", "3", "8",
 			kept("markdown", "# Auth Guide\n\nRotate the password field after deployment.\n"),
 			kept("readme", "README: configure API_KEY via the environment before running tests.\n"),

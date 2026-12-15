@@ -212,7 +212,7 @@ func TestCorpusHTTP(t *testing.T) {
 	})
 }
 
-// corpusOver pins today's over-redaction of a kept value, so the item that fixes it must update the pin.
+// corpusOver pins today's over-redaction of a Pending kept value, so the item that fixes it must update the pin.
 var corpusOver = map[string]string{ //nolint:gochecknoglobals // immutable pin table.
 	"text-prose-kept/bearer-prose": "Send the header as Bearer <token>[REDACTED:credential-field]",
 }
@@ -229,7 +229,7 @@ func corpusCheck(t *testing.T, n *corpustest.Named, got corpusReply, c corpusCal
 		toks = append(toks, corpusTokens(t, n.Row, got.body)...)
 	}
 	for _, keep := range n.Keep {
-		if over, ok := corpusOver[n.Row+"/"+n.Name]; ok {
+		if over, ok := corpusOver[n.Row+"/"+n.Name]; ok && n.State == corpustest.Pending {
 			keep = over
 		}
 		if !slices.ContainsFunc(toks, func(tok string) bool { return strings.Contains(tok, keep) }) {
