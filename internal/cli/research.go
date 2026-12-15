@@ -21,6 +21,7 @@ import (
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/transport"
 	"github.com/cynative/cynative/internal/ui"
 )
 
@@ -361,6 +362,7 @@ func (d *deps) runResearch(ctx context.Context, req runRequest, cfg config.Confi
 		DeniedToolResult: tools.DeniedMessage,
 		Audit:            sink,
 		Interrupter:      d.interrupter,
+		RunScope:         transport.WithRunRedirects,
 		OnFirstResponse:  d.showLLMOnce(cfg, &llmShown),
 	})
 

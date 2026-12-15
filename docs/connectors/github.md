@@ -101,7 +101,7 @@ Like the cloud connectors — where `connectors.aws.policy`, `connectors.gcp.rol
 
 Host pinning allows `api.github.com` and the three GitHub-owned download hosts above. The download hosts are GET/HEAD-only, regardless of the configured permissions. Every allow-listed host must be GitHub-operated because the gh token is injected on every one of them.
 
-Redirects are never followed. A 3xx is returned to the model, which must request the `Location` URL explicitly — re-entering host pinning and action authorization (and, for direct tool calls, the approval prompt; inside an approved `code_execution` script, the hop runs under that script's one-time approval). This keeps tarball/release-asset downloads working (their targets are allow-listed) while Actions-artifact downloads (redirects to per-account Azure blob storage) are denied.
+Following a redirect requires a new `http_request`. On the CLI, an eligible signed `Location` comes back as a run-scoped handle. Pass it as `url` with the same `auth_provider` in the same turn. Other `Location` values have their query, fragment and userinfo stripped. Each hop goes through host pinning and action authorization. Direct calls use the normal approval flow, and calls inside an approved `code_execution` script use the script's approval. Tarball and release asset downloads can use the allow-listed hosts. Actions artifact downloads redirect to per-account Azure blob storage and are denied.
 
 ### Category + access-level classification
 

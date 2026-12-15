@@ -56,11 +56,49 @@ func TestRedactHeader_EveryCredentialHeader(t *testing.T) {
 	for _, name := range redact.CredentialHeaders() {
 		h[name] = []string{"synthetic-opaque-value"}
 	}
-	redact.New().RedactTrailer(h)
+	redact.New().RedactHeader(h)
 	for name, vals := range h {
 		if vals[0] != "[REDACTED:header]" {
 			t.Errorf("%s = %q, want masked", name, vals[0])
 		}
+	}
+}
+
+func TestRedactHeader_LocationSignatureMasked(t *testing.T) {
+	t.Parallel()
+
+	const host = "acct.blob.core.windows.net"
+	const base = "https://" + host + "/c/b"
+	const raw = base + "?sv=2024-01-01&sig=abcdEFGHijkl%2Bmnop%3D"
+	cases := []struct {
+		name string
+		r    *redact.Redactor
+		want string
+	}{
+		{"CLI", redact.New(), base + "?sv=2024-01-01&sig=[REDACTED:signed-url-signature]"},
+		{"MCP", redact.NewMCP(func(h string) bool { return h == host }), base + " [redacted Location data]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			want := tc.r.Redact(raw)
+			if want != tc.want {
+				t.Fatalf("Redact(Location) = %q, want %q", want, tc.want)
+			}
+			resp := http.Response{
+				Header:  http.Header{"Location": {raw}},
+				Trailer: http.Header{"Location": {raw}},
+			}
+			tc.r.RedactHeader(resp.Header)
+			tc.r.RedactHeader(resp.Trailer)
+			if got := resp.Header.Get("Location"); got != want {
+				t.Errorf("Location header = %q, want %q", got, want)
+			}
+			if got := resp.Trailer.Get("Location"); got != want {
+				t.Errorf("Location trailer = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

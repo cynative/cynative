@@ -634,7 +634,7 @@ func TestRedactHeader(t *testing.T) {
 	h := http.Header{
 		"Set-Cookie":     []string{"session=topsecret; Path=/"},
 		"Authorization":  []string{"Bearer abc"},
-		"Location":       []string{"https://x/o?X-Amz-Signature=keepme&t=1"},
+		"Location":       []string{"https://x/o?X-Amz-Signature=deadbeefcafe&t=1"},
 		"X-Custom":       []string{"token=ghp_" + strings.Repeat("a", 36)},
 		"X-Oauth-Scopes": []string{"repo, workflow"},
 		"Content-Type":   []string{"application/json"},
@@ -648,8 +648,8 @@ func TestRedactHeader(t *testing.T) {
 	if got := h.Get("Authorization"); got != "[REDACTED:header]" {
 		t.Errorf("Authorization not denylisted: %q", got)
 	}
-	if got := h.Get("Location"); !strings.Contains(got, "X-Amz-Signature=keepme") {
-		t.Errorf("Location must be exempt (untouched): %q", got)
+	if got, want := h.Get("Location"), "https://x/o?X-Amz-Signature=[REDACTED:signed-url-signature]&t=1"; got != want {
+		t.Errorf("Location = %q, want %q", got, want)
 	}
 	if got := h.Get("X-Custom"); strings.Contains(got, "ghp_") {
 		t.Errorf("token in non-denylisted header not content-redacted: %q", got)
@@ -746,21 +746,14 @@ func TestRedact_DoesNotMatchHyphenatedProse(t *testing.T) {
 	}
 }
 
-func TestRedactTrailer_NoLocationExemption(t *testing.T) {
+func TestRedactHeader_LocationTrailer(t *testing.T) {
 	t.Parallel()
 
 	r := redact.New()
 	tr := http.Header{"Location": []string{"https://x/o?X-Amz-Signature=leakedsig&t=1"}}
-	r.RedactTrailer(tr)
+	r.RedactHeader(tr)
 
-	if got := tr.Get("Location"); strings.Contains(got, "leakedsig") {
-		t.Errorf("Location trailer signature must be redacted (no exemption): %q", got)
-	}
-
-	// RedactHeader must still EXEMPT Location (regression guard).
-	h := http.Header{"Location": []string{"https://x/o?X-Amz-Signature=keepme&t=1"}}
-	r.RedactHeader(h)
-	if got := h.Get("Location"); !strings.Contains(got, "keepme") {
-		t.Errorf("Location header must stay exempt: %q", got)
+	if got, want := tr.Get("Location"), "https://x/o?X-Amz-Signature=[REDACTED:signed-url-signature]&t=1"; got != want {
+		t.Errorf("Location trailer = %q, want %q", got, want)
 	}
 }

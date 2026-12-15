@@ -8,17 +8,13 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
 // Redactor replaces secret-shaped content with [REDACTED:<type>] placeholders.
-// Build one with New; it holds compiled regexes and is safe for concurrent use
-// (Redact/RedactHeader/RedactTrailer/RedactPreservingLocation only read them).
+// Build one with New. Its compiled regexes are safe for concurrent use.
 type Redactor struct {
-	rules   []rule
-	locDump *regexp.Regexp
-	locJSON *regexp.Regexp
+	rules []rule
 	// marks is a run of placeholders, which the encoded pass aligns on.
 	marks *regexp.Regexp
 	// rounds bounds how many rounds Redact runs, counting the one that changes
@@ -30,19 +26,9 @@ type Redactor struct {
 // New builds a Redactor with the production rule set.
 func New() *Redactor {
 	return &Redactor{
-		rules: ruleSet(),
-		// Location header in the two serialized forms cynative produces: an
-		// httputil.DumpResponse line ("Location: <url>") and a JSON-marshaled
-		// http.Header field ("Location":["<url>"]). The value is captured so it can
-		// be preserved across redaction (see RedactPreservingLocation). It must look
-		// like a redirect target — absolute (https?://), scheme-relative (//host) or
-		// root-relative (/path) — and is bounded to a single non-whitespace token, so
-		// a bare secret on a coincidental "Location:" line (or trailing junk after the
-		// URL) is still redacted rather than preserved.
-		locDump: regexp.MustCompile(`(?im)^(location:[ \t]*)((?:https?://|//|/)\S*)`),
-		locJSON: regexp.MustCompile(`(?i)("location"\s*:\s*\[\s*")((?:https?://|//|/)[^"]*)(")`),
-		marks:   regexp.MustCompile(`(?:\[REDACTED:[a-z0-9-]+\]|redacted-userinfo@)+`),
-		rounds:  maxRounds,
+		rules:  ruleSet(),
+		marks:  regexp.MustCompile(`(?:\[REDACTED:[a-z0-9-]+\]|redacted-userinfo@)+`),
+		rounds: maxRounds,
 	}
 }
 
@@ -112,84 +98,18 @@ func (ru rule) apply(s string) string {
 	return ru.re.ReplaceAllString(s, ru.repl)
 }
 
-// RedactPreservingLocation redacts s like Redact but leaves redirect Location
-// URLs intact, mirroring RedactHeader's Location exemption so signed GitHub/S3
-// download redirects survive backstop redaction and stay followable.
-// It is for tool-result content at the sandbox and
-// model-egress boundaries; on content with no Location it equals Redact. Content
-// that already holds the sentinel delimiter could steer a restored URL to another
-// place, so it is redacted like any other content, Location included.
-// In MCP mode this method applies full Redact.
-func (r *Redactor) RedactPreservingLocation(s string) string {
-	if r.mcp || strings.ContainsRune(s, sentinelDelim) {
-		return r.Redact(s)
-	}
-
-	var saved []string
-
-	stash := func(prefix, value, suffix string) string {
-		saved = append(saved, value)
-
-		return prefix + locationSentinel(len(saved)-1) + suffix
-	}
-
-	s = r.locDump.ReplaceAllStringFunc(s, func(m string) string {
-		g := r.locDump.FindStringSubmatch(m)
-
-		return stash(g[1], g[2], "")
-	})
-	s = r.locJSON.ReplaceAllStringFunc(s, func(m string) string {
-		g := r.locJSON.FindStringSubmatch(m)
-
-		return stash(g[1], g[2], g[3])
-	})
-
-	s = r.Redact(s)
-
-	for i, url := range saved {
-		s = strings.Replace(s, locationSentinel(i), url, 1)
-	}
-
-	return s
-}
-
-// sentinelDelim delimits a location sentinel: U+E000, a private-use character
-// that is valid inside a JSON string, so the structural JSON pass can still read
-// a body whose Location was stashed.
-const sentinelDelim = '\ue000'
-
-// locationSentinel is a placeholder carrying no rule keyword or secret-shaped
-// content, so a stashed Location URL passes through Redact untouched and is
-// restored verbatim.
-func locationSentinel(i int) string {
-	return string(sentinelDelim) + "cynative-loc-" + strconv.Itoa(i) + string(sentinelDelim)
-}
-
-// RedactHeader rewrites h in place. Denylisted values become [REDACTED:header].
-// The CLI preserves Location for redirect-following. MCP redacts it like other
-// header values, using Redact.
+// RedactHeader rewrites headers or trailers in place. Denylisted values become
+// [REDACTED:header]. All other values pass through Redact.
 func (r *Redactor) RedactHeader(h http.Header) {
-	r.redactFields(h, !r.mcp)
+	r.redactFields(h)
 }
 
-// RedactTrailer rewrites trailer fields in place like RedactHeader but WITHOUT
-// the Location exemption: a Location trailer cannot be used for redirect-following,
-// so a signed URL or token in it must be redacted, not preserved.
-func (r *Redactor) RedactTrailer(h http.Header) {
-	r.redactFields(h, false)
-}
-
-// redactFields is the shared field-redaction loop; exemptLocation controls the
-// header-only Location carve-out.
-func (r *Redactor) redactFields(h http.Header, exemptLocation bool) {
+func (r *Redactor) redactFields(h http.Header) {
 	for name, vals := range h {
 		canon := http.CanonicalHeaderKey(name)
-		if exemptLocation && canon == "Location" {
-			continue
-		}
 		// Normalize '_' to '-' for the denylist lookup: a Rack-style backend folds an
 		// underscore credential header (e.g. Private_Token) onto the hyphenated name,
-		// matching the request-side rejection — so its response form must blank too.
+		// matching the request-side rejection. Mask the response form as well.
 		if _, deny := IsCredentialHeader(canon); deny {
 			for i := range vals {
 				vals[i] = "[REDACTED:header]"

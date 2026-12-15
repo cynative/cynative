@@ -68,6 +68,9 @@ func providerNames(providers []auth.Provider) string {
 // gates classify from the authority actually sent.
 var ErrReservedHeader = errors.New("http_request: reserved header")
 
+// ErrRedirectFollowRefused is returned when a resolved redirect fails before sending.
+var ErrRedirectFollowRefused = errors.New("http_request: redirect follow refused before sending")
+
 // certPoolFunc is the type of a function that returns the system certificate pool.
 type certPoolFunc func() (*x509.CertPool, error)
 
@@ -79,7 +82,6 @@ type readAllFunc func(io.Reader) ([]byte, error)
 type redactor interface {
 	Redact(s string) string
 	RedactHeader(h http.Header)
-	RedactTrailer(h http.Header)
 }
 
 // Option configures a Client.
@@ -91,6 +93,7 @@ type Client struct {
 	readAll               readAllFunc
 	redactor              redactor
 	egress                *auth.Egress
+	redirectCheck         func(context.Context) context.Context
 	mcpResponses          bool
 	wrapResponseTransport func(http.RoundTripper) http.RoundTripper
 }
@@ -102,6 +105,7 @@ func NewClient(opts ...Option) *Client {
 		readAll:        io.ReadAll,
 		redactor:       redact.New(),
 		egress:         auth.NoProxy(),
+		redirectCheck:  auth.WithRedirectCheck,
 	}
 
 	for _, o := range opts {
@@ -217,8 +221,8 @@ func setRequestHeaders(req *http.Request, headers []KeyValue) error {
 }
 
 // do parses arguments, clamps limits, builds and sends the HTTP request, and
-// returns the live [*http.Response], the clamped max-bytes limit, and a cleanup
-// func that releases the per-request transport's idle connections. cleanup is
+// returns the live [*http.Response], the clamped max-bytes limit, whether a handle
+// resolved, and a cleanup func that releases idle connections. cleanup is
 // always non-nil; the caller must close resp.Body and then run cleanup (defer it
 // before resp.Body.Close so LIFO closes the body first, idling the connection so
 // cleanup actually closes it rather than no-opping on an in-use connection).
@@ -226,16 +230,100 @@ func (c *Client) do(
 	ctx context.Context,
 	arguments string,
 	providers []auth.Provider,
-) (*http.Response, int, func(), error) {
+) (*http.Response, int, bool, func(), error) {
 	noop := func() {}
 	audit.MarkReason(ctx, audit.ReasonRefused)
 
 	var args RequestArgs
 
 	if err := c.decodeRequestArgs(arguments, &args); err != nil {
-		return nil, 0, noop, fmt.Errorf("failed to parse http_request arguments: %w", err)
+		return nil, 0, false, noop, fmt.Errorf("failed to parse http_request arguments: %w", err)
 	}
 
+	args.clampLimits()
+	if args.AuthProvider == "" {
+		return nil, 0, false, noop, fmt.Errorf("auth_provider is required (available: %s)", providerNames(providers))
+	}
+
+	ctx = c.redirectCheck(ctx)
+	target, resolved, err := c.resolveRequestURL(ctx, args.URL, args.AuthProvider)
+	if err != nil {
+		return nil, 0, false, noop, err
+	}
+	reqBody, viewBody := bodyForRequest(args.Body)
+
+	req, err := http.NewRequestWithContext(ctx, args.Method, target, reqBody)
+	if err != nil {
+		return nil, 0, resolved, noop, followError(resolved, fmt.Errorf("failed to create http request: %w", err))
+	}
+
+	if headerErr := setRequestHeaders(req, args.Headers); headerErr != nil {
+		return nil, 0, resolved, noop, followError(resolved, headerErr)
+	}
+
+	if reqBody != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	if req.URL.Scheme != "https" {
+		schemeErr := fmt.Errorf("http_request requires an https URL, got scheme %q", req.URL.Scheme)
+		return nil, 0, resolved, noop, followError(resolved, schemeErr)
+	}
+
+	// Checked on the raw hostname, before anything lower-cases it: Go's case
+	// mapping and the IDNA conversion the client applies before it dials do not
+	// agree on every host, and an IP zone identifier is matched exactly rather
+	// than case-insensitively, so a host normalized here could be classified as
+	// a name, or an interface, that the wire never reaches. Same class as #243
+	// and #247.
+	if admitErr := auth.AdmitHost(req.URL.Hostname()); admitErr != nil {
+		return nil, 0, resolved, noop, followError(resolved, fmt.Errorf("http_request: %w", admitErr))
+	}
+
+	// rawArgs is needed by AuthorizeHost, auth.Inject, and configureTransport,
+	// so it is computed once here.
+	rawArgs, v := json.RawMessage(arguments), authreq.NewView(req, viewBody)
+
+	if hostErr := auth.AuthorizeHost(ctx, args.AuthProvider, v.Hostname, providers, rawArgs); hostErr != nil {
+		markRequestError(ctx, audit.ReasonRefused, hostErr)
+		return nil, 0, resolved, noop, followError(resolved, hostErr)
+	}
+
+	if actionErr := auth.AuthorizeAction(ctx, args.AuthProvider, v, providers, rawArgs); actionErr != nil {
+		markRequestError(ctx, audit.ReasonGateDenied, actionErr)
+		if !resolved {
+			actionErr = auth.ExplainUnmatched(ctx, args.AuthProvider, v, providers, actionErr)
+		}
+		return nil, 0, resolved, noop, followError(resolved, actionErr)
+	}
+
+	if authErr := auth.Inject(req, args.AuthProvider, providers, rawArgs); authErr != nil {
+		markRequestError(ctx, audit.ReasonRefused, authErr)
+		return nil, 0, resolved, noop, followError(resolved, authErr)
+	}
+
+	httpClient := noRedirectClient(args.TimeoutSeconds)
+	cleanup, err := c.configureTransport(ctx, httpClient, req.URL, args.AuthProvider, providers, rawArgs)
+	if err != nil {
+		markRequestError(ctx, audit.ReasonRefused, err)
+		return nil, 0, resolved, noop, followError(resolved, err)
+	}
+
+	resp, err := c.send(httpClient, req, args.AuthProvider, providers, v, resolved)
+	if err != nil {
+		return nil, 0, resolved, cleanup, err
+	}
+	audit.MarkReason(ctx, "")
+
+	// Post-response, advisory: lets a provider compare the response against its
+	// classification (e.g. GitHub's X-Accepted-GitHub-Permissions). No-op for
+	// providers without the capability; never blocks, never consumes the body.
+	auth.AuditResponse(args.AuthProvider, authreq.NewAuditView(req), resp.Header, providers)
+
+	return resp, args.MaxResponseBodySize, resolved, cleanup, nil
+}
+
+func (args *RequestArgs) clampLimits() {
 	if args.TimeoutSeconds < minTimeoutSeconds || args.TimeoutSeconds > maxTimeoutSeconds {
 		args.TimeoutSeconds = defaultTimeoutSeconds
 	}
@@ -246,82 +334,13 @@ func (c *Client) do(
 	case args.MaxResponseBodySize > absoluteMaxResponseBytes:
 		args.MaxResponseBodySize = absoluteMaxResponseBytes
 	}
+}
 
-	if args.AuthProvider == "" {
-		return nil, 0, noop, fmt.Errorf("auth_provider is required (available: %s)", providerNames(providers))
+func followError(resolved bool, err error) error {
+	if resolved {
+		return ErrRedirectFollowRefused
 	}
-
-	if c.mcpResponses {
-		ctx = auth.WithRedirectCheck(ctx)
-		args.URL = redirectTarget(ctx, args.URL)
-	}
-	reqBody, viewBody := bodyForRequest(args.Body)
-
-	req, err := http.NewRequestWithContext(ctx, args.Method, args.URL, reqBody)
-	if err != nil {
-		return nil, 0, noop, fmt.Errorf("failed to create http request: %w", err)
-	}
-
-	if headerErr := setRequestHeaders(req, args.Headers); headerErr != nil {
-		return nil, 0, noop, headerErr
-	}
-
-	if reqBody != nil && req.Header.Get("Content-Type") == "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	if req.URL.Scheme != "https" {
-		return nil, 0, noop, fmt.Errorf("http_request requires an https URL, got scheme %q", req.URL.Scheme)
-	}
-
-	// Checked on the raw hostname, before anything lower-cases it: Go's case
-	// mapping and the IDNA conversion the client applies before it dials do not
-	// agree on every host, and an IP zone identifier is matched exactly rather
-	// than case-insensitively, so a host normalized here could be classified as
-	// a name, or an interface, that the wire never reaches. Same class as #243
-	// and #247.
-	if admitErr := auth.AdmitHost(req.URL.Hostname()); admitErr != nil {
-		return nil, 0, noop, fmt.Errorf("http_request: %w", admitErr)
-	}
-
-	// rawArgs is needed by AuthorizeHost, auth.Inject, and configureTransport,
-	// so it is computed once here.
-	rawArgs, v := json.RawMessage(arguments), authreq.NewView(req, viewBody)
-
-	if hostErr := auth.AuthorizeHost(ctx, args.AuthProvider, v.Hostname, providers, rawArgs); hostErr != nil {
-		markRequestError(ctx, audit.ReasonRefused, hostErr)
-		return nil, 0, noop, hostErr
-	}
-
-	if actionErr := auth.AuthorizeAction(ctx, args.AuthProvider, v, providers, rawArgs); actionErr != nil {
-		markRequestError(ctx, audit.ReasonGateDenied, actionErr)
-		return nil, 0, noop, auth.ExplainUnmatched(ctx, args.AuthProvider, v, providers, actionErr)
-	}
-
-	if authErr := auth.Inject(req, args.AuthProvider, providers, rawArgs); authErr != nil {
-		markRequestError(ctx, audit.ReasonRefused, authErr)
-		return nil, 0, noop, authErr
-	}
-
-	httpClient := noRedirectClient(args.TimeoutSeconds)
-	cleanup, err := c.configureTransport(ctx, httpClient, req.URL, args.AuthProvider, providers, rawArgs)
-	if err != nil {
-		markRequestError(ctx, audit.ReasonRefused, err)
-		return nil, 0, noop, err
-	}
-
-	resp, err := c.send(httpClient, req, args.AuthProvider, providers, v)
-	if err != nil {
-		return nil, 0, cleanup, err
-	}
-	audit.MarkReason(ctx, "")
-
-	// Post-response, advisory: lets a provider compare the response against its
-	// classification (e.g. GitHub's X-Accepted-GitHub-Permissions). No-op for
-	// providers without the capability; never blocks, never consumes the body.
-	auth.AuditResponse(args.AuthProvider, authreq.NewAuditView(req), resp.Header, providers)
-
-	return resp, args.MaxResponseBodySize, cleanup, nil
+	return err
 }
 
 func markRequestError(ctx context.Context, reason audit.Reason, err error) {
@@ -341,17 +360,20 @@ func noRedirectClient(timeoutSeconds int) *http.Client {
 // Execute performs the request and returns the dumped, truncated response text
 // and the HTTP status code (0 on a transport-level error).
 func (c *Client) Execute(ctx context.Context, arguments string, providers []auth.Provider) (string, int, error) {
-	resp, maxBytes, cleanup, err := c.do(ctx, arguments, providers)
+	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
 	// cleanup is always non-nil; defer it unconditionally and before resp.Body.Close
 	// so LIFO closes the body — idling the connection — before cleanup releases it.
 	defer cleanup()
 	if err != nil {
-		return "", 0, c.scrubRequestError(err)
+		return "", 0, c.requestError(resolved, err)
 	}
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
-	body, ferr := formatResponse(ctx, resp, maxBytes, c.redactor, c.mcpResponses)
+	body, ferr := formatResponse(ctx, resp, maxBytes, c.redactor, c.mcpResponses || resolved)
+	if resolved {
+		return body, status, ferr
+	}
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -365,10 +387,10 @@ func (c *Client) ExecuteStructured(
 	arguments string,
 	providers []auth.Provider,
 ) (*Response, error) {
-	resp, maxBytes, cleanup, err := c.do(ctx, arguments, providers)
+	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
 	defer cleanup() // always non-nil; see Execute for the defer-ordering rationale.
 	if err != nil {
-		return nil, c.scrubRequestError(err)
+		return nil, c.requestError(resolved, err)
 	}
 	defer resp.Body.Close()
 
@@ -378,7 +400,7 @@ func (c *Client) ExecuteStructured(
 	if err != nil {
 		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
 		markRequestError(ctx, audit.ReasonTransportError, err)
-		if c.mcpResponses {
+		if c.mcpResponses || resolved {
 			return nil, mcpResponseError(err)
 		}
 		return nil, c.egress.ScrubError(fmt.Errorf("transport: read response body: %w", err))
@@ -393,9 +415,7 @@ func (c *Client) ExecuteStructured(
 		truncated = true
 	}
 
-	if c.mcpResponses {
-		dropLocationTrailers(resp)
-	}
+	dropLocationTrailers(resp)
 
 	redactedBody := c.redactor.Redact(string(body))
 	// Redaction can grow the body (short secret values → longer placeholders),
@@ -540,12 +560,18 @@ func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, erro
 	return formatResponse(context.Background(), resp, maxBytes, r, false)
 }
 
-func formatResponse(ctx context.Context, resp *http.Response, maxBytes int, r redactor, mcp bool) (string, error) {
+func formatResponse(
+	ctx context.Context,
+	resp *http.Response,
+	maxBytes int,
+	r redactor,
+	fixedErrors bool,
+) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
 		markRequestError(ctx, audit.ReasonTransportError, err)
-		if mcp {
+		if fixedErrors {
 			return "", mcpResponseError(err)
 		}
 		return "", fmt.Errorf("failed to read response body: %w", err)
@@ -557,13 +583,9 @@ func formatResponse(ctx context.Context, resp *http.Response, maxBytes int, r re
 	// response.
 	bodyClipped := len(body) > maxBytes
 
-	if mcp {
-		dropLocationTrailers(resp)
-	}
+	dropLocationTrailers(resp)
 	// Populated by the read above; chunked trailers can carry credentials.
-	// RedactTrailer (not RedactHeader) so a Location trailer gets no redirect
-	// exemption — it cannot be followed, so a token in it must be redacted.
-	r.RedactTrailer(resp.Trailer)
+	r.RedactHeader(resp.Trailer)
 
 	redacted := r.Redact(string(body))
 	resp.Body = io.NopCloser(strings.NewReader(redacted))

@@ -11,10 +11,7 @@ import (
 // RedactingChatModel wraps a schema.ChatModel and redacts all message content
 // sent to the provider (TextBlock text in every role, and ToolResultBlock
 // content), leaving ToolCallBlock (model-authored code), ReasoningBlock (backend
-// replay state) and the tool schemas untouched. Tool-result content is
-// redacted with RedactPreservingLocation so a signed redirect Location URL
-// survives (transport leaves it intact for redirect-following); operator/model
-// text is fully redacted.
+// replay state) and the tool schemas untouched.
 // It copies the transcript rather than mutating it, so it is safe to share
 // across the main loop, task sub-agents, and the concurrent verifier panel.
 type RedactingChatModel struct {
@@ -85,7 +82,7 @@ func (m *RedactingChatModel) redactMessage(msg *schema.Message) *schema.Message 
 		case schema.ToolResultBlock:
 			blocks[i] = schema.ToolResultBlock{
 				ToolCallID: b.ToolCallID,
-				Content:    m.redactor.RedactPreservingLocation(b.Content),
+				Content:    m.redactor.Redact(b.Content),
 			}
 		case schema.ReasoningBlock:
 			// Backend replay state goes back to the backend that issued it, unchanged:

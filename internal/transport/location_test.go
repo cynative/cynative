@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cynative/cynative/internal/apiref"
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/auth/authreq"
@@ -43,16 +44,52 @@ func (f locationRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) 
 type locationProvider struct {
 	authtest.LoopbackProvider
 
+	hosts     func(string) bool
 	authorize func(context.Context, authreq.View, authreq.ProviderArgs) error
 	eligible  func(context.Context, authreq.View, int, string) bool
 	advisory  func(http.Header)
+	calls     *locationCalls
+}
+
+type locationCalls struct {
+	host                                   string
+	hostChecks, actions, injections, hints int
+}
+
+func (p *locationProvider) AuthorizesHost(_ context.Context, host string, _ authreq.ProviderArgs) (bool, error) {
+	if p.calls != nil {
+		p.calls.host = host
+		p.calls.hostChecks++
+	}
+	return p.hosts == nil || p.hosts(host), nil
 }
 
 func (p *locationProvider) AuthorizeAction(ctx context.Context, v authreq.View, args authreq.ProviderArgs) error {
+	if p.calls != nil {
+		p.calls.actions++
+	}
 	if p.authorize != nil {
 		return p.authorize(ctx, v, args)
 	}
 	return nil
+}
+
+func (p *locationProvider) InjectAuth(req *http.Request, args authreq.ProviderArgs) error {
+	if p.calls != nil {
+		p.calls.injections++
+	}
+	return p.LoopbackProvider.InjectAuth(req, args)
+}
+
+func (*locationProvider) Reference(context.Context, apiref.Query) apiref.Result {
+	return apiref.Result{}
+}
+
+func (p *locationProvider) Hint(context.Context, authreq.View, *authreq.UnmatchedRequestError) apiref.Hint {
+	if p.calls != nil {
+		p.calls.hints++
+	}
+	return apiref.Hint{}
 }
 
 func (p *locationProvider) EligibleRedirect(ctx context.Context, v authreq.View, status int, raw string) bool {
@@ -208,6 +245,70 @@ func assertWireLocation(t *testing.T, tc locationWireCase, structured bool, sens
 	assertLocationAbsent(t, reply+log+diagnostics, sensitive, "Trailer: Location", "unknown=")
 }
 
+func TestCLI_LocationWire(t *testing.T) {
+	t.Parallel()
+	const start = "HTTP/1.1 302 Found\r\n"
+	const badField = "Location //example.org/?unknown=fixture-wire"
+	const badMIME = `malformed MIME header: missing colon: "` + badField + `"`
+	const sendError = `http request failed: Get "` + locationIssuer +
+		`": net/http: HTTP/1.x transport connection broken: ` + badMIME
+	const chunked = start + "Transfer-Encoding: chunked\r\nTrailer: Location, X-Report\r\n\r\n1\r\nx\r\n0\r\n"
+	const trailer = chunked + "Location : /trailer?unknown=fixture-wire\r\nX-Report: survived\r\n\r\n"
+	for name, tc := range map[string]struct {
+		wire, text, structured string
+		fails                  bool
+	}{
+		"duplicate": {start + "Location: /first\r\nLocation: /second?unknown=fixture-wire\r\n\r\n", "/first", "/first", false},
+		"invalid Location": {
+			start + "Location: https://[broken/fixture-wire\r\n\r\n",
+			"[invalid Location]", "[invalid Location]", false,
+		},
+		"trailer":         {trailer, "X-Report: survived", `"body":"x"`, false},
+		"malformed field": {start + badField + "\r\n\r\n", sendError, sendError, true},
+		"malformed trailer": {
+			chunked + badField + "\r\n\r\n",
+			"failed to read response body: " + badMIME, "transport: read response body: " + badMIME, true,
+		},
+	} {
+		for _, scoped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/scoped=%t", name, scoped), func(t *testing.T) {
+				t.Parallel()
+				c := newCLILocationClient(framedLocationWire(tc.wire))
+				p := new(locationProvider)
+				ctx, target := t.Context(), locationIssuer
+				if scoped {
+					ctx = transport.WithRunRedirects(ctx)
+				}
+				wants := []string{tc.text, tc.structured}
+				follow := scoped && tc.fails
+				if follow {
+					target = requireRunHandle(ctx, t, runHandleURL, p.Name())
+					wants = []string{fixedLocationFailure, fixedLocationFailure}
+				}
+				args := requestArgsForLocation(t, target, 0)
+				for form, want := range wants {
+					out, err := executeLocation(ctx, c, args, p, form == 1)
+					assertCLILocationWire(t, tc.fails, follow, out, want, err)
+				}
+			})
+		}
+	}
+}
+
+func assertCLILocationWire(t *testing.T, fails, follow bool, out, want string, err error) {
+	t.Helper()
+	if fails {
+		if err == nil || err.Error() != want || (follow && errors.Unwrap(err) != nil) {
+			t.Fatalf("error = %v, want %q", err, want)
+		}
+		return
+	}
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("output = %q, err = %v, want %q", out, err, want)
+	}
+	assertLocationAbsent(t, out, "/second", "fixture-wire", "Trailer: Location")
+}
+
 func TestMCP_LocationReplies(t *testing.T) {
 	t.Parallel()
 
@@ -234,13 +335,14 @@ func testCLILocation(t *testing.T) {
 		return nil, errWire
 	})
 	c := transport.NewClient(transport.WithResponseTransport(func(http.RoundTripper) http.RoundTripper { return trip }))
-	p := new(locationProvider)
+	p := &locationProvider{eligible: eligibleLocation}
 	args := requestArgsForLocation(t, locationIssuer, 0)
 	for _, structured := range []bool{false, true} {
 		out, err := executeLocation(t.Context(), c, args, p, structured)
-		if err != nil || !strings.Contains(out, locationURL) {
+		if err != nil || !strings.Contains(out, locationBase+locationHidden) {
 			t.Fatalf("CLI structured=%t output = %q, err = %v", structured, out, err)
 		}
+		assertLocationAbsent(t, out, "?token=", "TESTFIXTURE0123456789ALPHA")
 	}
 	_, _, err := c.Execute(t.Context(), requestArgsForLocation(t, secondIssuer, 0), []auth.Provider{p})
 	const want = `http request failed: Get "` + secondIssuer + `": CLI fixture failure`

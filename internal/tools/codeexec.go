@@ -130,9 +130,7 @@ func newCodeExecutionToolFor(
 			if surface == SurfaceMCP {
 				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
 			}
-			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
-			// responses whose signed Location URL must survive for redirect-following.
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactPreservingLocation)
+			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().Redact)
 		},
 		newID: uuid.NewString,
 	}
@@ -481,8 +479,10 @@ func mcpCodePreamble() string {
 }
 
 const (
-	cliCodeRedirect = "Redirects are not followed — a 3xx resolves normally; follow headers.Location[0] with a new http_request " +
-		"if the target host is authorized.\n"
+	cliCodeRedirect = "Redirects are not followed; a 3xx resolves normally. " +
+		"Follow headers.Location[0] with a new http_request if the target host is authorized. " +
+		"An eligible signed Location is a handle that http_request accepts as url, " +
+		"with the same auth_provider, later in the same turn while it is among the 64 newest.\n"
 	cliCodeLogging = "Log whole values or parsed fields, never substrings cut from JSON text."
 	cliCodeState   = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
 		"are scoped to a single call.\n\n"

@@ -25,6 +25,8 @@ const (
 	signedURLMarker = " [redacted Location data]"
 	keysWithheld    = "[query keys withheld]"
 	portBits        = 16
+	handleParts     = 4
+	handleLabel     = " (redirect handle, host not verified until the request runs)"
 
 	printableFirst = 0x20
 	printableLast  = 0x7e
@@ -79,7 +81,11 @@ func approvalEvent(name, original, sanitized string) string {
 	if name == httpRequestTool {
 		if preview, ok := requestView(original, sanitized); ok && allowedMethod(preview.Method) &&
 			safeHost(preview.Host) {
-			return "🔧 " + name + " " + preview.Method + " " + preview.Host + "\n"
+			event := "🔧 " + name + " " + preview.Method + " " + preview.Host
+			if preview.handle {
+				event += handleLabel
+			}
+			return event + "\n"
 		}
 	}
 
@@ -94,16 +100,19 @@ type requestPreview struct {
 	Path        string   `json:"path"`
 	QueryKeys   any      `json:"query_keys"`
 	HeaderNames []string `json:"header_names"`
+	handle      bool
 }
 
-// requestView derives the preview from the sanitized arguments. The original
-// arguments only decide whether the URL already held the marker and whether
-// its query parses; nothing from them is shown.
+// requestView derives the preview from the sanitized arguments and checks
+// the original URL for a redaction marker, a malformed query or a changed handle.
 func requestView(original, sanitized string) (requestPreview, bool) {
 	var run, shown transport.RequestArgs
 	if json.Unmarshal([]byte(original), &run) != nil || json.Unmarshal([]byte(sanitized), &shown) != nil ||
 		strings.Contains(run.URL, signedURLMarker) {
 		return requestPreview{}, false
+	}
+	if strings.HasPrefix(run.URL, transport.HandlePrefix) {
+		return handleView(run, shown)
 	}
 	runURL, err := url.Parse(run.URL)
 	if err != nil {
@@ -114,27 +123,55 @@ func requestView(original, sanitized string) (requestPreview, bool) {
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || !validPort(u.Port()) {
 		return requestPreview{}, false
 	}
-	preview := requestPreview{
-		Method:      shown.Method,
-		Host:        strings.TrimSuffix(u.Host, ":"),
-		Path:        u.EscapedPath(),
-		QueryKeys:   queryKeys(u.RawQuery),
-		HeaderNames: []string{},
-	}
-	if preview.Method == "" {
-		preview.Method = "GET"
-	}
+	preview := newRequestPreview(shown)
+	preview.Host = strings.TrimSuffix(u.Host, ":")
+	preview.Path = u.EscapedPath()
+	preview.QueryKeys = queryKeys(u.RawQuery)
 	if preview.Path == "" {
 		preview.Path = "/"
 	}
 	if _, qErr := url.ParseQuery(runURL.RawQuery); cut || qErr != nil {
 		preview.QueryKeys = keysWithheld
 	}
+
+	return preview, true
+}
+
+func handleView(run, shown transport.RequestArgs) (requestPreview, bool) {
+	if shown.URL != run.URL {
+		return requestPreview{}, false
+	}
+	parts := strings.SplitN(shown.URL, ":", handleParts+1)
+	if len(parts) != handleParts || parts[1] == "" {
+		return requestPreview{}, false
+	}
+	if _, err := strconv.ParseUint(parts[2], 10, strconv.IntSize); err != nil {
+		return requestPreview{}, false
+	}
+	host := parts[3]
+	u, err := url.Parse("https://" + host + "/")
+	if err != nil || host == "" || u.Hostname() != host || u.Port() != "" || u.Path != "/" || !safeHost(host) {
+		return requestPreview{}, false
+	}
+	preview := newRequestPreview(shown)
+	preview.Host = host
+	preview.Path = "[redirect handle]"
+	preview.QueryKeys = keysWithheld
+	preview.handle = true
+
+	return preview, true
+}
+
+func newRequestPreview(shown transport.RequestArgs) requestPreview {
+	preview := requestPreview{Method: shown.Method, HeaderNames: []string{}}
+	if preview.Method == "" {
+		preview.Method = "GET"
+	}
 	for _, h := range shown.Headers {
 		preview.HeaderNames = append(preview.HeaderNames, h.Key)
 	}
 
-	return preview, true
+	return preview
 }
 
 // requestBlockView prints the preview as an indented, escaped JSON object.
@@ -148,7 +185,11 @@ func requestBlockView(original, sanitized string) string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(preview) // strings and string slices always encode.
 
-	return jsonBlock(buf.String())
+	block := jsonBlock(buf.String())
+	if preview.handle {
+		block += blockLine + "host not verified until the request runs: redirect handle\n"
+	}
+	return block
 }
 
 // queryKeys splits a raw query on & and takes the text before the first =,

@@ -206,7 +206,7 @@ func credentialRules() []rule {
 			),
 			repl: `${1}` + placeholder("credential-field"),
 		},
-		{ // Signed-URL signature query param (bodies only; never the exempt Location header).
+		{ // Signed-URL signature query parameter.
 			re:   regexp.MustCompile(`((?i:X-Amz-Signature|X-Goog-Signature|Signature|sig)=)` + signingValue),
 			repl: `${1}` + placeholder("signed-url-signature"),
 		},
