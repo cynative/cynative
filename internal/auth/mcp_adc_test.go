@@ -53,7 +53,6 @@ func TestMCP_GoogleADCBoundary(t *testing.T) {
 
 const (
 	adcExplicitPath = "/private/explicit.json"
-	adcHome         = "/private/home"
 	adcFilename     = "application_default_credentials.json"
 	adcProjectPath  = "/computeMetadata/v1/project/project-id"
 	adcEmailPath    = "/computeMetadata/v1/instance/service-accounts/default/email"
@@ -62,6 +61,13 @@ const (
 	adcFlavor       = "Metadata-Flavor"
 	adcTokenJSON    = `{"access_token":"fixture-token","expires_in":3600,"token_type":"Bearer"}`
 )
+
+// adcHome is absolute on the platform running the test. Windows does not count a
+// path without a drive letter as absolute.
+func adcHome() string {
+	home, _ := filepath.Abs("/private/home")
+	return home
+}
 
 type adcFileCase struct {
 	name      string
@@ -74,7 +80,7 @@ type adcFileCase struct {
 }
 
 func testADCFiles(t *testing.T) {
-	wellKnown := filepath.Join(adcHome, ".config", "gcloud", adcFilename)
+	wellKnown := filepath.Join(adcHome(), ".config", "gcloud", adcFilename)
 	for _, tc := range []adcFileCase{
 		{
 			name: "explicit wins", explicit: adcExplicitPath, data: adcJSON("explicit"),
@@ -662,7 +668,7 @@ func adcFixtureWithGate(
 	e *auth.Egress, gate *workgate.Gate, env map[string]string, read func(string) ([]byte, error), wire mcpAWSWire,
 ) *auth.Egress {
 	return auth.WithADCInputs(e.WithWorkGate(gate),
-		func(k string) (string, bool) { v, ok := env[k]; return v, ok }, read, adcHome, wire)
+		func(k string) (string, bool) { v, ok := env[k]; return v, ok }, read, adcHome(), wire)
 }
 
 func rejectADCWire(t *testing.T) mcpAWSWire {
