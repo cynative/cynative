@@ -214,3 +214,24 @@ func BenchmarkQuotedPEM(b *testing.B) {
 		})
 	}
 }
+
+func TestSignedHostInPath(t *testing.T) {
+	t.Parallel()
+	const host = "https://other.example/"
+	const suffix = "codeload.github.com/r"
+	const hidden = " [redacted Location data]"
+	for _, r := range []*redact.Redactor{redact.NewSignedText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		for _, segment := range []string{"repo;", "repo+", "repo~", "repo!", "repo%3B", "repo@"} {
+			for _, slash := range []string{"/", "//"} {
+				link := host + segment + slash + suffix + "?cursor=keep"
+				assertRedaction(t, r.Redact, link, link)
+			}
+		}
+		colonPath := host + "repo:/" + suffix + "?cursor=keep"
+		assertRedaction(t, r.Redact, colonPath, colonPath)
+		for _, prefix := range []string{"repo;/https:/", "repo;/https://", "repo;/https%3A%2F%2F", ";url=//", "?next=//"} {
+			link := host + prefix + suffix
+			assertRedaction(t, r.Redact, link+"?ticket=demo", link+hidden)
+		}
+	}
+}

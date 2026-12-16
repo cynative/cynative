@@ -188,11 +188,11 @@ func (r *Redactor) signedHostEnd(s string) int {
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
 		}
-		// After an authority, one or more slashes introduce path segments.
-		// Keep scanning nested schemes, assignments and query values.
+		// Punctuation can end a path segment. Only a fresh URL can start
+		// another authority before the query or fragment.
 		prefix := strings.TrimRight(s[:start], "/")
 		if authority >= 0 && len(prefix) > authority && len(prefix) < start &&
-			(query < 0 || start < query) && hostRunByte(prefix[len(prefix)-1]) {
+			(query < 0 || start < query) && !startsURL(prefix, s[len(prefix):start]) {
 			continue
 		}
 		if r.signedName(s[start:at]) {

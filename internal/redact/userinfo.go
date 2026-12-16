@@ -67,17 +67,29 @@ func maskUserinfo(raw, s string, starts []int) string {
 	return out.result()
 }
 
+const urlBoundary = "( \t\n\r\"'<"
+
+// A scheme can introduce a nested URL. A scheme-relative reference needs
+// a word boundary or an assignment before its slashes.
+func startsURL(before, slashes string) bool {
+	pair := strings.Contains(slashes, "//")
+	if strings.HasSuffix(before, ":") {
+		scheme := before[strings.LastIndexAny(before, "/\\?#")+1:]
+		return pair && schemeSuffix.MatchString(scheme) || specialScheme.MatchString(scheme)
+	}
+	return pair && (before == "" || strings.IndexByte(urlBoundary+"[=\x60", before[len(before)-1]) >= 0)
+}
+
 // Bound the scheme search at the preceding slash. Decoding a cursor can
 // manufacture both ":" and "//", so a nested URL needs a scheme name.
 func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
-	const boundary = "( \t\n\r\"'<"
+	if starts == nil {
+		return startsURL(view[:i], view[i:j])
+	}
 	prev := strings.LastIndexAny(view[:i], "/\\?#")
 	prefix := view[prev+1 : i]
 	if !strings.Contains(view[i:j], "//") && !specialScheme.MatchString(prefix) {
 		return false
-	}
-	if starts == nil {
-		return i == 0 || strings.IndexByte(boundary+"[=\x60", view[i-1]) >= 0 || schemeSuffix.MatchString(prefix)
 	}
 	password := strings.Contains(view[j:j+at], ":")
 	if !password && !strings.Contains(raw[starts[i]:starts[j]], "%") {
@@ -86,13 +98,13 @@ func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
 	if schemeSuffix.MatchString(prefix) {
 		return true
 	}
-	if !password && i > 0 && strings.IndexByte(boundary, view[i-1]) < 0 {
+	if !password && i > 0 && strings.IndexByte(urlBoundary, view[i-1]) < 0 {
 		return false
 	}
 	// A delimiter decoded from a cursor cannot start a new word. Only
 	// literal separators occupy a single byte in the original text.
 	for k := prev + 1; k < i; k++ {
-		if starts[k+1] == starts[k]+1 && strings.IndexByte(boundary, view[k]) >= 0 {
+		if starts[k+1] == starts[k]+1 && strings.IndexByte(urlBoundary, view[k]) >= 0 {
 			return true
 		}
 	}
