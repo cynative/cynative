@@ -173,7 +173,7 @@ func TestFormatResponse_ReadError(t *testing.T) {
 		t.Fatal("expected error from read failure")
 	}
 
-	if !strings.Contains(err.Error(), "failed to read response body") {
+	if !strings.Contains(err.Error(), "transport: read response body") {
 		t.Errorf("expected read error, got: %v", err)
 	}
 }
@@ -2386,7 +2386,10 @@ type countingRedactor struct {
 	headerN int
 }
 
-func (c *countingRedactor) Redact(s string) string   { c.redactN++; return s }
+func (c *countingRedactor) Redact(s string) string { c.redactN++; return s }
+func (c *countingRedactor) RedactBody(s, _ string, _ bool) redact.Body {
+	return redact.Body{Text: c.Redact(s)}
+}
 func (c *countingRedactor) RedactHeader(http.Header) { c.headerN++ }
 
 // TestClient_InvokesRedactorOnBothExits pins that both Execute and
@@ -2438,9 +2441,9 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		if fake.redactN < 1 {
 			t.Errorf("redactN = %d, want >= 1", fake.redactN)
 		}
-		// send accounts for the header redaction in ExecuteStructured.
-		if fake.headerN != 1 {
-			t.Errorf("headerN = %d, want 1", fake.headerN)
+		// send redacts headers and readResponse redacts trailers.
+		if fake.headerN != 2 {
+			t.Errorf("headerN = %d, want 2", fake.headerN)
 		}
 	})
 

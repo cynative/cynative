@@ -152,9 +152,9 @@ func (s *Sandbox) runWorker(
 	// Layer 1 (sandbox-ingress): redact at the source — before the verbose log,
 	// before toJSResult/resolve, and before reject — so a raw secret never
 	// reaches model-authored JS, the verbose writer, or (via transform) the model.
-	result = s.redact(result)
+	result = s.redact(result, false)
 	if err != nil {
-		err = sanitizedError{msg: s.redact(err.Error())}
+		err = sanitizedError{msg: s.redact(err.Error(), false)}
 	}
 
 	settle := func() error {

@@ -1,0 +1,223 @@
+package redact
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// text protects a complete embedded value as a unit. A token rule in
+// surrounding prose cannot consume the closing quote of a JSON member.
+func (s *scan) text(text string, depth int) string {
+	candidates := `[{`
+	if strings.Contains(text, `\`) {
+		candidates += `"`
+	}
+	if strings.ContainsAny(text, candidates) {
+		// A credential can itself be a serialized document.
+		text = maskLines(text)
+	}
+	var out strings.Builder
+	kept := 0
+	for pos := 0; pos < len(text); {
+		next := strings.IndexAny(text[pos:], candidates)
+		if next < 0 {
+			break
+		}
+		start := pos + next
+		pos = start + 1
+		rest := text[start:]
+		if !possibleJSON(rest) {
+			continue
+		}
+		n, red := s.fragment(rest, depth)
+		if s.failed {
+			return unparsed
+		}
+		if n == 0 {
+			continue
+		}
+		pos = start + n
+		// Brackets can also be part of a password, URL or environment
+		// assignment. An unchanged fragment must not split that value.
+		if red == rest[:n] && !strings.Contains(red, `"`) {
+			continue
+		}
+		out.WriteString(s.flat(text[kept:start]))
+		out.WriteString(red)
+		kept = pos
+	}
+	if kept == 0 {
+		return s.flat(text)
+	}
+	out.WriteString(s.flat(text[kept:]))
+	return out.String()
+}
+
+func possibleJSON(text string) bool {
+	rest := strings.TrimLeft(text[1:], " \t\r\n")
+	switch text[0] {
+	case '"':
+		return strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "[")
+	case '{':
+		return strings.HasPrefix(rest, `"`)
+	}
+	return rest != "" && strings.ContainsAny(rest[:1], `[{"-0123456789ntf`)
+}
+
+// Charge failed attempts too, so repeated openers never lead to quadratic
+// rescanning. An incomplete value can have its credential name beyond the cut.
+func (s *scan) fragment(text string, depth int) (int, string) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	v, err := s.read(dec, 0)
+	cost := max(int(dec.InputOffset()), 1)
+	if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
+		cost = max(cost, int(syntax.Offset))
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		cost = len(text)
+		if dec.InputOffset() > 1 || text[0] == '"' {
+			return len(text), placeholder("incomplete-json")
+		}
+	}
+	if err != nil {
+		broken := brokenJSON.MatchString(text)
+		if broken {
+			// Looking for a sensitive key in a malformed example below
+			// also examines the suffix. Charge it before that scan.
+			cost = len(text)
+		}
+		s.remaining -= cost
+		if s.remaining < 0 {
+			s.failed = true
+		}
+		// A fragment in prose may be an example or an API request
+		// template with unquoted placeholders. Withhold ambiguous
+		// credentials and let ordinary text keep its punctuation.
+		if strings.HasPrefix(text, `"{`) ||
+			broken && (sensitiveJSON.MatchString(text) || xmlCredential.MatchString(text)) {
+			return len(text), unparsed
+		}
+		return 0, ""
+	}
+	out := edits{source: text[:v.end]}
+	s.walk(&out, v, depth, "")
+	return v.end, out.result()
+}
+
+const shellWord = `(?:[^ \t\n;|&'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
+
+var (
+	sensitiveJSON = regexp.MustCompile(`(?i)\\u|--|"(?:headers|value|` + keyEnd + `)"\s*:`)
+	// Require a JSON separator. A shell test such as [ "$tag" = latest ]
+	// also starts with a bracket followed by a quoted word.
+	brokenJSON = regexp.MustCompile(`^[\[{]\s*"(?:[^"\\]|\\.)*"\s*[:,]`)
+	// A plain assignment occupies the line. In a command, keep the words
+	// after the value and mask only the assigned shell word.
+	lineField = regexp.MustCompile(
+		`(?im)^([ \t]*(?:export[ \t]+|-[ \t]+)?[\w.-]*(?:` + suffix + `|token)[ \t]*[:=][ \t]*)([^\r\n]+)`,
+	)
+
+	assignment = regexp.MustCompile(`(?i)([ \t][\w.][\w.-]*(?:` + suffix + `|token)=)(` + shellWord + `)`)
+	queryPair  = regexp.MustCompile(`[?&][^?&=#"\s]+=[^&"\s]+`)
+	headerLine = regexp.MustCompile(`(?im)^([ \t]*([a-z0-9_-]+)[ \t]*:[ \t]*)([^\r\n]+)`)
+	authHeader = regexp.MustCompile(`(?i)(?:-H\s*|--header(?:\s+|=))["']?([\w-]+)\s*:\s*[^"'\r\n]*`)
+	signature  = regexp.MustCompile(
+		`(?i)((?:X-Amz-Signature|X-Goog-Signature|Signature|sig)=)[^&"'\s]+`,
+	)
+	sessionToken = regexp.MustCompile(`(?i)(X-Amz-Security-Token=)[^&"'\s]+`)
+	quotedPair   = regexp.MustCompile(
+		`(?i)((?:\\?["'])(?:` + keyEnd + `)(?:\\?["'])\s*:\s*\\?["'])(?:[^"'\\]|\\[^"'])*`,
+	)
+	xmlField = regexp.MustCompile(`(?i)(<(?:` + keyEnd + `)>)(?:[^<]*(</[\w:.-]+>)|[^<\s][^<]*\z)`)
+)
+
+func (r *Redactor) tokens(text string) string {
+	if strings.ContainsAny(text, "@%") {
+		text = userinfo(text)
+	}
+	if r.signed != nil && strings.ContainsAny(text, "?#%") {
+		if r.wholeURL {
+			if cut, root := signedURLCut(text, r.signed); cut >= 0 {
+				text = text[:cut] + root + signedLocationMarker
+			}
+		}
+		text = redactSignedLocation(text, r.signed)
+	}
+	for _, ru := range tokens {
+		if gated(text, ru.keywords) {
+			text = ru.re.ReplaceAllString(text, ru.repl)
+		}
+	}
+	return text
+}
+
+func (r *Redactor) flat(text string) string {
+	return flatFlags(r.inline(text))
+}
+
+func (r *Redactor) inline(text string) string {
+	if text == "" {
+		return ""
+	}
+	text = r.tokens(text)
+	if strings.Contains(text, "=") {
+		text = queryPair.ReplaceAllStringFunc(text, maskQuery)
+		text = signature.ReplaceAllString(text, "${1}"+placeholder("signed-url-signature"))
+		text = sessionToken.ReplaceAllString(text, "${1}"+placeholder("aws-session-token"))
+		text = assignment.ReplaceAllString(text, "${1}"+fieldMask)
+	}
+	if strings.Contains(text, "<") {
+		text = xmlField.ReplaceAllString(text, "${1}"+fieldMask+"${2}")
+	}
+	if strings.Contains(text, ":") {
+		if strings.ContainsAny(text, `"'`) {
+			text = quotedPair.ReplaceAllString(text, "${1}"+fieldMask)
+		}
+		text = authHeader.ReplaceAllStringFunc(text, func(v string) string {
+			if _, ok := IsCredentialHeader(authHeader.FindStringSubmatch(v)[1]); ok {
+				return headerMask
+			}
+			return v
+		})
+	}
+	return maskLines(text)
+}
+
+func maskLines(text string) string {
+	if strings.Contains(text, ":") {
+		text = headerLine.ReplaceAllStringFunc(text, func(line string) string {
+			match := headerLine.FindStringSubmatch(line)
+			if _, ok := IsCredentialHeader(match[2]); ok {
+				return match[1] + headerMask
+			}
+			return line
+		})
+	}
+	if strings.ContainsAny(text, "=:") {
+		text = lineField.ReplaceAllStringFunc(text, func(line string) string {
+			m := lineField.FindStringSubmatch(line)
+			if knownMask(m[2]) || m[2] == placeholder("aws-session-token") || strings.HasPrefix(m[2], "=") ||
+				strings.HasPrefix(strings.TrimSpace(m[1]), "--") {
+				return line
+			}
+			return m[1] + fieldMask
+		})
+	}
+	return text
+}
+
+// Decode the name alone. Preserve the URL's original path, separators,
+// unknown parameters and cursor encodings.
+func maskQuery(pair string) string {
+	key, _, _ := strings.Cut(pair, "=")
+	name, _ := url.QueryUnescape(key[1:])
+	if IsCredentialParam(name) {
+		return key + "=" + fieldMask
+	}
+	return pair
+}

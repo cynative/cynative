@@ -17,7 +17,7 @@ func gitlabRefusedInput(loc apiref.Location, name string) bool {
 		base := baseParamName(name)
 
 		return strings.EqualFold(base, gitlabSudoParam) || strings.EqualFold(base, gitlabTokenParam) ||
-			isCredentialParam(name)
+			redact.IsCredentialParam(name)
 	case apiref.LocationHeader:
 		_, cred := redact.IsCredentialHeader(name)
 

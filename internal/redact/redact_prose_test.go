@@ -47,12 +47,12 @@ func TestRedact_JSONAfterText(t *testing.T) {
 		{
 			name: "truncated object after text",
 			in:   `got {"DB_PASSW\u004fRD":"hunt`,
-			want: `got {"DB_PASSW\u004fRD":"` + field,
+			want: "got [REDACTED:incomplete-json]",
 		},
 		{
 			name: "encoded string after text",
 			in:   `result: "{\"DB_PASSWORD\":\"hunter2\"}"`,
-			want: `result: "{\"DB_PASSWORD\":\"` + field + `\"}"`,
+			want: `result: '{"DB_PASSWORD":"[REDACTED:credential-field]"}'`,
 		},
 		{
 			name: "string with an escaped quote before the object",
@@ -67,12 +67,12 @@ func TestRedact_JSONAfterText(t *testing.T) {
 		{
 			name: "string never closed after an invalid escape",
 			in:   `"{\"token: x\":\"y\",\"t\\u006fken\":\"HEAD\nTAIL\"}\q`,
-			want: `"{\"token: x\":\"y\",\"t\\u006fken\":\"` + field + `\"}`,
+			want: withheldUnit,
 		},
 		{
 			name: "encoded string after a quoted label",
 			in:   `got "result": "{\"DB_PASSWORD\":\"hunter2\"}"`,
-			want: `got "result": "{\"DB_PASSWORD\":\"` + field + `\"}"`,
+			want: `got "result": '{"DB_PASSWORD":"[REDACTED:credential-field]"}'`,
 		},
 		{
 			name: "text with braces and no json",
@@ -96,12 +96,8 @@ func TestRedact_JSONAfterText(t *testing.T) {
 	}
 }
 
-// TestRedact_JSONAfterTextIsLinear pins that an encoded-pass read stopped at a
-// syntax error starts again after the strings it took and the one it stopped in,
-// never inside one, and that a read stopped in a string that is never closed does
-// not start again at all: each escaped quote could open a new string and read the rest
-// again. Starting inside the string, 12 KB of the first shape took ten seconds;
-// these are 48 to 64 KB, and a linear pass takes milliseconds.
+// Repeated quotes used to rescan the tail at every position. The budget
+// includes failed attempts, so these large inputs should finish promptly.
 func TestRedact_JSONAfterTextIsLinear(t *testing.T) {
 	t.Parallel()
 

@@ -39,7 +39,7 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		"nested JSON": {jsonString(inner), jsonString(wantInner)},
 		"encoded URL": {
 			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb\u003funknown=fixture-value\u0023fixture-fragment"}`,
-			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb [redacted Location data]"}`,
+			`{"url":"https://codeload.github.com:443/a%2Fb [redacted Location data]"}`,
 		},
 		"percent encoded URL": {
 			"next=" + percentURL + "%3Fzzq%3Dfixture-single trailing text",
@@ -278,11 +278,11 @@ func TestMCP_SignedURLJSONEscapes(t *testing.T) {
 		},
 		"escaped quote after query": {
 			signedQueryEscapedQuote,
-			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]\"tail` + redactedHeaders,
+			`{"body":"[REDACTED:unparsed]` + redactedHeaders,
 		},
 		"closing quote after escaped backslash": {
 			signedQueryClosingQuote,
-			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]` + redactedHeaders,
+			`{"body":"[REDACTED:unparsed]` + redactedHeaders,
 		},
 		"tab in query": {
 			`{"url":"https://codeload.github.com/a?label=demo\textra&token=fixture-opaque"}`,
@@ -367,7 +367,7 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 	cases := map[string][2]string{
 		"header": {
 			`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1secret"}]}`,
-			`{"x":"[REDACTED:jwt]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
+			`{"x":"[REDACTED:unparsed]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
 		},
 		"marker-shaped header": {
 			`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`,
@@ -375,7 +375,7 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 		},
 		"credential field": {
 			`{"x":"\u002eyJfoo.eyJbar","password":"v1secret"}`,
-			`{"x":"[REDACTED:jwt]","password":"[REDACTED:credential-field]"}`,
+			`{"x":"[REDACTED:unparsed]","password":"[REDACTED:credential-field]"}`,
 		},
 	}
 	for name, values := range cases {
@@ -386,20 +386,20 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 	}
 }
 
-// A content rule match that starts inside a JSON \uXXXX escape replaces the
-// whole escape, so valid JSON arguments stay valid JSON.
+// A match found only in the raw spelling of a string omits that string.
+// The enclosing JSON stays valid, including in the presence of other fields.
 func TestMCP_MatchInsideEscape(t *testing.T) {
 	t.Parallel()
 
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
 	cases := map[string][2]string{
-		"jwt":     {`{"x":"a\u002eyJfoo.eyJbar"}`, `{"x":"a[REDACTED:jwt]"}`},
-		"aws key": {`{"x":"\u004AKIAABCDEFGHIJKLMNOP"}`, `{"x":"[REDACTED:aws-access-key-id]"}`},
+		"jwt":     {`{"x":"a\u002eyJfoo.eyJbar"}`, `{"x":"[REDACTED:unparsed]"}`},
+		"aws key": {`{"x":"\u004AKIAABCDEFGHIJKLMNOP"}`, `{"x":"[REDACTED:unparsed]"}`},
 		"two matches": {
 			`{"x":"\u002eyJa.eyJb \u002eyJc.eyJd"}`,
-			`{"x":"[REDACTED:jwt] [REDACTED:jwt]"}`,
+			`{"x":"[REDACTED:unparsed]"}`,
 		},
-		"escaped backslash": {`{"x":"\\u002eyJfoo.eyJbar"}`, `{"x":"[REDACTED:jwt]"}`},
+		"escaped backslash": {`{"x":"\\u002eyJfoo.eyJbar"}`, `{"x":"\\u002[REDACTED:jwt]"}`},
 		"even backslashes":  {`{"x":"\\\\u002eyJfoo.eyJbar"}`, `{"x":"\\\\u002[REDACTED:jwt]"}`},
 		"no backslash":      {`{"x":"u002eyJfoo.eyJbar"}`, `{"x":"u002[REDACTED:jwt]"}`},
 		"not hex":           {`{"x":"\\u0zeyJa.eyJb"}`, `{"x":"\\u0z[REDACTED:jwt]"}`},

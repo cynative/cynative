@@ -18,12 +18,12 @@ import (
 func TestAuditRedactors_Arguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, in, want string }{
-		{"cut inside Authorization", `{"headers":[{"key":"Authorization","value":"fixture-op`, `"{\"headers\":[[REDACTED:header]"`},
+		{"cut inside Authorization", `{"headers":[{"key":"Authorization","value":"fixture-op`, `"[REDACTED:incomplete-json]"`},
 		{"codeload no path", `{"url":"https://codeload.github.com?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/ [redacted Location data]"}`},
 		{"codeload with path", `{"url":"https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/o/r/tar.gz/main [redacted Location data]"}`},
 		{"space in path", `{"url":"https://codeload.github.com/a b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a b [redacted Location data]"}`},
 		{"angle bracket in path", `{"url":"https://codeload.github.com/a<b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a\u003cb [redacted Location data]"}`},
-		{"escaped spelling", `{"url":"https:\/\/codeload.github.com\/a?token=fixture-opaque"}`, `{"url":"https:\/\/codeload.github.com\/a [redacted Location data]"}`},
+		{"escaped spelling", `{"url":"https:\/\/codeload.github.com\/a?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a [redacted Location data]"}`},
 		{"other host", `{"url":"https://example.com/a?token=fixture-opaque"}`, ""},
 		{"not a URL", `{"note":"fixture-opaque"}`, ""},
 		{"api_reference parent", `{"connector":"gke","operation":"list pods","gke_auth":{"cluster":"fixture-cluster"}}`, ""},
@@ -150,7 +150,7 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 		{
 			name:    "escaped key",
 			out:     `x ` + signed + `,{` + escapedKey + `:"fixture-secret"}`,
-			want:    "[REDACTED:audit-result]",
+			want:    "x https://codeload.github.com/o/r/tar.gz/main" + hidden + `{` + escapedKey + `:"[REDACTED:credential-field]"}`,
 			outcome: audit.OutcomeOK,
 		},
 		{
@@ -159,9 +159,10 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 			outcome: audit.OutcomeOK,
 		},
 		{
-			name: "withheld",
-			out:  `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
-			want: "[REDACTED:audit-result]", outcome: audit.OutcomeOK, keep: escapedURL,
+			name:    "decoded URL beside a Unicode escape",
+			out:     `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
+			want:    `{"message":".yJfoo.eyJbar https://codeload.github.com/o/r` + hidden + `"}`,
+			outcome: audit.OutcomeOK, keep: escapedURL,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

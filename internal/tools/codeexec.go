@@ -128,9 +128,9 @@ func newCodeExecutionToolFor(
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
 			if surface == SurfaceMCP {
-				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
+				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
 			}
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().Redact)
+			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactUnit)
 		},
 		newID: uuid.NewString,
 	}
@@ -504,9 +504,10 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"encodeURIComponent and use the tool functions for all I/O.\n" +
 	"- Tool functions are ASYNC — await them. Run independent calls concurrently with mapConcurrent (below) " +
 	"or await Promise.all([...]) for a small fixed set.\n" +
-	"- http_request resolves to {status, statusText, headers, body, truncated}: body is the raw string — " +
-	"JSON.parse(resp.body) for JSON, xml.parse(resp.body) for XML (AWS query APIs, SOAP, SAML). If truncated, " +
-	"body was cut at max_response_body_size (default 32768, max 10485760 bytes); raise it to fetch more. " +
+	"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
+	"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
+	"For size limits, raise max_response_body_size (default 32768, max 10485760 bytes) or request fewer items. " +
+	"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 	cliCodeRedirect +
 	"- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +
 	"{n:\"5\"}, coerce with Number(...)); attributes use the -name key, text #text. A repeated tag is an " +

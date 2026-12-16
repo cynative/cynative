@@ -160,17 +160,17 @@ func TestRedact_Base64PEMEscapedNewlines(t *testing.T) {
 		{
 			name: "cut at the content cap",
 			in:   `{"k":"` + first + `\n` + second[:32],
-			want: `{"k":"[REDACTED:base64-pem]`,
+			want: withheldUnit,
 		},
 		{
 			name: "other escapes in the string kept as written",
 			in:   `["password=hunter2 LS0tLS1CRUdJTiBQ\u0020", "caf\u00e9 ` + first + `\n` + second + `"]`,
-			want: `["password=[REDACTED:credential-field]", "caf\u00e9 [REDACTED:base64-pem]"]`,
+			want: `["password=[REDACTED:credential-field]", "café [REDACTED:base64-pem]"]`,
 		},
 		{
 			name: "raw newlines outside JSON",
 			in:   "key: " + first + "\n  " + second + "\nname: x",
-			want: "key: [REDACTED:base64-pem]\nname: x",
+			want: "key: '[REDACTED:base64-pem]'\nname: x",
 		},
 	}
 	for _, tc := range cases {

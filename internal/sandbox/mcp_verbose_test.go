@@ -31,7 +31,7 @@ func TestVerbose_FixedLinesForSignedRedirect(t *testing.T) {
 			workerArgs = args
 			return result, nil
 		},
-	}, &verbose, 1024, 1, r.Redact)
+	}, &verbose, 1024, 1, r.RedactUnit)
 	if err != nil {
 		t.Fatal(err)
 	}

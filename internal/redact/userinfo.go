@@ -11,6 +11,17 @@ const userinfoMarker = "redacted-userinfo@"
 // userinfo masks the userinfo of each URL in s: through the last @ of the authority that follows a
 // run of slashes holding "//" or following a special scheme's colon.
 func userinfo(s string) string {
+	if strings.Contains(s, "@") {
+		s = maskUserinfo(s, s, nil)
+	}
+	if strings.Contains(s, "%") {
+		view, starts := normalizeEscapes(s, "")
+		s = maskUserinfo(s, view, append(starts, len(s)))
+	}
+	return s
+}
+
+func maskUserinfo(raw, s string, starts []int) string {
 	var out strings.Builder
 
 	kept := 0
@@ -28,19 +39,29 @@ func userinfo(s string) string {
 		for end < len(s) && !authorityStop(s[end]) {
 			end++
 		}
-		if at := strings.LastIndexByte(s[j:end], '@'); at >= 0 && urlStart(s, i, j) {
-			out.WriteString(s[kept:j])
+		at := strings.LastIndexByte(s[j:end], '@')
+		if at >= 0 && urlStart(s, i, j) && userinfoMatch(raw, s, starts, i, j, at) {
+			start, stop := j, j+at+1
+			if starts != nil {
+				start, stop = starts[start], starts[stop]
+			}
+			out.WriteString(raw[kept:start])
 			out.WriteString(userinfoMarker)
-			kept = j + at + 1
+			kept = stop
 		}
 		i = end
 	}
 	if kept == 0 {
-		return s
+		return raw
 	}
-	out.WriteString(s[kept:])
+	out.WriteString(raw[kept:])
 
 	return out.String()
+}
+
+// A lone encoded @ in a path or email address does not imply userinfo.
+func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
+	return starts == nil || strings.Contains(view[j:j+at], ":") || strings.Contains(raw[starts[i]:starts[j]], "%")
 }
 
 // urlStart reports whether the run of slashes s[i:j] starts a URL authority.

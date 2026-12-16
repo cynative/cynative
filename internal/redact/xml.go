@@ -1,106 +1,116 @@
 package redact
 
 import (
-	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
 )
 
-// xmlFields is an XML credential element rule that matches inside each JSON
-// string on its own, so a value ends where its string does. A match over the raw
-// content would run from a tag in one string to a closing tag in a later one and
-// replace the structure between them, and the passes that read that structure
-// would miss what follows (#418). A real XML value can hold a quote, so the rule
-// cannot just stop at one. A secret in a separate string between the two tags is
-// no longer redacted with them.
-//
-// re captures the opening tag as group 1 and may capture the closing tag as group
-// 2; the value between them is replaced. Only the value's bytes change, as they
-// are spelled, so every escape around it keeps its spelling and the rules that
-// already ran read the same text a second Redact reads.
-type xmlFields struct {
-	re *regexp.Regexp
+type xmlScan struct {
+	*scan
+
+	out                  strings.Builder
+	stack                []xml.Name
+	roots, hidden, depth int
+	changed              bool
 }
 
-// apply redacts the element values in s, reading JSON strings maxNesting levels
-// deep. Content that does not start as JSON is matched as a whole.
-func (p xmlFields) apply(s string) string {
-	spans, ok := p.strings(s, maxNesting-1)
-	if !ok {
-		spans = p.matches(s, 0)
-	}
-
-	return applySpans(s, spans)
-}
-
-// strings returns a span for each element value in the JSON strings of s and
-// reports whether s starts as JSON, with a value read before any syntax error. A
-// string whose decoded body reads that way too is read the same way, depth levels
-// deeper, and any other string is matched over its body as written. When the
-// JSON ends early, at the content cap or at a syntax error, the rest of s from
-// the token that failed is matched as written. A syntax error can sit inside the
-// value a match replaces, so the strings before it are read the same way whether
-// or not it is still there, and a second Redact reads them as the first did.
-func (p xmlFields) strings(s string, depth int) ([]span, bool) {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-
-	var spans []span
-
+// RawToken preserves namespace prefixes. Match the stack explicitly and
+// suppress everything inside sensitive elements, including nested CDATA.
+func (s *scan) xml(text string, depth int, declared bool) string {
+	d := xml.NewDecoder(strings.NewReader(text))
+	x := xmlScan{scan: s, depth: depth}
 	for {
-		before := int(dec.InputOffset())
-		tok, err := dec.Token()
-		if err != nil {
-			if _, bad := errors.AsType[*json.SyntaxError](err); bad && before == 0 {
-				return nil, false
+		tok, err := d.RawToken()
+		if errors.Is(err, io.EOF) && len(x.stack) == 0 && x.roots == 1 {
+			s.structured = s.structured || depth == maxNesting
+			if x.changed {
+				return x.out.String()
 			}
-
-			return append(spans, p.matches(s[before:], before)...), true
+			return text
 		}
-		if v, ok := tok.(string); !ok || !strings.Contains(v, "<") {
-			continue
-		}
-		q := before + strings.IndexByte(s[before:], '"')
-		spans = append(spans, p.body(s[q+1:int(dec.InputOffset())-1], q+1, depth)...)
-	}
-}
-
-// body returns the spans for the element values in body, the body of a JSON
-// string at offset at. A body that holds JSON, which has an escaped quote, is
-// decoded and read as JSON, and each span found in the decoded text is moved back
-// onto the bytes it was decoded from. A value starts after a '>' and ends before
-// a '<', a quote or the end of the body, so it never starts or ends inside an
-// escape.
-func (p xmlFields) body(body string, at, depth int) []span {
-	if depth > 0 && strings.Contains(body, `\`) {
-		d, raw := decodeJSONString(body)
-		if inner, ok := p.strings(d, depth-1); ok {
-			for i, sp := range inner {
-				inner[i] = span{at + raw[sp.start], at + raw[sp.end], sp.repl}
+		if err != nil || !s.visit(len(x.stack)) || !x.consume(tok) {
+			if declared || xmlCredential.MatchString(text) {
+				return unparsed
 			}
-
-			return inner
+			return s.text(text, depth)
 		}
 	}
-
-	return p.matches(body, at)
 }
 
-// closeTag is where the closing tag's start sits in a submatch index slice.
-const closeTag = 4
-
-// matches returns a span for the value of each element in s, at offset at.
-func (p xmlFields) matches(s string, at int) []span {
-	var out []span
-
-	for _, m := range p.re.FindAllStringSubmatchIndex(s, -1) {
-		end := m[1]
-		if len(m) > closeTag {
-			end = m[closeTag]
+func (x *xmlScan) consume(tok xml.Token) bool {
+	switch t := tok.(type) {
+	case xml.StartElement:
+		if len(x.stack) == 0 {
+			x.roots++
 		}
-		out = append(out, span{at + m[3], at + end, placeholder("credential-field")})
+		x.stack = append(x.stack, t.Name)
+		if x.hidden == 0 {
+			x.start(t)
+		}
+	case xml.EndElement:
+		n := len(x.stack)
+		if n == 0 || x.stack[n-1] != t.Name {
+			return false
+		}
+		if n == x.hidden {
+			x.hidden = 0
+		}
+		if x.hidden == 0 {
+			x.out.WriteString("</" + xmlName(t.Name) + ">")
+		}
+		x.stack = x.stack[:n-1]
+	case xml.CharData:
+		if len(x.stack) == 0 && strings.TrimSpace(string(t)) != "" {
+			return false
+		}
+		if x.hidden == 0 {
+			clean := x.leaf(string(t), x.depth)
+			x.changed = x.changed || clean != string(t)
+			escapeXML(&x.out, clean)
+		}
+	case xml.ProcInst:
+		// An ordinary XML declaration alone does not require a rewrite.
+		x.changed = x.changed || t.Target != "xml" || x.flat(string(t.Inst)) != string(t.Inst)
+	default:
+		// Do not publish comments or directives from a rewritten document.
+		x.changed = true
 	}
-
-	return out
+	return true
 }
+
+func (x *xmlScan) start(t xml.StartElement) {
+	x.out.WriteString("<" + xmlName(t.Name))
+	for _, a := range t.Attr {
+		clean := fieldMask
+		if !credential(a.Name.Local) {
+			clean = x.leaf(a.Value, x.depth)
+		}
+		x.changed = x.changed || clean != a.Value
+		x.out.WriteString(" " + xmlName(a.Name) + `="`)
+		escapeXML(&x.out, clean)
+		x.out.WriteByte('"')
+	}
+	x.out.WriteByte('>')
+	if credential(t.Name.Local) {
+		x.hidden = len(x.stack)
+		x.out.WriteString(fieldMask)
+		x.changed = true
+	}
+}
+
+func xmlName(n xml.Name) string {
+	if n.Space != "" {
+		return n.Space + ":" + n.Local
+	}
+	return n.Local
+}
+
+func escapeXML(out *strings.Builder, text string) {
+	// A strings.Builder write cannot fail.
+	_ = xml.EscapeText(out, []byte(text))
+}
+
+var xmlCredential = regexp.MustCompile(`(?i)(?:<|\s)(?:[\w.-]+:)?(?:` + keyEnd + `)(?:[\s=>/]|$)`)

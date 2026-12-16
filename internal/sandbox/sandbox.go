@@ -55,7 +55,7 @@ type Sandbox struct {
 	out          *bytes.Buffer
 	maxOutput    int
 	verbose      io.Writer
-	redact       func(string) string
+	redact       func(string, bool) string
 	sem          chan struct{}
 	pendingLimit int
 	converter    sobek.Callable
@@ -92,6 +92,7 @@ type Sandbox struct {
 	rejections      *sobek.Object
 	converting      bool
 	outputTruncated bool
+	captured        int // Bytes before redaction, including separators.
 }
 
 // New builds a sandbox whose runtime exposes console.log/console.error plus one
@@ -99,13 +100,13 @@ type Sandbox struct {
 // naming the tool when each inner call starts and when it settles, never its
 // arguments or result. maxOutput caps console capture and the host diagnostic
 // separately. Each section that exceeds the cap adds a truncation marker. The
-// diagnostic follows the console section. redact is applied to the final output
-// and to every tool result and error message at the sandbox boundary (ahead
+// diagnostic follows the console section. redact sees each argument before joining, the joined console output,
+// every diagnostic and every tool result and error message at the sandbox boundary (ahead
 // of the verbose log, resolve, and reject) and MUST be non-nil: it is a security
 // boundary, so a nil redact is a programming error that panics on first use
 // rather than silently leaking unredacted content.
 func New(
-	funcs map[string]ToolFunc, verbose io.Writer, maxOutput, maxConcurrency int, redact func(string) string,
+	funcs map[string]ToolFunc, verbose io.Writer, maxOutput, maxConcurrency int, redact func(string, bool) string,
 ) (*Sandbox, error) {
 	if maxConcurrency < 1 {
 		// A zero-capacity semaphore would park every tool call until the Run
@@ -144,6 +145,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 
 	s.out.Reset()
 	s.outputTruncated = false
+	s.captured = 0
 
 	runCtx, cancel := s.withTimeout(ctx, timeout)
 	defer cancel()
@@ -199,7 +201,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		suffix = ctxSuffix(ctx, timeout)
 	}
 
-	out := strings.ToValidUTF8(s.redact(s.finalize(s.out.String(), suffix)), "�")
+	out := strings.ToValidUTF8(s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false)), "�")
 	if suffix != "" {
 		return out, ErrScript
 	}
@@ -339,19 +341,21 @@ func (s *Sandbox) captureConsole(args []sobek.Value) {
 		if i > 0 && !s.writeConsoleByte(' ') {
 			return
 		}
-		if s.out.Len() == s.maxOutput {
+		if s.captured == s.maxOutput {
 			s.outputTruncated = true
 
 			return
 		}
 
-		text, err := s.convert(arg, consoleConversion, s.maxOutput-s.out.Len())
-		s.out.WriteString(text)
+		text, err := s.convert(arg, consoleConversion, s.maxOutput-s.captured)
+		s.captured += len(text)
 
 		//nolint:errorlint // These are direct sentinels or an interrupt. Do not unwrap VM errors.
 		switch err {
 		case nil:
+			s.out.WriteString(s.redact(text, false))
 		case errConversionLimit:
+			s.out.WriteString(s.redact(text, true))
 			s.outputTruncated = true
 
 			return
@@ -366,13 +370,14 @@ func (s *Sandbox) captureConsole(args []sobek.Value) {
 }
 
 func (s *Sandbox) writeConsoleByte(b byte) bool {
-	if s.out.Len() == s.maxOutput {
+	if s.captured == s.maxOutput {
 		s.outputTruncated = true
 
 		return false
 	}
 
 	s.out.WriteByte(b)
+	s.captured++
 
 	return true
 }

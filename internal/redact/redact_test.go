@@ -11,6 +11,11 @@ import (
 	"github.com/cynative/cynative/internal/redact"
 )
 
+const (
+	withheldUnit  = "[REDACTED:unparsed]"
+	opaqueCommand = `["sh","-c","[REDACTED:opaque-shell-command]"]`
+)
+
 func TestRedact_TokenAndStructuralRules(t *testing.T) {
 	t.Parallel()
 
@@ -23,8 +28,14 @@ func TestRedact_TokenAndStructuralRules(t *testing.T) {
 		label  string // placeholder that MUST appear
 	}{
 		{
-			"github pat classic",
+			"github pat in assignment",
 			"token=ghp_" + strings.Repeat("a", 36) + " end",
+			"ghp_" + strings.Repeat("a", 36),
+			"[REDACTED:credential-field]",
+		},
+		{
+			"github pat classic",
+			"prefix ghp_" + strings.Repeat("a", 36) + " end",
 			"ghp_" + strings.Repeat("a", 36),
 			"[REDACTED:github-token]",
 		},
@@ -89,7 +100,6 @@ func TestRedact_NearMissNegatives(t *testing.T) {
 		"the weight of the github logo is fine",
 		"a perfectly ordinary sentence with no secrets",
 		`{"not_a_secret_field":"ordinary-value"}`,
-		`{"comment":"some ordinary text cut off here`,
 	}
 	for _, in := range negatives {
 		if got := r.Redact(in); got != in {
@@ -147,7 +157,7 @@ func TestRedact_PEMEndsAtStringQuote(t *testing.T) {
 		{
 			name: "encoded string that is not valid JSON",
 			in:   `{"r":"{\"k\":\"-----BEGIN PRIVATE KEY-----\nMIIE\"}","n":1}`,
-			want: `{"r":"{\"k\":\"[REDACTED:pem-private-key]","n":1}`,
+			want: `{"r":"[REDACTED:unparsed]","n":1}`,
 		},
 		{
 			name: "escaped whitespace before the end of an encoded string",
@@ -180,9 +190,9 @@ func TestRedact_PEMEndsAtStringQuote(t *testing.T) {
 			want: `"\"[REDACTED:pem-private-key]"`,
 		},
 		{
-			name: "JSON after prose is matched as a whole",
+			name: "JSON after prose retains sibling fields",
 			in:   `got {"a":"-----BEGIN PRIVATE KEY-----","b":"-----END PRIVATE KEY-----","c":1}`,
-			want: `got {"a":"[REDACTED:pem-private-key]","c":1}`,
+			want: `got {"a":"[REDACTED:pem-private-key]","b":"-----END PRIVATE KEY-----","c":1}`,
 		},
 		{
 			name: "escaped quote two levels down",
@@ -192,7 +202,7 @@ func TestRedact_PEMEndsAtStringQuote(t *testing.T) {
 		{
 			name: "cut at the content cap after a backslash",
 			in:   `{"k":"-----BEGIN PRIVATE KEY-----\nMIIE\`,
-			want: `{"k":"[REDACTED:pem-private-key]`,
+			want: withheldUnit,
 		},
 		{
 			name: "string closed before whitespace and a brace",
@@ -249,7 +259,7 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 		{
 			name: "closing tag in a later string",
 			in:   `{"a":"<password>","b":{"c":"</password>"},"r":"{\"password\":\"hunter2\"}"}`,
-			want: `{"a":"<password>` + field + `","b":{"c":"</password>"},"r":"{\"password\":\"` + field + `\"}"}`,
+			want: `{"a":"[REDACTED:unparsed]","b":{"c":"</password>"},"r":"{\"password\":\"[REDACTED:credential-field]\"}"}`,
 		},
 		{
 			name: "closing tag in the same string",
@@ -259,12 +269,12 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 		{
 			name: "tags in an encoded string",
 			in:   `{"r":"{\"a\":\"<secret>\",\"b\":\"</secret>\",\"password\":\"hunter2\"}"}`,
-			want: `{"r":"{\"a\":\"<secret>` + field + `\",\"b\":\"</secret>\",\"password\":\"` + field + `\"}"}`,
+			want: `{"r":"{\"a\":\"[REDACTED:unparsed]\",\"b\":\"</secret>\",\"password\":\"[REDACTED:credential-field]\"}"}`,
 		},
 		{
 			name: "cut at the content cap",
 			in:   `{"a":"<password>","b":"</password>","c":"<token>hunt`,
-			want: `{"a":"<password>` + field + `","b":"</password>","c":"<token>` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "string without a credential tag kept as written",
@@ -272,29 +282,29 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 			want: `{"h":"<b>x</b> \/"}`,
 		},
 		{
-			name: "escapes in the string keep their spelling",
+			name: "malformed XML and escapes in a single string",
 			in:   `{"x":"<password>p</password> \u0067hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
-			want: `{"x":"<password>` + field + `</password> [REDACTED:github-token]"}`,
+			want: `{"x":"[REDACTED:unparsed]"}`,
 		},
 		{
 			name: "escaped angle bracket inside the value",
 			in:   `{"x":"<password>hunter2\u003cx</password>"}`,
-			want: `{"x":"<password>` + field + `</password>"}`,
+			want: `{"x":"[REDACTED:unparsed]"}`,
 		},
 		{
 			name: "escapes in an encoded string",
 			in:   `{"r":"{\"x\":\"<password>p</password> \u0067hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"}`,
-			want: `{"r":"{\"x\":\"<password>` + field + `</password> [REDACTED:github-token]\"}"}`,
+			want: `{"r":"{\"x\":\"[REDACTED:unparsed]\"}"}`,
 		},
 		{
-			name: "truncated value after a rule removes a later tag",
+			name: "broken XML containing a signature",
 			in:   `<password>hunter2 sig=abc<xyz`,
-			want: `<password>` + field,
+			want: withheldUnit,
 		},
 		{
-			name: "truncated value after the command pass removes a later tag",
+			name: "broken XML with embedded command arguments",
 			in:   `<token>["--token","<p`,
-			want: `<token>` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "encoded string without a credential tag kept as written",
@@ -304,17 +314,17 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 		{
 			name: "escapes in a string after a bare value",
 			in:   `0 "{\"x\":\"<password>p</password> \u0067hp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"`,
-			want: `0 "{\"x\":\"<password>` + field + `</password> [REDACTED:github-token]\"}"`,
+			want: `0 "{\"x\":\"[REDACTED:unparsed]\"}"`,
 		},
 		{
-			name: "escapes beside an encoded value keep their spelling",
+			name: "encoded value preserves its neighboring data",
 			in:   `{"r":"{\"x\":\"<password>p</password>\",\"y\":\"\u0061\"}"}`,
-			want: `{"r":"{\"x\":\"<password>` + field + `</password>\",\"y\":\"\u0061\"}"}`,
+			want: `{"r":"{\"x\":\"<password>[REDACTED:credential-field]</password>\",\"y\":\"a\"}"}`,
 		},
 		{
 			name: "string between the tags is not redacted",
 			in:   `["<password>","hunter2","</password>"]`,
-			want: `["<password>` + field + `","hunter2","</password>"]`,
+			want: `["[REDACTED:unparsed]","hunter2","</password>"]`,
 		},
 		{
 			name: "XML document matched as a whole",
@@ -324,17 +334,17 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 		{
 			name: "strings before a syntax error read on their own",
 			in:   "{\"\":\"<pAsswd>\",\"<token>\x00",
-			want: `{"":"<pAsswd>` + field + `","<token>` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "string between the tags before a syntax error is not redacted",
 			in:   `["<password>","hunter2","</password>"] x`,
-			want: `["<password>` + field + `","hunter2","</password>"] x`,
+			want: `["[REDACTED:unparsed]","hunter2","</password>"] x`,
 		},
 		{
-			name: "JSON after prose is matched as a whole",
+			name: "JSON after prose retains sibling fields",
 			in:   `got {"a":"<password>","b":"</password>","c":1}`,
-			want: `got {"a":"<password>` + field + `</password>","c":1}`,
+			want: `got {"a":"[REDACTED:unparsed]","b":"</password>","c":1}`,
 		},
 	}
 	for _, tc := range cases {
@@ -356,17 +366,18 @@ func TestRedact_XMLBelowNestingBound(t *testing.T) {
 	t.Parallel()
 
 	r := redact.New()
-	field := "[REDACTED:credential-field]"
-
-	// The strings of four levels are read. A document in a third-level string has
-	// its strings read on their own; one in a fourth-level string is matched as it
-	// is spelled there, across its strings.
+	// Elements never cross sibling strings. At the nesting bound
+	// both strings that look like documents are withheld.
 	cases := []struct {
 		levels   int
 		in, want string
 	}{
-		{3, `{"a":"<password>","b":"</password>","n":1}`, `{"a":"<password>` + field + `","b":"</password>","n":1}`},
-		{4, `{"a":"<password>","b":"</password>","n":1}`, `{"a":"<password>` + field + `</password>","n":1}`},
+		{3, `{"a":"<password>","b":"</password>","n":1}`, `{"a":"[REDACTED:unparsed]","b":"</password>","n":1}`},
+		{
+			4,
+			`{"a":"<password>","b":"</password>","n":1}`,
+			`{"a":"[REDACTED:unparsed]","b":"[REDACTED:unparsed]","n":1}`,
+		},
 	}
 	for _, tc := range cases {
 		in, want := tc.in, tc.want
@@ -384,11 +395,9 @@ func TestRedact_PEMBelowNestingBound(t *testing.T) {
 
 	r := redact.New()
 
-	// The strings of four levels are read, so the content of the fifth, the object
-	// around the key's object, is matched as a whole, to its end. The four levels
-	// above it stay intact.
+	// Leave the enclosing documents valid when the fifth leaf is omitted.
 	in := wrapJSON(t, `{"k":"-----BEGIN PRIVATE KEY-----","n":1}`)
-	want := `{"r":"{\"k\":\"[REDACTED:pem-private-key]`
+	want := wrapJSON(t, withheldUnit)
 	for range 4 {
 		in, want = wrapJSON(t, in), wrapJSON(t, want)
 	}
@@ -543,29 +552,25 @@ func TestRedact_CredentialFieldAndSignedURL(t *testing.T) {
 			name:   "json truncated value no closing quote",
 			in:     `{"a":"x","password":"S3cr3tValueCutHere`,
 			secret: "S3cr3tValueCutHere",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"password":`,
+			label:  withheldUnit,
 		},
 		{
 			name:   "xml truncated value no closing tag",
 			in:     "<SecretAccessKey>wJalrXUtnFEMIcuthere",
 			secret: "wJalrXUtnFEMIcuthere",
-			label:  "[REDACTED:credential-field]",
-			keep:   "<SecretAccessKey>",
+			label:  withheldUnit,
 		},
 		{
 			name:   "json truncated after backslash",
 			in:     `{"password":"secretval\`,
 			secret: "secretval",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"password":`,
+			label:  withheldUnit,
 		},
 		{
 			name:   "xml truncated at closing tag start",
 			in:     "<SecretAccessKey>wJalrXval<",
 			secret: "wJalrXval",
-			label:  "[REDACTED:credential-field]",
-			keep:   "<SecretAccessKey>",
+			label:  withheldUnit,
 		},
 		{
 			name:   "json camelCase accessToken",

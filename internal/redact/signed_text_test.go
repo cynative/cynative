@@ -47,7 +47,7 @@ func TestSignedText_AuditRows(t *testing.T) {
 		{
 			name: "escaped JSON",
 			in:   `{"Location":"https:\/\/codeload.github.com\/o\/r?token=fixture-a&sig=fixture-b"}`,
-			want: `{"Location":"https:\/\/codeload.github.com\/o\/r` + hidden + `"}`,
+			want: `{"Location":"https://codeload.github.com/o/r` + hidden + `"}`,
 		},
 		{
 			name: "response dump",
@@ -88,36 +88,36 @@ func TestSignedText_AuditRows(t *testing.T) {
 	})
 }
 
-// TestSignedText_WithheldWhenPassesInterfere covers results where the default
-// pass hides a signed URL from the signed scan. The audit keeps no part of them.
-func TestSignedText_WithheldWhenPassesInterfere(t *testing.T) {
+// A signed URL and a credential in a neighboring field are handled together.
+// The result remains useful even when the input contains Unicode escapes.
+func TestSignedText_OverlappingRules(t *testing.T) {
 	t.Parallel()
 
-	const withheld = "[REDACTED:audit-result]"
+	const hidden = " [redacted Location data]"
 	escapedKey := `"` + backslash + `u0070assword"`
 	escapedDot := backslash + "u002"
 	escapedHost := "https://" + backslash + "u0063odeload.github.com"
 	runSignedTextRows(t, []signedTextRow{
 		{
-			name: "escape damaged by the JWT rule",
+			name: "JWT-like text begins inside an escape",
 			in:   `{"message":"` + escapedDot + `eyJfoo.eyJbar ` + escapedHost + `/o/r?token=fixture-opaque"}`,
-			want: withheld,
+			want: `{"message":".yJfoo.eyJbar https://codeload.github.com/o/r` + hidden + `"}`,
 		},
 		{
 			name: "comma-joined signed URLs",
 			in: `{"message":"` + escapedDot + `eyJfoo.eyJbar ` + escapedHost + `/o/r?token=fixture-one,` +
 				`https://release-assets.githubusercontent.com/r?token=fixture-two"}`,
-			want: withheld,
+			want: `{"message":".yJfoo.eyJbar https://codeload.github.com/o/r` + hidden + `"}`,
 		},
 		{
 			name: "unicode-escaped key after URL",
 			in:   `x https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque,{` + escapedKey + `:"fixture-secret"}`,
-			want: withheld,
+			want: "x https://codeload.github.com/o/r/tar.gz/main" + hidden + `{` + escapedKey + `:"[REDACTED:credential-field]"}`,
 		},
 		{
 			name: "host erased by the signing-value rule",
 			in:   "sig=https://codeload.github.com/o/r?part=fixture-one&token=fixture-opaque",
-			want: withheld,
+			want: "sig=[REDACTED:signed-url-signature]" + hidden,
 		},
 	})
 }

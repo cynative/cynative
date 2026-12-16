@@ -289,40 +289,54 @@ func encode(v any) string {
 
 // capped bounds the output: text fields first, then progressively less of the reference, then a minimal answer.
 func capped(out referenceOutput) string {
-	out.Reason = apiref.Truncate(out.Reason, apiref.MaxReason)
+	r := redact.New()
+	// A candidate has to fit both before and after masking. Never return
+	// an oversized candidate just because there is no reference to prune.
+	render := func() string {
+		s := encode(out)
+		if len(s) <= apiref.MaxOutputBytes {
+			if clean := r.Redact(s); len(clean) <= apiref.MaxOutputBytes {
+				return clean
+			}
+		}
+		return ""
+	}
+	out.Reason = apiref.Truncate(r.Redact(out.Reason), apiref.MaxReason)
 	if len(out.Choices) > 0 {
 		out.Choices = apiref.Choices(out.Choices)
 	}
-	s := encode(out)
-	if len(s) <= apiref.MaxOutputBytes || out.Reference == nil {
+	if s := render(); s != "" {
 		return s
+	}
+	if out.Reference == nil {
+		return encode(referenceOutput{Outcome: out.Outcome, Reason: budgetLimitation})
 	}
 	ref := *out.Reference
 	kept := slices.DeleteFunc(slices.Clone(ref.Inputs), func(in apiref.Input) bool { return !in.Required })
 	ref.InputsTruncated = ref.InputsTruncated || len(kept) < len(ref.Inputs)
 	ref.Inputs = kept
 	out.Reference = &ref
-	if s = encode(out); len(s) <= apiref.MaxOutputBytes {
+	if s := render(); s != "" {
 		return s
 	}
 	for i := range ref.Inputs {
 		ref.Inputs[i].Description = ""
 	}
-	if s = encode(out); len(s) <= apiref.MaxOutputBytes {
+	if s := render(); s != "" {
 		return s
 	}
 	ref.Summary = ""
-	if s = encode(out); len(s) <= apiref.MaxOutputBytes {
+	if s := render(); s != "" {
 		return s
 	}
 
-	return encode(minimalOutput{
+	return r.Redact(encode(minimalOutput{
 		Outcome:     apiref.OutcomeIncomplete,
 		Connector:   apiref.Truncate(ref.Connector, maxMinimalField),
 		Service:     apiref.Truncate(ref.Service, maxMinimalField),
 		Operation:   apiref.Truncate(ref.Operation, maxMinimalField),
 		Limitations: []string{budgetLimitation},
-	})
+	}))
 }
 
 func buildTemplate(ref *apiref.Reference) map[string]any {

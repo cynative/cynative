@@ -108,7 +108,8 @@ func joinTask(arg, stdin string, truncated, hasAgent bool) string {
 // no usable approval terminal and no --auto-approve, is a fail-closed error.
 func resolveInvocation(in invocationInputs) (resolvedRun, error) {
 	interactive := !in.printMode && in.stdinIsTTY
-	task := joinTask(in.arg, in.stdinData, in.stdinTruncated, in.hasAgent)
+	r := redact.New()
+	task := joinTask(r.Redact(in.arg), r.RedactUnit(in.stdinData, in.stdinTruncated), in.stdinTruncated, in.hasAgent)
 
 	if !interactive && task == "" && !in.hasAgent {
 		return resolvedRun{}, ErrNoTask
@@ -683,7 +684,7 @@ func (d *deps) interactiveLoop(
 		}
 
 		respBefore := acc.Snapshot().Responses
-		err := a.Run(ctx, input, d.out)
+		err := a.Run(ctx, redact.New().Redact(input), d.out)
 		d.ui.RenderFooter(acc.TurnSnapshot(), "turn")
 		if err == nil {
 			established = true
@@ -813,10 +814,8 @@ func isExitCommand(input string) bool {
 	return lower == exitCommand || lower == quitCommand
 }
 
-// auditRedactors sanitizes research CLI audit records. Arguments go through
-// the signed-URL redactor. Results go through redact.NewAuditText, so a result
-// keeps everything the default redactor masks and also loses the query of a
-// signed redirect URL.
+// auditRedactors sanitizes research CLI audit records. An argument may
+// contain a whole signed URL. In prose, preserve labels after the URL.
 func auditRedactors() []audit.Option {
 	return []audit.Option{
 		audit.WithArgumentRedactor(redact.NewMCP(auth.IsSignedRedirectHost).Redact),

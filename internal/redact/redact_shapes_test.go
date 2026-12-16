@@ -40,7 +40,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json prefixed key truncated",
 			in:   `{"DB_PASSWORD":"hunter`,
-			want: `{"DB_PASSWORD":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "json name value pair",
@@ -70,37 +70,41 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json name value pair truncated",
 			in:   `[{"name":"DB_PASSWORD","value":"hunter`,
-			want: `[{"name":"DB_PASSWORD","value":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "json name value pair truncated after backslash",
 			in:   `[{"name":"DB_PASSWORD","value":"hunter\`,
-			want: `[{"name":"DB_PASSWORD","value":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "yaml name value pair",
 			in:   "env:\n  - name: DB_PASSWORD\n    value: hunter2\n  - name: DB_HOST\n    value: db.internal\n",
-			want: "env:\n  - name: DB_PASSWORD\n    value: " + field + "\n  - name: DB_HOST\n    value: db.internal\n",
+			want: "env:\n" +
+				"  - name: DB_PASSWORD\n" +
+				"    value: '[REDACTED:credential-field]'\n" +
+				"  - name: DB_HOST\n" +
+				"    value: db.internal\n",
 		},
 		{
 			name: "yaml name value pair quoted",
 			in:   "- name: \"API_KEY\"\n  value: \"k3y\"\r\n",
-			want: "- name: \"API_KEY\"\n  value: " + field + "\r\n",
+			want: "- name: \"API_KEY\"\r\n  value: '[REDACTED:credential-field]'\r\n",
 		},
 		{
 			name: "yaml name value pair capitalized",
 			in:   "- Name: DB_PASSWORD\n  Value: hunter2\n",
-			want: "- Name: DB_PASSWORD\n  Value: " + field + "\n",
+			want: "- Name: DB_PASSWORD\n  Value: '[REDACTED:credential-field]'\n",
 		},
 		{
 			name: "yaml name value pair crlf",
 			in:   "- name: DB_PASSWORD\r\n  value: hunter2\r\n",
-			want: "- name: DB_PASSWORD\r\n  value: " + field + "\r\n",
+			want: "- name: DB_PASSWORD\r\n  value: '[REDACTED:credential-field]'\r\n",
 		},
 		{
-			name: "yaml name value pair keeps a token label",
+			name: "yaml name value pair containing a GitHub token",
 			in:   "- name: GH_TOKEN\n  value: ghp_" + strings.Repeat("a", 36) + "\n",
-			want: "- name: GH_TOKEN\n  value: [REDACTED:github-token]\n",
+			want: "- name: GH_TOKEN\n  value: '[REDACTED:credential-field]'\n",
 		},
 		{
 			name: "flag as separate argument",
@@ -140,8 +144,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "kebab case keys",
 			in:   `{"service-api-key":"a","access-token":"b"}` + "\nx-secret-access-key: c\nDB-API-KEY=d",
-			want: `{"service-api-key":"` + field + `","access-token":"` + field + `"}` +
-				"\nx-secret-access-key: " + field + "\nDB-API-KEY=" + field,
+			want: withheldUnit,
 		},
 		{
 			name: "kebab case name value pair",
@@ -151,17 +154,21 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "yaml value name pair",
 			in:   "env:\n  - value: hunter2\n    name: DB_PASSWORD\n  - value: db.internal\n    name: DB_HOST\n",
-			want: "env:\n  - value: " + field + "\n    name: DB_PASSWORD\n  - value: db.internal\n    name: DB_HOST\n",
+			want: "env:\n" +
+				"  - value: '[REDACTED:credential-field]'\n" +
+				"    name: DB_PASSWORD\n" +
+				"  - value: db.internal\n" +
+				"    name: DB_HOST\n",
 		},
 		{
 			name: "yaml value name pair capitalized crlf at end",
 			in:   "- Value: hunter2  \r\n  Name: \"API_KEY\"\r",
-			want: "- Value: " + field + "  \r\n  Name: \"API_KEY\"\r",
+			want: "- Value: '[REDACTED:credential-field]'\r\n  Name: \"API_KEY\"",
 		},
 		{
-			name: "yaml value name pair keeps a token label",
+			name: "yaml value name pair containing a GitHub token",
 			in:   "- value: ghp_" + strings.Repeat("a", 36) + "\n  name: GH_TOKEN\n",
-			want: "- value: [REDACTED:github-token]\n  name: GH_TOKEN\n",
+			want: "- value: '[REDACTED:credential-field]'\n  name: GH_TOKEN\n",
 		},
 		{
 			name: "joined flag keys skipped and array elements redacted",
@@ -191,7 +198,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json truncated value after a backslash and newline",
 			in:   "{\"password\":\"sig=x\\\nTAIL",
-			want: `{"password":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "repeated flags",
@@ -206,7 +213,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "flag truncated",
 			in:   `["--passphrase","hunter`,
-			want: `["--passphrase","` + field,
+			want: withheldUnit,
 		},
 	}
 

@@ -117,7 +117,7 @@ func TestRedact_HeaderEntries(t *testing.T) {
 		{
 			"cut inside an Authorization value",
 			`{"headers":[{"key":"Accept","value":"text/plain"},{"key":"Authorization","value":"synthetic-opa`,
-			`{"headers":[{"key":"Accept","value":"text/plain"},` + m,
+			withheldUnit,
 		},
 		{
 			"reversed member order",
@@ -173,32 +173,32 @@ func TestRedact_HeaderEntries(t *testing.T) {
 		{
 			"cut inside a map member value",
 			`{"headers":{"Accept":"text/plain","Authorization": "synthetic-opa`,
-			`{"headers":{"Accept":"text/plain","Authorization": ` + m,
+			withheldUnit,
 		},
 		{
 			"cut inside a list string",
 			`{"headers":["a", "synthetic-opa`,
-			`{"headers":["a", ` + m,
+			withheldUnit,
 		},
 		{
 			"cut inside a string headers member",
 			`{"headers": "synthetic-opa`,
-			`{"headers": ` + m,
+			withheldUnit,
 		},
 		{
-			"stop between entries keeps what follows",
+			"malformed list between entries",
 			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
-			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
+			withheldUnit,
 		},
 		{
-			"stop at a map key keeps it",
+			"cut inside a header name",
 			`{"headers":{"Accept":"text/plain","Autho`,
-			`{"headers":{"Accept":"text/plain","Autho`,
+			withheldUnit,
 		},
 		{
-			"no headers member",
+			"credential key-value pair outside headers",
 			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
-			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
+			`{"key":"Authorization","value":"[REDACTED:credential-field]","items":["opaque-b"]}`,
 		},
 	}
 	r := redact.New()

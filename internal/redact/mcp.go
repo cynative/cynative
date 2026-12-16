@@ -1,149 +1,26 @@
 package redact
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 // NewMCP builds a Redactor that scrubs query and fragment data on the registered
 // signed download hosts. isSignedHost receives a normalized DNS hostname.
 func NewMCP(isSignedHost func(string) bool) *Redactor {
-	signedJSON := rule{fn: func(s string) string { return redactSignedJSONURLs(s, isSignedHost) }}
-
-	return newSigned(isSignedHost, signedJSON)
+	return &Redactor{signed: isSignedHost, wholeURL: true}
 }
 
-// NewSignedText returns the NewMCP redactor without its JSON-string step. It
-// masks signed URLs in free text by scanning only, so text after a URL
-// survives: a URL ends at the first whitespace, control character, '"', '<'
-// or '>'.
-func NewSignedText(isSignedHost func(string) bool) *Redactor {
-	return newSigned(isSignedHost)
-}
-
-// NewAuditText returns the audit-record redactor for tool results. It runs the
-// default redactor and then NewSignedText. The default pass can hide a signed
-// URL from the signed scan, for example by breaking the JSON escape the host
-// sits behind. So the output is kept only when it equals the default redactor
-// applied after the signed cuts alone, which shows every cut found in the
-// original text is in place. Otherwise the whole result is withheld.
+// NewAuditText uses the signed text policy on decoded leaves before token
+// substitution, so a substitution cannot hide the URL from the signed scan.
 func NewAuditText(isSignedHost func(string) bool) func(string) string {
-	legacy := New()
-	text := NewSignedText(isSignedHost)
-	cuts := &Redactor{
-		rules:  []rule{{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}},
-		marks:  text.marks,
-		rounds: maxRounds,
-	}
-
-	return func(s string) string {
-		out := text.Redact(legacy.Redact(s))
-		if out != legacy.Redact(cuts.Redact(s)) {
-			return placeholder("audit-result")
-		}
-
-		return out
-	}
-}
-
-// newSigned builds the signed-URL redactor, running first before the signed
-// scan, the object pass and the content rules.
-func newSigned(isSignedHost func(string) bool, first ...rule) *Redactor {
-	r := New()
-	r.mcp = true
-	r.marks = regexp.MustCompile(`(?:\[(?:REDACTED:[a-z0-9-]+|redacted Location data)\]|redacted-userinfo@)+`)
-	signed := rule{fn: func(s string) string { return redactSignedLocation(s, isSignedHost) }}
-	// The object pass also runs before the content rules, which can rewrite a
-	// JSON escape so that the object no longer parses.
-	objects := rule{fn: credentialMatchers().objects}
-	r.rules = ruleSet(append(first, signed, objects)...)
-	for i, ru := range r.rules {
-		if ru.re != nil && !strings.Contains(ru.repl, "$") {
-			r.rules[i] = rule{keywords: ru.keywords, fn: wholeEscapes(ru.re, ru.repl)}
-		}
-	}
-
-	return r
-}
-
-// wholeEscapes replaces each match of re with repl. A match that starts inside
-// a JSON \uXXXX escape is replaced from the escape's backslash, so the text
-// stays valid JSON and the escaped character goes with the match.
-func wholeEscapes(re *regexp.Regexp, repl string) func(string) string {
-	return func(s string) string {
-		var b strings.Builder
-		kept := 0
-		for _, m := range re.FindAllStringIndex(s, -1) {
-			b.WriteString(s[kept:max(kept, escapeStart(s, m[0]))])
-			b.WriteString(repl)
-			kept = m[1]
-		}
-		b.WriteString(s[kept:])
-
-		return b.String()
-	}
-}
-
-// escapeStart returns the backslash offset of a \uXXXX escape whose hex digits
-// contain at, or at itself.
-func escapeStart(s string, at int) int {
-	const hexDigits = 4
-	for p := at - 1; p >= 0 && p >= at-hexDigits; p-- {
-		if s[p] == 'u' {
-			if run := p - len(strings.TrimRight(s[:p], `\`)); run&1 == 1 {
-				return p - 1
-			}
-
-			return at
-		}
-		if _, ok := hexNibble(s[p]); !ok {
-			return at
-		}
-	}
-
-	return at
+	return (&Redactor{signed: isSignedHost}).Redact
 }
 
 const signedLocationMarker = " [redacted Location data]"
-
-// redactSignedJSONURLs cuts the query and fragment from signed URLs in the whole
-// input or in individual JSON strings. A value that reads as one signed URL
-// loses everything after its first query or fragment delimiter, including any
-// trailing text. Elsewhere the text scan stops at a space, which Go's URL parser
-// accepts in a path or query.
-func redactSignedJSONURLs(s string, isSignedHost func(string) bool) string {
-	if cut, root := signedURLCut(s, isSignedHost); cut >= 0 {
-		return s[:cut] + root + signedLocationMarker
-	}
-
-	var spans []span
-
-	jsonStarts(s, `{["`, func(start int) (int, bool) {
-		dec := json.NewDecoder(strings.NewReader(s[start:]))
-		dec.UseNumber()
-		for {
-			before := start + int(dec.InputOffset())
-			tok, err := dec.Token()
-			if err != nil {
-				next := skipToken(s, before)
-
-				return next, next < 0
-			}
-			if _, ok := tok.(string); !ok {
-				continue
-			}
-			q := before + strings.IndexByte(s[before:], '"') + 1
-			end := start + int(dec.InputOffset()) - 1
-			d, raw := decodeJSONString(s[q:end])
-			if cut, root := signedURLCut(d, isSignedHost); cut >= 0 {
-				spans = append(spans, span{q + raw[cut], end, escapeJSON(root + signedLocationMarker)})
-			}
-		}
-	})
-
-	return applySpans(s, spans)
-}
 
 // signedURLCut returns the cut for a whole value that reads as one URL on a
 // signed host, with or without a scheme. It reads the value the way WHATWG
@@ -220,7 +97,7 @@ func signedAuthorityCut(s string, isSignedHost func(string) bool) (int, string) 
 		host = host[:colon]
 	}
 	if !authorityText(authority) || !allBytes(host, hostRunByte) ||
-		!isSignedHost(strings.TrimSuffix(strings.ToLower(host), ".")) {
+		!signedName(host, isSignedHost) {
 		return -1, ""
 	}
 	cut := strings.IndexAny(s[end:], "?#")
@@ -372,7 +249,7 @@ func signedHostEnd(s string, isSignedHost func(string) bool) int {
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
 		}
-		if isSignedHost(strings.TrimSuffix(strings.ToLower(s[start:at]), ".")) {
+		if signedName(s[start:at], isSignedHost) {
 			return at
 		}
 	}
@@ -381,6 +258,14 @@ func signedHostEnd(s string, isSignedHost func(string) bool) int {
 }
 
 func hostRunByte(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' ||
+	return c >= utf8.RuneSelf || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' ||
 		'0' <= c && c <= '9' || c == '.' || c == '_' || c == '-'
+}
+
+// signedName also checks the ASCII hostname a browser can derive from Unicode.
+func signedName(name string, match func(string) bool) bool {
+	if !allBytes(name, func(c byte) bool { return c < utf8.RuneSelf }) {
+		name, _ = idna.Lookup.ToASCII(name)
+	}
+	return match(strings.TrimSuffix(strings.ToLower(name), "."))
 }

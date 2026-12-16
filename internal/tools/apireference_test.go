@@ -698,3 +698,40 @@ func TestAPIReferenceTool_IsUngatedIO(t *testing.T) {
 	}
 	marker.UngatedIO()
 }
+
+// A provider can return both structured diagnostics and examples in a reference.
+func TestAPIReference_RedactsBeforeCapping(t *testing.T) {
+	t.Parallel()
+	p := &docProvider{name: "aws", res: apiref.Result{
+		Outcome: apiref.OutcomeFound,
+		Reason: `{"value":"private-reason","note":"` + strings.Repeat(
+			"a",
+			apiref.MaxReason,
+		) + `","name":"DB_PASSWORD"}`,
+		Reference: &apiref.Reference{
+			Connector: "aws", Service: "svc", Operation: "Op", Method: "GET", Endpoint: "https://svc.amazonaws.com",
+			Summary: `{"password":"private-summary","region":"west"}`,
+		},
+	}}
+	got, out, _ := runRef(t, []auth.Provider{p}, `{"connector":"aws","operation":"Op"}`)
+	if strings.Contains(got, "private-") || !strings.Contains(got, "west") ||
+		out.Reason != "[REDACTED:incomplete-json]" {
+		t.Errorf("reference = %s", got)
+	}
+}
+
+func TestAPIReference_ChoicesFitAfterEscaping(t *testing.T) {
+	t.Parallel()
+
+	choice := "private-choice" + strings.Repeat("\x01", apiref.MaxChoice)
+	p := &docProvider{name: "aws", res: apiref.Result{
+		Outcome: apiref.OutcomeAmbiguous,
+		Reason:  strings.Repeat("\x02", apiref.MaxReason),
+		Choices: []string{choice, choice, choice, choice, choice},
+	}}
+	got, out, _ := runRef(t, []auth.Provider{p}, `{"connector":"aws","operation":"Op"}`)
+	if len(got) > apiref.MaxOutputBytes || out.Outcome != string(apiref.OutcomeAmbiguous) ||
+		len(out.Choices) != 0 || out.Reason == "" {
+		t.Errorf("oversized diagnostic was not bounded (%d bytes)", len(got))
+	}
+}

@@ -38,6 +38,40 @@ trips (`max_iterations`, `max_total_tokens`, `max_consecutive_failures`).
 `code_execution` runs many calls inside one iteration. `verify_findings`
 and sub-agents nest their own loops under the same gate and budget.
 
+## Credential redaction
+
+The CLI sanitizes tasks and stdin before adding the piped-input fence. The
+transport sanitizes headers before connector diagnostics and reads the body
+once for both HTTP output formats. The sandbox sanitizes each console
+argument before joining them and counts the original bytes against its
+capture limit. API reference answers and errors are sanitized before they
+leave the tool. The model and audit boundaries also filter their inputs.
+
+`internal/redact` chooses a parser from the media type or the content. GitHub
+raw files can contain source or YAML even when the media type ends in
+`raw+json`. JSON, XML and YAML use `encoding/json`, `encoding/xml` and
+`go.yaml.in/yaml/v3`. The redactor inspects decoded string values, including
+up to four levels of embedded documents. It retains JSON member order,
+duplicate members and numeric spelling. A credential name can follow its
+value. In an object with duplicate names, any sensitive name protects every
+string value in that pair. Pagination cursors and secret references remain
+usable. In workflow YAML, the reader keeps `permissions.id-token` access
+levels and standalone references to secrets and step outputs in `env`,
+`with` and `secrets`. A credential field with a literal or a fallback
+expression is masked.
+
+Modified strings can have different escaping. Rewritten YAML and XML can
+lose comments and formatting. Inputs with YAML aliases or merges are
+withheld because the original scalar could disclose the same credential.
+For shell command arguments, `mvdan.cc/sh/v3/syntax` identifies words without
+running a shell. An ambiguous command with a credential flag is replaced
+with `[REDACTED:opaque-shell-command]`. A changed rendering must be stable on
+one verification pass or the redactor withholds it. A final check for
+recognizable tokens also covers metadata such as XML names and YAML anchors.
+
+The [threat model](threat-model.md) describes the limits of these checks.
+The [original design](redaction-design.md) records the earlier proposal.
+
 ## MCP process boundary
 
 The MCP client chooses which calls to send and supplies the arguments. The

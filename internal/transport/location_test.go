@@ -267,7 +267,7 @@ func TestCLI_LocationWire(t *testing.T) {
 		"malformed field": {start + badField + "\r\n\r\n", sendError, sendError, true},
 		"malformed trailer": {
 			chunked + badField + "\r\n\r\n",
-			"failed to read response body: " + badMIME, "transport: read response body: " + badMIME, true,
+			"transport: read response body: " + badMIME, "transport: read response body: " + badMIME, true,
 		},
 	} {
 		for _, scoped := range []bool{false, true} {
@@ -376,11 +376,11 @@ func testCLIStructuredLimits(t *testing.T) {
 		t.Fatalf("large limit with request body: %v", err)
 	}
 	const bodyCap = 3
-	r := redact.New()
-	for limit, want := range map[int]string{bodyCap: rawBody[:bodyCap], len(rawBody): r.Redact(rawBody)[:len(rawBody)]} {
+	// Neither a cut prefix nor a document that outgrows the limit after masking may be returned in part.
+	for _, limit := range []int{bodyCap, len(rawBody)} {
 		resp, err := c.ExecuteStructured(t.Context(), requestArgsForLocation(t, locationIssuer, limit), providers)
-		if err != nil || !resp.Truncated || resp.Body != want {
-			t.Fatalf("structured limit=%d response = %+v, err = %v, want body %q", limit, resp, err, want)
+		if err != nil || !resp.Truncated || resp.Body != "" || resp.Reason != "cut" {
+			t.Fatalf("structured limit=%d response = %+v, err = %v, want omitted body", limit, resp, err)
 		}
 	}
 	_, err := c.ExecuteStructured(t.Context(), requestArgsForLocation(t, secondIssuer, 0), providers)
@@ -536,7 +536,7 @@ func testLocationDiagnostics(t *testing.T) {
 	c := newLocationClient(r, rawLocationWire(wire))
 	result, err := c.ExecuteStructured(t.Context(), requestArgsForLocation(t, locationIssuer, 0), []auth.Provider{p})
 	const want = locationBase + locationHidden
-	if err != nil || result.StatusText != "302 Found "+want || result.Headers["Location"][0] != want ||
+	if err != nil || result.StatusText != "302 Found" || result.Headers["Location"][0] != want ||
 		gotDiagnostic != want {
 		t.Fatalf("result = %+v, diagnostic = %q, err = %v", result, gotDiagnostic, err)
 	}

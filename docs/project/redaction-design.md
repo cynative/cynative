@@ -1,6 +1,10 @@
 # Redaction design (#512)
 
-Repository commit: `de8dfde`.
+This proposal describes the work planned at `de8dfde`. See
+[Credential redaction](architecture.md#credential-redaction) for the
+implementation and [response limits](../mcp.md#limits) for current defaults.
+The current implementation keeps the 32 KiB default and the independent
+connector audit checks.
 
 **Goal:** Once every work item has landed, the implementation is simple and robust. Fewer moving parts beat preserving incidental behavior.
 

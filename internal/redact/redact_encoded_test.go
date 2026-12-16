@@ -46,56 +46,55 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 		{
 			name: "string holding yaml lines",
 			in:   `{"config.yaml":"a: b\npassword: hunter2\n"}`,
-			want: `{"config.yaml":"a: b\npassword: ` + field + `\n"}`,
+			want: `{"config.yaml":"a: b\npassword: '[REDACTED:credential-field]'\n"}`,
 		},
 		{
-			name: "escape after a value a rule moved up to its key line keeps its spelling",
+			name: "escaped text after malformed YAML",
 			in:   `"token:0\npAsswd:\n 0\n\u0073ig=0\n"`,
-			want: `"token:` + field + `\npAsswd: ` + field + `\n\u0073ig=[REDACTED:signed-url-signature]\n"`,
+			want: `"[REDACTED:unparsed]"`,
 		},
 		{
 			name: "placeholder already in the content before a replaced value",
 			in:   `"{\"password\":\"` + field + `abc\",\"p\":\"\u0073ig=x\"}"`,
-			want: `"{\"password\":\"` + field + `\",\"p\":\"\u0073ig=[REDACTED:signed-url-signature]\"}"`,
+			want: `"{\"password\":\"[REDACTED:credential-field]\",\"p\":\"sig=[REDACTED:signed-url-signature]\"}"`,
 		},
 		{
 			name: "surrogate pair outside a replaced value",
 			in:   `"{\"password\":\"` + field + `abc\",\"p\":\"\ud83d\ude00 \u0073ig=x\"}"`,
-			want: `"{\"password\":\"` + field + `\",\"p\":\"\ud83d\ude00 \u0073ig=[REDACTED:signed-url-signature]\"}"`,
+			want: `"{\"password\":\"[REDACTED:credential-field]\",\"p\":\"😀 sig=[REDACTED:signed-url-signature]\"}"`,
 		},
 		{
-			name: "characters sharing a last byte around a shell command",
+			name: "Unicode inside an ambiguous command",
 			in:   `"[{\"password\":\"` + field + `x\"},[\"sh\",\"-c\",\"é '--password=abc Ω '--password=` + field + `'\"]]"`,
-			want: `"[{\"password\":\"` + field + `\"},[\"sh\",\"-c\",\"é '--password=` + field + `'\"]]"`,
+			want: `"[{\"password\":\"[REDACTED:credential-field]\"},[\"sh\",\"-c\",\"[REDACTED:opaque-shell-command]\"]]"`,
 		},
 		{
-			name: "shell quote a rule closes at the end of a string holding json",
+			name: "incomplete JSON inside a string ends in a quoted command",
 			in:   `"[\"sh\",\"-c\",\"app \\\"--password=a b \u00e9 x"`,
-			want: `"[\"sh\",\"-c\",\"app \\\"--password=` + field + `\\\""`,
+			want: `"[REDACTED:incomplete-json]"`,
 		},
 		{
-			name: "shell quote a rule closes inside a string holding json",
+			name: "unclosed command quote inside encoded JSON",
 			in:   `"[\"sh\",\"-c\",\"app \\\"--password=a b\",\"\u0078\"]"`,
-			want: `"[\"sh\",\"-c\",\"app \\\"--password=` + field + `\\\"\",\"\u0078\"]"`,
+			want: `"[\"sh\",\"-c\",\"[REDACTED:opaque-shell-command]\",\"x\"]"`,
 		},
 		{
-			name: "escape after a shell quote a rule closes keeps its spelling",
+			name: "escaped signature after an opaque command",
 			in:   `"[\"sh\",\"-c\",\"\\\"--password=x\",\"\u0073ig=y\"]"`,
-			want: `"[\"sh\",\"-c\",\"\\\"--password=` + field + `\\\"\",\"\u0073ig=[REDACTED:signed-url-signature]\"]"`,
+			want: `"[\"sh\",\"-c\",\"[REDACTED:opaque-shell-command]\",\"sig=[REDACTED:signed-url-signature]\"]"`,
 		},
 		{
-			name: "surrogate pair after a shell quote a rule closes",
+			name: "surrogate pair after an opaque command",
 			in:   `"[\"sh\",\"-c\",\"\\\"--password=x\",\"\ud83d\ude00\",{\"password\":\"y\"}]"`,
-			want: `"[\"sh\",\"-c\",\"\\\"--password=` + field + `\\\"\",\"\ud83d\ude00\",{\"password\":\"` +
-				field + `\"}]"`,
+			want: `"[\"sh\",\"-c\",\"[REDACTED:opaque-shell-command]\",\"😀\",{\"password\":\"[REDACTED:credential-field]\"}]"`,
 		},
 		{
-			name: "escape after a single shell quote a rule closes keeps its spelling",
+			name: "signature after a command with an unmatched single quote",
 			in:   `"[\"sh\",\"-c\",\"'--password=x\",\"\u0073ig=y\"]"`,
-			want: `"[\"sh\",\"-c\",\"'--password=` + field + `'\",\"\u0073ig=[REDACTED:signed-url-signature]\"]"`,
+			want: `"[\"sh\",\"-c\",\"[REDACTED:opaque-shell-command]\",\"sig=[REDACTED:signed-url-signature]\"]"`,
 		},
 		{
-			name: "placeholders the rules leave alone keep their spelling",
+			name: "unchanged placeholders retain their spelling",
 			in:   `"\u005bREDACTED:jwt]\n[REDACTED:jwt]"`,
 			want: `"\u005bREDACTED:jwt]\n[REDACTED:jwt]"`,
 		},
@@ -105,9 +104,9 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 			want: `"x\n[REDACTED:jwt]\u00`,
 		},
 		{
-			name: "rules read the content again after a value in a string is replaced",
+			name: "multiline shell with embedded quotes is opaque",
 			in:   `["sh","-c","password: foo \"\n--token secret\""]`,
-			want: `["sh","-c","password: ` + field + `\n--token ` + field + `"]`,
+			want: opaqueCommand,
 		},
 		{
 			name: "spaces between replaced values stay",
@@ -120,9 +119,9 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 			want: `"[REDACTED:jwt]'[REDACTED:jwt]'[REDACTED:jwt]"`,
 		},
 		{
-			name: "escapes around a replaced value keep their spelling",
+			name: "escapes around a replaced value are decoded",
 			in:   `["password=x\n\u003c<"]`,
-			want: `["password=` + field + `\n\u003c<"]`,
+			want: `["password=[REDACTED:credential-field]\n<<"]`,
 		},
 		{
 			name: "token spelled with an escape",
@@ -132,7 +131,7 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 		{
 			name: "shell command inside a string holding json",
 			in:   `"[\"sh\",\"-c\",\"app \\\"--password=a b\\\" x\"]"`,
-			want: `"[\"sh\",\"-c\",\"app \\\"--password=` + field + `\\\" x\"]"`,
+			want: `"[\"sh\",\"-c\",\"app --password=[REDACTED:credential-field] x\"]"`,
 		},
 		{
 			name: "string after a number too large for a float",
@@ -140,50 +139,49 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 			want: `[1e1000,"{\"password\":\"` + field + `\"}"]`,
 		},
 		{
-			name: "signature spelled with escapes keeps their spelling",
+			name: "signature spelled with escapes is decoded",
 			in:   `"\u0073ig=x\n"`,
-			want: `"\u0073ig=[REDACTED:signed-url-signature]\n"`,
+			want: `"sig=[REDACTED:signed-url-signature]\n"`,
 		},
 		{
-			name: "xml element spelled with an escape keeps it",
+			name: "unterminated XML with an escaped opener",
 			in:   `"\u003cpassword>x"`,
-			want: `"\u003cpassword>` + field + `"`,
+			want: `"[REDACTED:unparsed]"`,
 		},
 		{
-			name: "text between replaced values keeps its spelling",
+			name: "text between replaced values is decoded",
 			in:   `["a\nAPI_KEY=k1\n\u0062 \u0073ig=zz\nPASSWORD=p2\ntail"]`,
-			want: `["a\nAPI_KEY=` + field + `\n\u0062 \u0073ig=[REDACTED:signed-url-signature]\nPASSWORD=` +
-				field + `\ntail"]`,
+			want: `["a\nAPI_KEY=[REDACTED:credential-field]\nb sig=[REDACTED:signed-url-signature]\nPASSWORD=[REDACTED:credential-field]\ntail"]`,
 		},
 		{
-			name: "space a rule adds before a value",
+			name: "multiline configuration in a single argument",
 			in:   `["token: x\npassword:\n  y\nend: \u0041"]`,
-			want: `["token: ` + field + `\npassword: ` + field + `\nend: \u0041"]`,
+			want: `["token: '[REDACTED:credential-field]'\npassword: '[REDACTED:credential-field]'\nend: A"]`,
 		},
 		{
 			name: "string cut off at the content cap",
 			in:   `{"r":"{\"password\":\"hunt`,
-			want: `{"r":"{\"password\":\"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "string cut off after a lone backslash",
 			in:   `{"r":"{\"password\":\"hunt\`,
-			want: `{"r":"{\"password\":\"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "string cut off inside a unicode escape",
 			in:   `{"r": "{\"password\":\"hunt\u00`,
-			want: `{"r": "{\"password\":\"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "cut string with nothing to redact",
 			in:   `{"r":"{\"a\":\"b`,
-			want: `{"r":"{\"a\":\"b`,
+			want: withheldUnit,
 		},
 		{
 			name: "cut string with no escape",
 			in:   `{"a":"x\n","r":"abc`,
-			want: `{"a":"x\n","r":"abc`,
+			want: withheldUnit,
 		},
 		{
 			name: "closed string after a syntax error",
@@ -201,14 +199,14 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 			want: `{"a":"x\ty","b":true,"c":null}`,
 		},
 		{
-			name: "string without an escape is read only as raw text",
+			name: "unescaped string holding an assignment",
 			in:   `{"note":"password=abc"}`,
-			want: `{"note":"password=abc"}`,
+			want: `{"note":"password=[REDACTED:credential-field]"}`,
 		},
 		{
 			name: "text that is not json",
 			in:   `a\"password\":\"hunter2\"`,
-			want: `a\"password\":\"hunter2\"`,
+			want: withheldUnit,
 		},
 		{
 			name: "empty content",
@@ -232,9 +230,8 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 	}
 }
 
-// TestRedact_JSONEncodedNestingBound pins how many string levels Redact reads
-// into: four, so a member encoded four times is redacted and one encoded five
-// times is left as it is.
+// The redactor opens four levels of embedded JSON. The fifth document
+// must be withheld without damaging the four strings around it.
 func TestRedact_JSONEncodedNestingBound(t *testing.T) {
 	t.Parallel()
 
@@ -258,8 +255,8 @@ func TestRedact_JSONEncodedNestingBound(t *testing.T) {
 	if got := r.Redact(wrap(in, 4)); got != wrap(want, 4) {
 		t.Errorf("four levels: got %q, want %q", got, wrap(want, 4))
 	}
-	if got := r.Redact(wrap(in, 5)); got != wrap(in, 5) {
-		t.Errorf("five levels: got %q, want it unchanged", got)
+	if got := r.Redact(wrap(in, 5)); got != wrap(withheldUnit, 5) {
+		t.Errorf("five levels: got %q, want the innermost string withheld", got)
 	}
 }
 
@@ -309,14 +306,14 @@ func TestRedact_SigningParamStopsAtEscapedQuote(t *testing.T) {
 			want: `response={"u":"X-Amz-Security-Token=` + token + `"}`,
 		},
 		{
-			name: "backslash before a line break stays",
+			name: "backslash before a line break is part of the signature",
 			in:   "sig=ab" + bs + "\npassword: x\n",
-			want: "sig=" + sig + bs + "\npassword: " + field + "\n",
+			want: "sig=[REDACTED:signed-url-signature]\npassword: [REDACTED:credential-field]\n",
 		},
 		{
-			name: "backslash before an ampersand stays",
+			name: "backslash before an ampersand is part of the signature",
 			in:   "sig=ab" + bs + "&t=1",
-			want: "sig=" + sig + bs + "&t=1",
+			want: "sig=[REDACTED:signed-url-signature]&t=1",
 		},
 		{
 			name: "plain text value keeps every character",

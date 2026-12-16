@@ -233,9 +233,7 @@ func (c *Client) send(
 	}
 	// The advisory hook can write response header values to diagnostics.
 	c.redactor.RedactHeader(resp.Header)
-	if c.mcpResponses {
-		resp.Status = c.redactor.Redact(resp.Status)
-	}
+
 	return resp, nil
 }
 

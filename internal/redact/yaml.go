@@ -1,0 +1,173 @@
+package redact
+
+import (
+	"errors"
+	"io"
+	"regexp"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+var (
+	riskyYAML = regexp.MustCompile(
+		`(?m)(?:^[ \t-]*[?&!]|[|{'"&]|:\s*$|\bvalue\s*:|^\s*[^:\n]*:\s*\[[^\n]+\]\s*\n[ \t]+[^:\n]+$)`,
+	)
+	headerBlock = regexp.MustCompile(`^(?:[a-zA-Z0-9_-]+:[ \t]+[^\r\n]*\r\n)+(?:\r\n)?$`)
+	mapping     = regexp.MustCompile(`:[ \t\r\n]`)
+	foldedPair  = regexp.MustCompile(`(?i)\b(?:name|key):\s*["']?(?:` + keyEnd + `)["']?\s+value:`)
+	suspectYAML = regexp.MustCompile(
+		`(?im)(?:^[ \t-]*(?:[?&!][^:\n]*\s+)?["']?|[,{]\s*(?:[?&!][^:\n]*\s+)?)(?:` + keyEnd + `|value)["']?\s*:`,
+	)
+)
+
+func yamlCandidate(text string) bool {
+	if strings.Contains(text, "--") {
+		trim := strings.TrimSpace(text)
+		if strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "[") {
+			return true
+		}
+	}
+	if !strings.Contains(text, ":") || !strings.Contains(text, "\n") && authHeader.MatchString(text) {
+		return false
+	}
+	// Preserve the exact separators and JSON payloads of HTTP header dumps.
+	return mapping.MatchString(text) &&
+		(!headerBlock.MatchString(text) || suspectYAML.MatchString(text))
+}
+
+type yamlScan struct {
+	*scan
+
+	changed, mapping, sequence, blocked bool
+}
+
+func (s *scan) yaml(text string, depth int, declared, cut bool) string {
+	if len(text) > maxYAMLBytes {
+		return unparsed
+	}
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	var docs []*yaml.Node
+	y := yamlScan{scan: s}
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if declared || foldedPair.MatchString(text) ||
+				suspectYAML.MatchString(text) && (cut || riskyYAML.MatchString(text)) {
+				return unparsed
+			}
+			return s.text(text, depth)
+		}
+		docs = append(docs, &doc)
+		y.walk(&doc, 0, depth, false, "")
+		if y.blocked || cut && y.mapping {
+			return unparsed
+		}
+	}
+	if !y.mapping && !y.sequence {
+		return s.text(text, depth)
+	}
+	s.structured = s.structured || depth == maxNesting
+	if !y.changed {
+		return text
+	}
+	return encodeYAML(text, docs)
+}
+
+func encodeYAML(text string, docs []*yaml.Node) string {
+	var out strings.Builder
+	enc := yaml.NewEncoder(&out)
+	const indent = 2
+	enc.SetIndent(indent)
+	for _, doc := range docs {
+		if err := enc.Encode(doc); err != nil {
+			return unparsed
+		}
+	}
+	result := out.String()
+	if !strings.HasSuffix(text, "\n") {
+		result = strings.TrimSuffix(result, "\n")
+	}
+	if strings.Contains(text, "\r\n") {
+		result = strings.ReplaceAll(result, "\n", "\r\n")
+	}
+	return result
+}
+
+// Never expand aliases. Masking the reference alone would still publish the
+// target in its original position, so withhold units using aliases or merges.
+func (y *yamlScan) walk(n *yaml.Node, level, depth int, mask bool, key string) {
+	if !y.visit(level) || n.Tag == "!!merge" {
+		y.blocked = true
+		return
+	}
+	comments := n.HeadComment + n.LineComment + n.FootComment
+	n.HeadComment, n.LineComment, n.FootComment = "", "", ""
+	y.changed = y.changed || y.flat(comments) != comments
+	switch n.Kind {
+	case yaml.AliasNode:
+		y.blocked = true
+	case yaml.ScalarNode:
+		clean := fieldMask
+		if !mask || n.Tag == "!!null" && n.Value == "" || knownMask(n.Value) {
+			clean = y.leaf(n.Value, depth)
+		}
+		if clean != n.Value {
+			n.Style = 0
+			n.SetString(clean)
+			y.changed = true
+		}
+	case yaml.MappingNode:
+		y.mapping = true
+		y.fields(n.Content, level+1, depth, mask, key)
+	case yaml.DocumentNode, yaml.SequenceNode:
+		y.sequence = y.sequence || n.Kind == yaml.SequenceNode
+		take := false
+		for _, child := range n.Content {
+			word := child.Value
+			y.walk(child, level+1, depth, mask || take, "")
+			take = flag.MatchString(word) && !strings.HasPrefix(word, "--no-")
+		}
+	}
+}
+
+func (y *yamlScan) fields(fields []*yaml.Node, level, depth int, parentMask bool, parent string) {
+	named := parentMask
+	for i := 0; i < len(fields); i += 2 {
+		named = named || pairName(fields[i].Value, fields[i+1].Value)
+	}
+	for i := 0; i < len(fields); i += 2 {
+		key, v := fields[i], fields[i+1]
+		mask := yamlCredential(key.Value) || named && strings.EqualFold(key.Value, "value")
+		mask = mask && !workflowMetadata(parent, key.Value, v.Value)
+		y.walk(key, level, depth, false, "")
+		y.walk(v, level, depth, mask, key.Value)
+	}
+}
+
+// Plain YAML configurations also use arbitrary prefixes such as service-token.
+// Keep API pagination fields usable in manifests and in raw YAML responses.
+func yamlCredential(key string) bool {
+	return credential(key) || strings.HasSuffix(strings.ToLower(key), "token") && !cursor.MatchString(key)
+}
+
+// The GitHub workflow agent needs the permission level and the names of
+// referenced secrets. Keep only fixed levels and whole symbolic references.
+// Literal defaults and mixed expressions still take the credential rule.
+func workflowMetadata(parent, key, value string) bool {
+	switch parent {
+	case "permissions":
+		return key == "id-token" && (value == "write" || value == "read" || value == "none")
+	case "env", "with", "secrets":
+		return secretReference.MatchString(value)
+	}
+	return false
+}
+
+var secretReference = regexp.MustCompile(
+	`^\$\{\{[ \t]*(?:secrets\.[a-zA-Z_]\w*|github\.token|steps\.[\w-]+\.outputs\.[\w-]+)[ \t]*\}\}$`,
+)

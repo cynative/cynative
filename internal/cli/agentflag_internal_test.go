@@ -494,3 +494,25 @@ func TestSelectAgent_AnnotatesBeforeReleasingTheCatalog(t *testing.T) {
 		t.Error("the catalog must still be released on the error path")
 	}
 }
+
+func TestResolveInvocation_RedactsBeforeFencing(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		in := invocationInputs{
+			autoApprove: true, printMode: true, stdinTruncated: cut,
+			arg: `inspect {"password":"private-arg","region":"west"}`, stdinData: "value: private-input\n",
+		}
+		want := "DB_PASSWORD"
+		if cut {
+			want = "[REDACTED:unparsed]"
+		} else {
+			in.stdinData += "name: DB_PASSWORD\n"
+		}
+		got, err := resolveInvocation(in)
+		if err != nil || strings.Contains(got.task, "private-") || !strings.Contains(got.task, "west") ||
+			!strings.Contains(got.task, want) || !strings.Contains(got.task, "<piped_input>") ||
+			strings.Contains(got.task, stdinTruncationMarker) != cut {
+			t.Errorf("cut=%t task = %q (%v)", cut, got.task, err)
+		}
+	}
+}

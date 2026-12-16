@@ -32,12 +32,12 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		"two URLs":          {"ws://u@a and ftp://v@b", "ws://redacted-userinfo@a and ftp://redacted-userinfo@b"},
 		"escaped slashes": {
 			backslashed(`{"u":"https:~/~/u:p@h~/x"}`),
-			backslashed(`{"u":"https:~/~/redacted-userinfo@h~/x"}`),
+			`{"u":"https://redacted-userinfo@h/x"}`,
 		},
-		"escaped scheme relative": {backslashed(`{"u":"~/~/u:p@h"}`), backslashed(`{"u":"~/~/redacted-userinfo@h"}`)},
+		"escaped scheme relative": {backslashed(`{"u":"~/~/u:p@h"}`), `{"u":"//redacted-userinfo@h"}`},
 		"escaped at sign": {
 			backslashed(`{"u":"https://u:p~u0040h/x"}`),
-			backslashed(`{"u":"https://redacted-userinfo~u0040h/x"}`),
+			`{"u":"https://redacted-userinfo@h/x"}`,
 		},
 		"at in path query fragment": {"https://h.test/a@b?c=d@e#f@g", "https://h.test/a@b?c=d@e#f@g"},
 		"percent at only":           {"https://h.test%40x/y", "https://h.test%40x/y"},
@@ -113,7 +113,7 @@ func TestMCP_SignedJSONURL(t *testing.T) {
 		},
 		"escaped spelling": {
 			backslashed(`{"url":"https:~/~/codeload.github.com~/a b~u003ftoken=fixture-opaque"}`),
-			backslashed(`{"url":"https:~/~/codeload.github.com~/a b` + hidden + `"}`),
+			`{"url":"https://codeload.github.com/a b` + hidden + `"}`,
 		},
 		"fragment and port": {
 			`["https://CODELOAD.github.com.:443/a b#fixture-opaque"]`,
@@ -124,7 +124,7 @@ func TestMCP_SignedJSONURL(t *testing.T) {
 		"no query":   {`{"url":"https://codeload.github.com/a b"}`, ""},
 		"unclosed string": {
 			`{"url":"https://codeload.github.com/a b?token`,
-			`{"url":"https://codeload.github.com/a b?token`,
+			withheldUnit,
 		},
 	}
 	for name, values := range cases {

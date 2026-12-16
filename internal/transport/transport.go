@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -81,6 +82,7 @@ type readAllFunc func(io.Reader) ([]byte, error)
 // *redact.Redactor). A small local interface lets tests inject a fake.
 type redactor interface {
 	Redact(s string) string
+	RedactBody(text, contentType string, cut bool) redact.Body
 	RedactHeader(h http.Header)
 }
 
@@ -176,15 +178,17 @@ func (c *Client) decodeRequestArgs(raw string, args *RequestArgs) error {
 }
 
 // Response is the structured form of an HTTP response handed to the sandbox.
-// Body is the raw response body; it is not parsed, because responses are not
-// always JSON. Truncated reports whether Body was cut at the max-bytes limit, so
-// the sandbox can tell a clipped body apart from a malformed upstream payload.
+// Body is the sanitized response as a string. Truncated is true for clipped
+// text and omitted documents. Reason distinguishes a size limit ("cut")
+// from a document the redactor could not safely process ("parse").
 type Response struct {
 	Status     int                 `json:"status"`
 	StatusText string              `json:"statusText"`
 	Headers    map[string][]string `json:"headers"`
 	Body       string              `json:"body"`
 	Truncated  bool                `json:"truncated"`
+	Reason     string              `json:"reason,omitempty"`
+	structured bool
 }
 
 // bodyForRequest derives the two representations of a request body from one
@@ -370,7 +374,7 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
-	body, ferr := formatResponse(ctx, resp, maxBytes, c.redactor, c.mcpResponses || resolved)
+	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
 	if resolved {
 		return body, status, ferr
 	}
@@ -379,9 +383,8 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 }
 
 // ExecuteStructured performs the request and returns a structured Response. The
-// body is capped at the clamped max-bytes limit; when it overflows, Body is the
-// clipped prefix and Truncated is set so the caller can distinguish a cut body
-// from a genuinely malformed payload and retry with a larger limit if needed.
+// body is capped at the clamped max-bytes limit. Cut text keeps its prefix.
+// A structured body is delivered whole or replaced with a fixed marker.
 func (c *Client) ExecuteStructured(
 	ctx context.Context,
 	arguments string,
@@ -394,45 +397,68 @@ func (c *Client) ExecuteStructured(
 	}
 	defer resp.Body.Close()
 
-	// Read one byte past the limit so an exact-length read can be told apart
-	// from a body that was actually truncated.
+	out, err := c.readResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
+	if err != nil {
+		return nil, c.egress.ScrubError(err)
+	}
+	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	return out, nil
+}
+
+// readResponse is shared by the dump and JavaScript exits. Consume at most one
+// extra byte to distinguish an exact fit from a prefix missing its final fields.
+func (c *Client) readResponse(
+	ctx context.Context,
+	resp *http.Response,
+	maxBytes int,
+	fixedErrors bool,
+) (*Response, error) {
 	body, err := c.readAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
 		markRequestError(ctx, audit.ReasonTransportError, err)
-		if c.mcpResponses || resolved {
+		if fixedErrors {
 			return nil, mcpResponseError(err)
 		}
-		return nil, c.egress.ScrubError(fmt.Errorf("transport: read response body: %w", err))
+		return nil, fmt.Errorf("transport: read response body: %w", err)
 	}
-
-	truncated := false
-	if len(body) > maxBytes {
-		// Redaction runs after this clamp; the open-ended PEM/JWT and credential-field
-		// rules catch a secret straddling the boundary. The only residual is a prefixed
-		// token clamped below its minimum length, which leaves a non-functional fragment.
-		body = body[:maxBytes]
-		truncated = true
-	}
-
 	dropLocationTrailers(resp)
-
-	redactedBody := c.redactor.Redact(string(body))
-	// Redaction can grow the body (short secret values → longer placeholders),
-	// so re-apply the cap to keep the sandbox within max_response_body_size.
-	if len(redactedBody) > maxBytes {
-		redactedBody = redactedBody[:maxBytes]
-		truncated = true
+	c.redactor.RedactHeader(resp.Trailer)
+	// Never repeat an upstream reason phrase, even for unknown status codes.
+	resp.Status = strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
+	cut := len(body) > maxBytes
+	text := strings.ToValidUTF8(string(body[:min(len(body), maxBytes)]), "�")
+	safe := c.redactor.RedactBody(text, resp.Header.Get("Content-Type"), cut)
+	result := &Response{
+		Status: resp.StatusCode, StatusText: resp.Status, Headers: resp.Header, Body: safe.Text,
+		Truncated: cut, structured: safe.Structured,
 	}
-	audit.MarkHTTP(ctx, resp.StatusCode, len(redactedBody), truncated)
+	switch {
+	case safe.Withheld && !cut:
+		result.omit("parse", maxBytes)
+	case safe.Withheld || len(safe.Text) > maxBytes && safe.Structured:
+		result.omit("cut", maxBytes)
+	case len(safe.Text) > maxBytes:
+		result.Body = clip(safe.Text, maxBytes)
+		result.Truncated = true
+	}
+	if resp.Header.Get("Content-Length") != "" {
+		resp.Header.Set("Content-Length", strconv.Itoa(len(result.Body)))
+	}
+	return result, nil
+}
 
-	return &Response{
-		Status:     resp.StatusCode,
-		StatusText: resp.Status,
-		Headers:    resp.Header,
-		Body:       redactedBody,
-		Truncated:  truncated,
-	}, nil
+func (r *Response) omit(reason string, limit int) {
+	r.Truncated = true
+	r.Reason = reason
+	r.Body = "[REDACTED:unparsed]"
+	if len(r.Body) > limit {
+		r.Body = ""
+	}
+}
+
+func clip(s string, limit int) string {
+	return strings.ToValidUTF8(s[:min(limit, len(s))], "")
 }
 
 // dialGuard returns a net.Dialer.ControlContext hook that authorizes the
@@ -557,55 +583,41 @@ func (c *Client) tlsTransport(
 // the dump, so no credential material reaches the model.
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
 	r.RedactHeader(resp.Header)
-	return formatResponse(context.Background(), resp, maxBytes, r, false)
+	c := Client{readAll: io.ReadAll, redactor: r}
+	return c.formatResponse(context.Background(), resp, maxBytes, false)
 }
 
-func formatResponse(
+func (c *Client) formatResponse(
 	ctx context.Context,
 	resp *http.Response,
 	maxBytes int,
-	r redactor,
 	fixedErrors bool,
 ) (string, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
+	result, err := c.readResponse(ctx, resp, maxBytes, fixedErrors)
 	if err != nil {
-		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
-		markRequestError(ctx, audit.ReasonTransportError, err)
-		if fixedErrors {
-			return "", mcpResponseError(err)
+		return "", err
+	}
+	dump := dumpResponse(resp, result.Body)
+	if len(dump) > maxBytes && result.structured && !result.Truncated {
+		result.omit("cut", maxBytes)
+		dump = dumpResponse(resp, result.Body)
+	}
+	result.Truncated = result.Truncated || len(dump) > maxBytes
+	audit.MarkHTTP(ctx, resp.StatusCode, len(result.Body), result.Truncated)
+	dump = clip(dump, maxBytes)
+	if result.Truncated {
+		if result.Reason != "" {
+			dump += "\n[body withheld: " + result.Reason + "]"
 		}
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		dump += fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
 	}
+	return dump, nil
+}
 
-	// Record clipping before redaction: a secret near the start can collapse to a
-	// short placeholder, shrinking the dump below maxBytes even though the original
-	// body dropped data. Without this, the model would see an apparently-complete
-	// response.
-	bodyClipped := len(body) > maxBytes
-
-	dropLocationTrailers(resp)
-	// Populated by the read above; chunked trailers can carry credentials.
-	r.RedactHeader(resp.Trailer)
-
-	redacted := r.Redact(string(body))
-	resp.Body = io.NopCloser(strings.NewReader(redacted))
-	resp.ContentLength = int64(len(redacted))
-
-	// Body is now an in-memory reader, so DumpResponse cannot fail on a body
-	// read — the only error source — leaving no reachable error branch to test.
+func dumpResponse(resp *http.Response, body string) string {
+	resp.Body = io.NopCloser(strings.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	// DumpResponse can only fail reading the body, now an in-memory reader.
 	dump, _ := httputil.DumpResponse(resp, true)
-
-	truncated := bodyClipped
-	if len(dump) > maxBytes {
-		dump = dump[:maxBytes]
-		truncated = true
-	}
-
-	var suffix string
-	if truncated {
-		suffix = fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
-	}
-	audit.MarkHTTP(ctx, resp.StatusCode, min(len(redacted), maxBytes), truncated)
-
-	return strings.ToValidUTF8(string(dump), "�") + suffix, nil
+	return string(dump)
 }

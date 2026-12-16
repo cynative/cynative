@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,38 @@ import (
 func FuzzRedact(f *testing.F) {
 	f.Add("token=ghp_" + strings.Repeat("a", 36) + " end")
 	f.Add("a perfectly ordinary sentence with no secrets")
+	f.Add("  \n")
+	f.Add("DB_PASSWORD=hidden\n---\nregion: west\n---\npassword: hidden\n")
+	f.Add("permissions: {id-token: write}\nenv: {API_TOKEN: \"${{ secrets.NAME }}\", DB_PASSWORD: literal}\n")
+	f.Add("region: &ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa west\n")
+	f.Add("<ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/>")
+	f.Add(`if [ "$tag" = latest ]; then deploy --token private; fi`)
+	f.Add("secrets:\n  API_KEY: ${{ secrets.PROD_API_KEY }}\nenv:\n  TOKEN: ${{ steps.foo.outputs.token }}\n")
+	f.Add("source: &a hidden\npassword: *a\n")
+	f.Add("x: {<<: *missing}\n")
+	f.Add("example: |\n  [\"unfinished\nx: {password: hidden}\n")
+	f.Add("value: |\n  - name: DB_PASSWORD\n    value: |\n      hidden\n")
+	f.Add("DB_PASSWORD=prefix[1]sensitive-value\nregion=west")
+	f.Add("API_TOKEN={\"public\":\"sensitive-value\"}\nregion=west")
+	f.Add("['--password', 'hidden', '--region', 'west']")
+	f.Add("nextPageToken: west\nservice-token: hidden")
+	f.Add(`{"url":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture"}`)
+	f.Add(`{"https://example.test/?sig=value":"west"}`)
+	f.Add("name: DB_PASSWORD value: hidden")
+	f.Add("- --password\n- hidden\nx: ignored")
+	f.Add("args: [--token, hidden]\n---\npassword: 234\n")
+	f.Add(`<?xml version="1.0"?><s:List xmlns:s="urn:api" password="secret" data="ordinary"><!--x-->` +
+		`<s:Token><![CDATA[test]]><b>nested</b></s:Token></s:List>`)
+	f.Add(`curl -H 'Authorization: Bearer hidden' --header 'Accept: x' --no-password -X GET`)
+	f.Add(`app --token "not closed`)
+	f.Add("https%3A%2F%2Fuser%3Apass%40h%2Ffile?access_token=x")
+	f.Add("https://ｃodeload。github.com/o/r?ticket=x")
+	f.Add("https://example.org/foo?%70rivate_token%5B%5D=x&nextPageToken=y")
+	f.Add("x --no-token --foo--token x --token --password z")
+	f.Add("gitlab glrt-" + strings.Repeat("a", 32) + " ABSK" + strings.Repeat("Z", 36))
+	f.Add(strings.Repeat(`{"a":? `, 10))
+	f.Add("before " + strings.Repeat("[", 150))
+	f.Add(`--Api-keY","--pAsswd",""0`)
 	f.Add(`{"access_token":"abc123secretvalue","expires_in":3600}`)
 	f.Add("Bearer eyJhbGci.eyJzdWIi.sig123_-")
 	f.Add("")
@@ -124,6 +157,10 @@ func FuzzRedact(f *testing.F) {
 	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
 	f.Fuzz(func(t *testing.T, s string) {
 		got := r.Redact(s)
+		valid := json.Valid([]byte(s))
+		if valid && got != withheldUnit && !json.Valid([]byte(got)) {
+			t.Fatalf("broke JSON: %q", got)
+		}
 		if again := r.Redact(got); again != got {
 			t.Fatalf("Redact is not idempotent: first=%q second=%q", got, again)
 		}
@@ -138,6 +175,9 @@ func FuzzRedact(f *testing.F) {
 		}
 
 		got = mcp.Redact(s)
+		if valid && got != withheldUnit && !json.Valid([]byte(got)) {
+			t.Fatalf("MCP broke JSON: %q", got)
+		}
 		if again := mcp.Redact(got); again != got {
 			t.Fatalf("MCP Redact is not idempotent: first=%q second=%q", got, again)
 		}
@@ -151,6 +191,7 @@ func FuzzRedactHeader(f *testing.F) {
 	f.Add("X-Custom", "token=ghp_"+strings.Repeat("a", 36))
 	f.Add("Content-Type", "application/json")
 	f.Add("Set-Cookie", "session=topsecret; Path=/")
+	f.Add("X-Config", `{"value":"h","name":"DB_PASSWORD","key":"DB_HOST"}`)
 
 	r := redact.New()
 	f.Fuzz(func(t *testing.T, name, value string) {

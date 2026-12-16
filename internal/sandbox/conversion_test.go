@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 )
 
@@ -306,7 +307,7 @@ func TestRun_ConsoleDiagnosticAndRedaction(t *testing.T) {
 
 	const limit = 64
 
-	s, err := sandbox.New(nil, nil, limit, 1, func(s string) string {
+	s, err := sandbox.New(nil, nil, limit, 1, func(s string, _ bool) string {
 		return strings.ReplaceAll(s, "SECRET", "hidden")
 	})
 	if err != nil {
@@ -354,6 +355,50 @@ func TestRun_ConsoleBudgetEdges(t *testing.T) {
 			got := run(t, s, `const unread = {get a() { throw new Error("read"); }};`+tc.code)
 			if want := tc.prefix + marker; got != want {
 				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRun_RedactsConsoleUnitsBeforeJoining(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, script, keep string
+		limit              int
+		cut                bool
+	}{
+		{
+			"label and object", `console.log("env", {value:"private-value", name:"DB_PASSWORD", host:"db.local"})`,
+			`env {"value":"[REDACTED:credential-field]","name":"DB_PASSWORD","host":"db.local"}`, 256, false,
+		},
+		{
+			"label and YAML", `console.log("manifest", "value: private-value\nname: DB_PASSWORD\nhost: db.local")`,
+			"host: db.local", 256, false,
+		},
+		{
+			"cut before name", `console.log("env", {value:"private-value", padding:"x".repeat(128), name:"DB_PASSWORD"})`,
+			"env [REDACTED:unparsed]", 64, true,
+		},
+		{
+			"cut YAML", `console.log("manifest", "value: private-value\npadding: "+"x".repeat(128)+"\nname: DB_PASSWORD")`,
+			"manifest [REDACTED:unparsed]", 64, true,
+		},
+		{
+			"original byte budget", `console.log("password="+"x".repeat(80), "password="+"x".repeat(80), "private-tail")`,
+			"password=[REDACTED:credential-field]", 128, true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := sandbox.New(nil, nil, tc.limit, 1, redact.New().RedactUnit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Run(t.Context(), tc.script, 5*time.Second)
+			if err != nil || strings.Contains(got, "private-") || !strings.Contains(got, tc.keep) ||
+				strings.Contains(got, "[output truncated") != tc.cut {
+				t.Fatalf("console = %q (%v)", got, err)
 			}
 		})
 	}

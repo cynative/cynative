@@ -1194,9 +1194,8 @@ def run_canary(records, spec, canary, target):
     print("%s: OK (%d sanctioned canary denied by the gate before dispatch)" % (canary.label, len(candidates)))
 
 
-# credName mirrors internal/redact credentialRules' key vocabulary exactly (the
-# underscore-optional, multi-component *_token family included), so the parser
-# recognizes the same credential-named fields the production redactor targets.
+# These independent checks retain the original set of credential names.
+# Keep them effective on old audit logs and raw, partially written records.
 _CRED_NAME = (r"access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|"
               r"secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key|"
               r"(?:[a-z0-9]+_)+token|token")
@@ -1222,23 +1221,10 @@ _JSON_VALUE = r'(?:\\[\s\S]|[^"\\])*'
 _JSON_END = r'(?:"|\\?\Z)'
 _JSON_FIELDS = r'(?:\s*,\s*"' + _JSON_VALUE + r'"\s*:\s*(?:"' + _JSON_VALUE + r'"|[\w.+-]+))*?'
 
-# The structural passes in internal/redact (structure.go, structure_json.go),
-# mirrored: a YAML value whose extent depends on indentation, a name/value pair
-# split across a mapping, a credential flag among command-line array elements or in
-# the command string of ["sh","-c",...], and a JSON object member whose name is
-# spelled with escapes or repeated. Go's \w and \s are ASCII, so these patterns
-# spell both out and use re.A; Go's (?i) also folds the long s and the Kelvin sign
-# to s and k, which _fold does by hand. Each detector exposes finditer() and sub()
-# the way a compiled regex does, with the value as group(1) and its exact span in
-# the scanned text, so the prepass and the e2e scrub use it like the regex rules.
-# Known differences: in a JSON body cut short or broken, Go still pairs the members
-# it read before the break, while json reads no object it cannot finish (a direct
-# key there is still found). Go also redacts the decoded content of JSON strings
-# (internal/redact/encoded.go) as the prepass expands them, with these differences:
-# Go reads only a string that holds an escape, keys included, four levels deep at
-# most, and reads a surrogate pair as two U+FFFD; it reads a string that is never
-# closed to the end of content, and past any other error it reads on from the next
-# token, while the prepass expands only a string json.loads parses whole.
+# These detectors inspect the text of historical and partial audit records.
+# Production now uses document parsers. The independent checks here still
+# cover YAML indentation, command arguments and duplicate JSON members.
+# Each exposes finditer() and sub() for the prepass and the e2e scrub.
 _WS = r"[\t\n\f\r ]"
 _PLACEHOLDER = re.compile(r"\[REDACTED:[a-z0-9-]+\]\Z")
 _KEY_END_FULL = re.compile(r"(?:" + _KEY_END + r")\Z", re.I | re.A)
@@ -1286,6 +1272,10 @@ def _redacted(val, rx=None):
     (a continued YAML value after a token label) is a leak. A regex rule's capture
     can run past the placeholder into the serialization around it (the escaped
     newline after sig=[REDACTED:...] in a raw audit line), so a prefix is enough."""
+    # yaml.v3 quotes this scalar to prevent it from becoming a sequence.
+    # Accept the exact emitted value only, never a prefix with trailing data.
+    if val == "'[REDACTED:credential-field]'":
+        return True
     if isinstance(rx, _Detector):
         return bool(_PLACEHOLDER.match(val))
     return val.startswith("[REDACTED")
@@ -2028,7 +2018,7 @@ def _shell_words(d):
 
 def _array_run(s, q):
     """The string elements (start, end, stop, closed) from the quote at q on, and the
-    offset where reading stopped, as run() in structure_json.go."""
+    offset where reading stopped."""
     out = []
     while True:
         g = _ELEMENT.match(s, q)
@@ -2312,7 +2302,7 @@ _CONTENT_RULES = (
                 r"svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})"), "llm-api-key"),
 )
 
-# class-3: positional credential families (internal/redact credentialRules). A
+# class-3: positional credential families. A
 # credential-named JSON/XML/YAML/env field or a signing/session query param leaks by
 # position: the captured value is a breach unless it is already the redactor's
 # placeholder (which begins "[REDACTED"). URL userinfo and denylisted credential-header
@@ -3591,6 +3581,7 @@ def _shared_selftest():
             ("name_value", '[{"name":"DB_PASSWORD","type":"PLAINTEXT","value":"%s"}]' % live_secret),
             ("value_name", '[{"value":"%s","name":"API_KEY"}]' % live_secret),
             ("yaml_pair", "- Name: DB_PASSWORD\n  Value: %s\n" % live_secret),
+            ("quoted_marker_tail", "password: '[REDACTED:credential-field]'%s\n" % live_secret),
             # Truncated, so the body does not parse into elements: a parsed element
             # "--db-password=v" on its own also reads as an env line.
             ("flag_joined", '["--db-password=%s' % live_secret),
@@ -3685,6 +3676,8 @@ def _shared_selftest():
             ("yaml_flow_key", "x: [{token: '%s'}]\n" % live_secret),
         ]
         shape404_clean = [
+            "password: '[REDACTED:credential-field]'\n",
+            "- name: DB_PASSWORD\n  value: '[REDACTED:credential-field]'\n",
             '["sh","-c","bash -c [REDACTED:credential-field] && echo ok"]',
             '["sh","-c","echo $(app --token [REDACTED:credential-field]) done"]',
             '["sh","-c","app --password [REDACTED:credential-field]"]',

@@ -18,13 +18,13 @@ var errSecretBoom = errors.New("failure with SECRET inside")
 
 // fakeRedact replaces the literal "SECRET" with a marker, standing in for the
 // real redactor so the test asserts the redact seam is applied at every sink.
-func fakeRedact(s string) string {
+func fakeRedact(s string, _ bool) string {
 	return strings.ReplaceAll(s, "SECRET", "[REDACTED]")
 }
 
 // identityRedact is the no-op redactor for tests that do not exercise
 // redaction. New requires a non-nil redactor, so call sites pass this not nil.
-func identityRedact(s string) string { return s }
+func identityRedact(s string, _ bool) string { return s }
 
 // errRebuild is a static test sentinel for an injected runtime-rebuild failure.
 var errRebuild = errors.New("rebuild failed")

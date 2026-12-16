@@ -367,3 +367,46 @@ func TestNewHTTPRequestTool_RequiredFields(t *testing.T) {
 		assertRequiredSet(t, name, prop.Required, want)
 	}
 }
+
+// Verify what JavaScript can read, including the opaque cursor needed to get
+// the next page. A final output filter cannot turn a failed check into true.
+func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
+	t.Parallel()
+	const cursor = "next+/=segment"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Set-Cookie", "private-cookie")
+		switch req.URL.Query().Get("page") {
+		case "":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"value":[{"value":"private-json","name":"DB_PASSWORD"},`+
+				`{"name":"DB_HOST","value":"db.local"}],"nextPageToken":%q}`, cursor)
+		case "workflow":
+			w.Header().Set("Content-Type", "application/vnd.github.raw+json")
+			_, _ = w.Write([]byte("permissions:\n  id-token: write\nenv:\n  API_TOKEN: ${{ secrets.TEST }}\n" +
+				"  DB_PASSWORD: private-yaml\n"))
+		case cursor:
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<List><Token><![CDATA[private-xml]]></Token><IsTruncated>false</IsTruncated>` +
+				`<Item>second</Item></List>`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tl := tools.NewHTTPRequestTool([]auth.Provider{&authtest.LoopbackProvider{CACert: tlsCertBase64(t, srv)}}, nil)
+	script := fmt.Sprintf(`
+		const get = suffix => http_request({method: "GET", url: %q + suffix, auth_provider: "loopback"});
+		const first = await get("");
+		const page = JSON.parse(first.body);
+		const second = await get("?page=" + encodeURIComponent(page.nextPageToken));
+		const list = xml.parse(second.body).List;
+		const safe = r => r.status === 200 && !r.truncated && !JSON.stringify(r).includes("private-");
+		console.log(safe(first), page.value[1].value, safe(second), list.IsTruncated === "false", list.Item);
+		const file = await get("?page=workflow");
+		console.log(safe(file), file.body.includes("id-token: write"), file.body.includes("secrets.TEST"));
+	`, srv.URL)
+	out, _ := runScript(t, []schema.InvokableTool{tl}, script)
+	if out != "true db.local true true second\ntrue true true\n" {
+		t.Fatalf("unexpected values in script: %q", out)
+	}
+}

@@ -137,6 +137,23 @@ helper. AWS SDK refreshes can continue beyond the caller's cancellation, under
 their own transport deadlines. Work committed before a shutdown or audit
 latch can still finish remotely.
 
+### Reading redacted responses
+
+Check `resp.truncated` before parsing `resp.body` in a script. A cut JSON,
+XML or YAML response can lose the field that identifies a credential.
+Cynative withholds such documents, including documents that outgrow the
+limit during redaction. Ordinary text can still return a clipped prefix.
+
+- With `reason` set to `cut`, request a smaller page or raise
+  `max_response_body_size` within the [limits](#limits).
+- With `reason` set to `parse`, Cynative could not safely process the
+  response. Check the format or request a smaller set of fields.
+
+Direct HTTP output reports the same reasons next to its truncation notice.
+A complete response can contain redaction markers in individual values.
+Preserve those markers when handling the result. See the
+[threat model](project/threat-model.md) for the limits of detection.
+
 ### Download redirects
 
 Eligible signed redirects appear as a
