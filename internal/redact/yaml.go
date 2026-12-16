@@ -10,7 +10,10 @@ import (
 )
 
 var (
-	riskyYAML = regexp.MustCompile(
+	// A log line like detail "password": "..." is also valid YAML with
+	// a single key that contains the log prefix.
+	prefixedField = regexp.MustCompile(`(?i)` + quotedKey + `$`)
+	riskyYAML     = regexp.MustCompile(
 		`(?m)(?:^[ \t-]*[?&!]|[|{'"&]|:\s*$|\bvalue\s*:|^\s*[^:\n]*:\s*\[[^\n]+\]\s*\n[ \t]+[^:\n]+$)`,
 	)
 	headerBlock = regexp.MustCompile(`^(?:[a-zA-Z0-9_-]+:[ \t]+[^\r\n]*\r\n)+(?:\r\n)?$`)
@@ -135,6 +138,8 @@ func (y *yamlScan) walk(n *yaml.Node, level, depth int, mask bool, key string) {
 	}
 }
 
+// yaml.Decoder emits each mapping key and its value together, including
+// a null scalar when the value is empty. Only decoded mappings reach here.
 func (y *yamlScan) fields(fields []*yaml.Node, level, depth int, parentMask bool, parent string) {
 	named := parentMask
 	for i := 0; i < len(fields); i += 2 {
@@ -152,7 +157,8 @@ func (y *yamlScan) fields(fields []*yaml.Node, level, depth int, parentMask bool
 // Plain YAML configurations also use arbitrary prefixes such as service-token.
 // Keep API pagination fields usable in manifests and in raw YAML responses.
 func yamlCredential(key string) bool {
-	return credential(key) || strings.HasSuffix(strings.ToLower(key), "token") && !cursor.MatchString(key)
+	return credential(key) || prefixedField.MatchString(key) ||
+		strings.HasSuffix(strings.ToLower(key), "token") && !cursor.MatchString(key)
 }
 
 // The GitHub workflow agent needs the permission level and the names of

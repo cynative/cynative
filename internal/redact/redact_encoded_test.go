@@ -206,7 +206,7 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 		{
 			name: "text that is not json",
 			in:   `a\"password\":\"hunter2\"`,
-			want: withheldUnit,
+			want: `a\"password\":\"[REDACTED:credential-field]\"`,
 		},
 		{
 			name: "empty content",

@@ -317,3 +317,38 @@ func TestRedactBody_TokenInDocumentMetadata(t *testing.T) {
 		}
 	}
 }
+
+// These are prose fragments, so a JSON or YAML parser cannot supply the
+// value's closing quote. Keep the following field in the original spelling.
+func TestRedact_QuotedFieldInProse(t *testing.T) {
+	t.Parallel()
+
+	const mask = "[REDACTED:credential-field]"
+	for _, tc := range []struct{ prefix, value, suffix string }{
+		{`detail "password":"`, `private\"tail`, `", "region":"west"`},
+		{`details "password":"`, "private\\\"\ntail", `", "region":"west"`},
+		{`detail 'password':'`, `private\'tail`, `', 'region':'west'`},
+		{`report "api_key":"`, `private'tail`, `" done`},
+		{`report 'api_key':'`, `private"tail`, `' done`},
+		{`detail \"password\":\"`, `private\\\"tail`, `\", \"region\":\"west\"`},
+		{`detail \'token\':\'`, `private\\\'tail`, `\', \'region\':\'west\'`},
+		{`note "token":"`, `private\\`, `" C:\Users\Public`},
+		{`note \"token\":\"`, `private\\\\`, `\" C:\Users\Public`},
+	} {
+		input := tc.prefix + tc.value + tc.suffix
+		if got := redact.New().Redact(input); got != tc.prefix+mask+tc.suffix {
+			t.Errorf("Redact(%q) = %q", input, got)
+		}
+	}
+}
+
+func TestRedact_QuotedFieldInLogParsedAsYAML(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "\nregion: west"} {
+		const input = `log "password": "private\"tail"`
+		const expected = `log "password": '[REDACTED:credential-field]'`
+		if got := redact.New().Redact(input + suffix); got != expected+suffix {
+			t.Errorf("Redact(%q) = %q", input+suffix, got)
+		}
+	}
+}

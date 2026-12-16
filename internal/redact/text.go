@@ -30,7 +30,9 @@ func (s *scan) text(text string, depth int) string {
 		start := pos + next
 		pos = start + 1
 		rest := text[start:]
-		if !possibleJSON(rest) {
+		// An escaped quote belongs to the surrounding text. Starting a
+		// new JSON string there would swallow the fields after a marker.
+		if rest[0] == '"' && start > 0 && text[start-1] == '\\' || !possibleJSON(rest) {
 			continue
 		}
 		n, red := s.fragment(rest, depth)
@@ -111,6 +113,8 @@ func (s *scan) fragment(text string, depth int) (int, string) {
 
 const shellWord = `(?:[^ \t\n;|&'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
 
+const quotedKey = `\\?["'](?:` + keyEnd + `)\\?["']`
+
 var (
 	sensitiveJSON = regexp.MustCompile(`(?i)\\u|--|"(?:headers|value|` + keyEnd + `)"\s*:`)
 	// Require a JSON separator. A shell test such as [ "$tag" = latest ]
@@ -130,8 +134,13 @@ var (
 		`(?i)((?:X-Amz-Signature|X-Goog-Signature|Signature|sig)=)[^&"'\s]+`,
 	)
 	sessionToken = regexp.MustCompile(`(?i)(X-Amz-Security-Token=)[^&"'\s]+`)
-	quotedPair   = regexp.MustCompile(
-		`(?i)((?:\\?["'])(?:` + keyEnd + `)(?:\\?["'])\s*:\s*\\?["'])(?:[^"'\\]|\\[^"'])*`,
+	// The first capture is the key. Exactly one of the remaining captures
+	// is its opening delimiter. In once-escaped text an inner quote has
+	// three backslashes, a literal backslash has four and the closer has one.
+	quotedPair = regexp.MustCompile(
+		`(?is)(` + quotedKey + `\s*:\s*)` +
+			`(?:(")(?:[^"\\]|\\.)*|(')(?:[^'\\]|\\.)*` +
+			`|(\\")(?:[^"\\]|\\{4}|\\{3}"|\\[^"])*|(\\')(?:[^'\\]|\\{4}|\\{3}'|\\[^'])*)`,
 	)
 	xmlField = regexp.MustCompile(`(?i)(<(?:` + keyEnd + `)>)(?:[^<]*(</[\w:.-]+>)|[^<\s][^<]*\z)`)
 )
@@ -176,7 +185,7 @@ func (r *Redactor) inline(text string) string {
 	}
 	if strings.Contains(text, ":") {
 		if strings.ContainsAny(text, `"'`) {
-			text = quotedPair.ReplaceAllString(text, "${1}"+fieldMask)
+			text = quotedPair.ReplaceAllString(text, "$1$2$3$4$5"+fieldMask)
 		}
 		text = authHeader.ReplaceAllStringFunc(text, func(v string) string {
 			if _, ok := IsCredentialHeader(authHeader.FindStringSubmatch(v)[1]); ok {
