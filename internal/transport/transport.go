@@ -428,16 +428,20 @@ func (c *Client) readResponse(
 	// Never repeat an upstream reason phrase, even for unknown status codes.
 	resp.Status = strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 	cut := len(body) > maxBytes
-	text := strings.ToValidUTF8(string(body[:min(len(body), maxBytes)]), "�")
+	raw := string(body[:min(len(body), maxBytes)])
+	text := strings.ToValidUTF8(raw, "�")
 	safe := c.redactor.RedactBody(text, resp.Header.Get("Content-Type"), cut)
+	// Repairs are for display text only. Structured consumers such as the
+	// Kubernetes metadata reader require valid UTF-8 in the original document.
+	withheld := safe.Withheld || safe.Structured && text != raw
 	result := &Response{
 		Status: resp.StatusCode, StatusText: resp.Status, Headers: resp.Header, Body: safe.Text,
 		Truncated: cut, structured: safe.Structured,
 	}
 	switch {
-	case safe.Withheld && !cut:
+	case withheld && !cut:
 		result.omit("parse", maxBytes)
-	case safe.Withheld || len(safe.Text) > maxBytes && safe.Structured:
+	case withheld || len(safe.Text) > maxBytes && safe.Structured:
 		result.omit("cut", maxBytes)
 	case len(safe.Text) > maxBytes:
 		result.Body = clip(safe.Text, maxBytes)

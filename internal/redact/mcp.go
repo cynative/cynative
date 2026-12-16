@@ -232,9 +232,7 @@ func normalizeEscapes(s, drop string) (string, []int) {
 // signedHostEnd returns the end of the first matching run. A delimiter after
 // any later matching run also follows this one.
 func signedHostEnd(s string, isSignedHost func(string) bool) int {
-	// A double slash in the path of an existing URL can precede a resource
-	// named like a host. Keep that URL's cursor. A new scheme still counts.
-	authority := strings.Index(s, "://")
+	authority := strings.Index(s, "//")
 	query := strings.IndexAny(s, "?#")
 	for at := 0; at < len(s); {
 		if !hostRunByte(s[at]) {
@@ -245,8 +243,11 @@ func signedHostEnd(s string, isSignedHost func(string) bool) int {
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
 		}
-		if authority >= 0 && start > authority+len("://") && (query < 0 || start < query) &&
-			strings.HasSuffix(s[:start], "//") && hostRunByte(s[start-len("://")]) {
+		// After an authority, one or more slashes introduce path segments.
+		// Keep scanning nested schemes, assignments and query values.
+		prefix := strings.TrimRight(s[:start], "/")
+		if authority >= 0 && len(prefix) > authority && len(prefix) < start &&
+			(query < 0 || start < query) && hostRunByte(prefix[len(prefix)-1]) {
 			continue
 		}
 		if signedName(s[start:at], isSignedHost) {

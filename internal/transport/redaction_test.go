@@ -37,6 +37,7 @@ func TestResponse_KeepsCompleteDataOnBothExits(t *testing.T) {
 			"- name: DB_PASSWORD\n  value: '[REDACTED:credential-field]'\n- name: DB_HOST\n  value: db\n",
 		},
 		{"text/plain", "hello\xffworld", "hello�world"},
+		{"application/json", `{"name":"a�b"}`, `{"name":"a�b"}`},
 		{"application/json", "", ""},
 	} {
 		t.Run(tc.media, func(t *testing.T) {
@@ -75,6 +76,8 @@ func TestResponse_WithholdsIncompleteDocuments(t *testing.T) {
 		{"cut before YAML name", "text/plain", "value: private-data\nmeta: " + padding + "\nname: DB_PASSWORD", "cut", 256},
 		{"cut XML", "application/xml", "<List><Token>private-data</Token>" + padding + "</List>", "cut", 256},
 		{"broken JSON", "application/json", `{"value":"private-data"} unexpected`, "parse", 256},
+		{"invalid UTF-8 in JSON", "application/json", "{\"name\":\"a\xffb\"}", "parse", 256},
+		{"invalid UTF-8 in detected JSON", "text/plain", "{\"name\":\"a\xffb\"}", "parse", 256},
 		{"broken XML", "application/xml", "<a><x>private-data</a>", "parse", 256},
 		{"broken YAML", "text/yaml", "x: [private-data", "parse", 256},
 		{"no room for marker", "application/json", `{"token":"private-data"}`, "cut", 5},

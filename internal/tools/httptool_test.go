@@ -381,6 +381,7 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"value":[{"value":"private-json","name":"DB_PASSWORD"},`+
 				`{"name":"DB_HOST","value":"db.local"}],"options":"--password=private-opt\u0026tail",`+
 				`"url":"https://codeload．github.com/o?zzq=a\nprivate-tail",`+
+				`"nextLink":"https://other.example/codeload.github.com/items?cursor=keep",`+
 				`"run":"app --password='${{ secrets.DB_PASSWORD }}' keep",`+
 				`"mixed":"app --password=${{ x }}private-suffix keep",`+
 				`"nextPageToken":%q}`, cursor)
@@ -408,13 +409,14 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 		console.log(safe(first), page.value[1].value, safe(second), list.IsTruncated === "false", list.Item);
 		console.log(page.options === "--password=[REDACTED:credential-field]",
 			page.url === "https://codeload．github.com/o [redacted Location data]",
+			page.nextLink === "https://other.example/codeload.github.com/items?cursor=keep",
 			page.run === "app --password='${{ secrets.DB_PASSWORD }}' keep",
 			page.mixed === "app --password=[REDACTED:credential-field] keep");
 		const file = await get("?page=workflow");
 		console.log(safe(file), file.body.includes("id-token: write"), file.body.includes("secrets.TEST"));
 	`, srv.URL)
 	out, _ := runScript(t, []schema.InvokableTool{tl}, script)
-	if out != "true db.local true true second\ntrue true true true\ntrue true true\n" {
+	if out != "true db.local true true second\ntrue true true true true\ntrue true true\n" {
 		t.Fatalf("unexpected values in script: %q", out)
 	}
 }

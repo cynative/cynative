@@ -56,7 +56,10 @@ the model from losing a workflow to an XML parse of the host's wrapper.
 
 `internal/redact` chooses a parser from the media type or the content. GitHub
 raw files can contain source or YAML even when the media type ends in
-`raw+json`. JSON, XML and YAML use `encoding/json`, `encoding/xml` and
+`raw+json`. The transport repairs invalid UTF-8 in plain text and withholds
+structured responses that need repair. This keeps a Kubernetes lookup from
+using altered metadata under the original document hash.
+JSON, XML and YAML use `encoding/json`, `encoding/xml` and
 `go.yaml.in/yaml/v3`. The redactor inspects decoded string values, including
 up to four levels of embedded documents. It retains JSON member order,
 duplicate members and numeric spelling. A credential name can follow its
@@ -68,7 +71,8 @@ levels and standalone references to secrets and step outputs in `env`,
 expression is masked.
 
 For registered signed download hosts, the CLI and MCP remove the query
-and fragment even when the hostname uses a Unicode spelling. A JSON
+and fragment even when the hostname uses a Unicode spelling. A matching
+path segment on another host leaves the pagination cursor intact. A JSON
 string containing a signed URL and escaped whitespace can lose its entire
 query and the text following it. Ordinary prose keeps labels separated
 from a URL by a space. Authorized redirects still use the transport's

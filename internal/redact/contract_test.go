@@ -251,7 +251,11 @@ func TestRedact_UnicodeSignedURLs(t *testing.T) {
 		{"½ｃodeload.github.com/o?zzq=fixture", "½ｃodeload.github.com/o" + hidden},
 		{"℀ｃodeload.github.com/o#fixture", "℀ｃodeload.github.com/o" + hidden},
 		{"https://ｃodeload.github.com.example/o?cursor=keep", "https://ｃodeload.github.com.example/o?cursor=keep"},
+		{"https://other.example/codeload.github.com/o?cursor=keep", "https://other.example/codeload.github.com/o?cursor=keep"},
 		{"https://other.example//codeload.github.com/o?cursor=keep", "https://other.example//codeload.github.com/o?cursor=keep"},
+		{"//other.example/repos/codeload.github.com?cursor=keep", "//other.example/repos/codeload.github.com?cursor=keep"},
+		{"https://other.example/" + path + "?zzq=fixture", "https://other.example/" + path + hidden},
+		{"a=https://other.example/;b=//codeload.github.com/o?zzq=fixture", "a=https://other.example/;b=//codeload.github.com/o" + hidden},
 		{
 			`{"url":"https://codeload.github.com/o?x=1\nfixture","page":2}`,
 			`{"url":"https://codeload.github.com/o` + hidden + `","page":2}`,
