@@ -70,13 +70,21 @@ levels and standalone references to secrets and step outputs in `env`,
 `with` and `secrets`. A credential field with a literal or a fallback
 expression is masked.
 
-For registered signed download hosts, the CLI and MCP remove the query
-and fragment even when the hostname uses a Unicode spelling. A matching
-path segment on another host leaves the pagination cursor intact. A JSON
+The CLI and MCP mask URL credentials through the last `@` in the authority,
+including in a URL encoded once. A literal `[//user:password@host/path]`
+triggers masking even inside a cursor. An encoded bracket in an opaque
+cursor does not start a new address.
+
+For registered signed download hosts, the filter removes the query and
+fragment even when the hostname uses a Unicode spelling. A matching path
+segment or a hostname after the only `?` leaves the cursor intact. A JSON
 string containing a signed URL and escaped whitespace can lose its entire
-query and the text following it. Ordinary prose keeps labels separated
-from a URL by a space. Authorized redirects still use the transport's
-handles and the MCP signed download list.
+query and the text following it.
+
+The [CLI redirect handle](../connectors/github.md#host-pinning) omits the
+port from its display. A follow-up checks the original destination, including
+its port. [MCP download redirects](../mcp.md#download-redirects) expose the
+exact signed URLs to the client in the final reply.
 
 In workflow commands, a complete reference such as
 `--password='${{ secrets.DB_PASSWORD }}'` stays readable. GitHub evaluates
@@ -108,9 +116,11 @@ scanner stops counting elements. A redaction refusal ends that lookup
 before distillation. It does not trigger the retry for a stale hash.
 See [response handling](../mcp.md#reading-redacted-responses) for recovery.
 
-The [threat model](threat-model.md) describes the limits of these checks.
-See the [redaction contract](redaction-design.md) for URL boundaries,
-redirect handling, approval previews and independent fixture checks.
+The connector tests check the output independently of the Go parsers.
+For a live fixture, set `CYNATIVE_E2E_FIXTURE_SECRET` to the synthetic
+value planted in it. The checker cannot infer credentials from an ambient
+profile. See the [threat model](threat-model.md#weaknesses-countered) for
+the limits of redaction.
 
 ## MCP process boundary
 

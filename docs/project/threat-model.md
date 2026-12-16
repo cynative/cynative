@@ -122,9 +122,16 @@ credentials the operator supplies.
   prose, embedded snippets and malformed data without a declared format
   use heuristics. Independent strings are never joined to infer a secret,
   so an opening XML tag in one string cannot protect text in another.
-  Treat returned data as sensitive even after filtering. The
-  [URL and redirect rules](redaction-design.md#urls-and-redirects) describe
-  ambiguous encodings, text boundaries and the signed URLs returned to MCP clients.
+  Treat returned data as sensitive even after filtering.
+  When scanning prose in model text, script previews and audit records,
+  the signed URL rule stops at ASCII spaces, control bytes, double quotes
+  and angle brackets.
+  Other rules can still mask later tokens. A nonbreaking space, U+2028 or
+  U+2029 can cause the next word to be masked too. Keep URLs in separate fields.
+  When HTTP/2 frame tracing is enabled, guarded requests use HTTP/1 to keep
+  paths and headers out of the trace. SDK debug logs can still contain secrets.
+  The CLI's `requestView` checks that masking preserved the method and
+  destination. A script preview can omit code near a masked value.
   The document walk is limited to depth 128 and 262,144 nodes per scan.
   YAML inputs are capped at 1 MiB before decoding. A failed limit, an
   invalid declared document or a cut structured response can withhold the
