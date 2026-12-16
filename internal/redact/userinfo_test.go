@@ -41,13 +41,19 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		},
 		"at in path query fragment": {"https://h.test/a@b?c=d@e#f@g", "https://h.test/a@b?c=d@e#f@g"},
 		"percent at only":           {"https://h.test%40x/y", "https://h.test%40x/y"},
-		"scp":                       {"git@github.com:o/r", "git@github.com:o/r"},
-		"email":                     {"write to a@b.test", "write to a@b.test"},
-		"mailto":                    {"mailto:a@b.test", "mailto:a@b.test"},
-		"other scheme one slash":    {"ssh:/u@h x/u@h", "ssh:/u@h x/u@h"},
-		"quote ends authority":      {`"https://h" x@y`, `"https://h" x@y`},
-		"angle ends authority":      {"<https://h>@x", "<https://h>@x"},
-		"backtick ends authority":   {"`https://h`@x", "`https://h`@x"},
+		"encoded cursor": {
+			"https://h.test/items?cursor=%2F%2Fb%40c",
+			"https://h.test/items?cursor=%2F%2Fb%40c",
+		},
+		"encoded path":            {"https://h.test/items/%2F%2Fb%40c", "https://h.test/items/%2F%2Fb%40c"},
+		"encoded URL":             {"https%3A%2F%2Fu%40h.test%2Fx", "https%3A%2F%2Fredacted-userinfo@h.test%2Fx"},
+		"scp":                     {"git@github.com:o/r", "git@github.com:o/r"},
+		"email":                   {"write to a@b.test", "write to a@b.test"},
+		"mailto":                  {"mailto:a@b.test", "mailto:a@b.test"},
+		"other scheme one slash":  {"ssh:/u@h x/u@h", "ssh:/u@h x/u@h"},
+		"quote ends authority":    {`"https://h" x@y`, `"https://h" x@y`},
+		"angle ends authority":    {"<https://h>@x", "<https://h>@x"},
+		"backtick ends authority": {"`https://h`@x", "`https://h`@x"},
 	}
 	for name, values := range cases {
 		t.Run(name, func(t *testing.T) {

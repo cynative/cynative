@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -156,7 +157,7 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	normalized := s
 	var starts []int
 	if strings.Contains(s, "%") {
-		normalized, starts = normalizePercentEscapes(s)
+		normalized, starts = normalizeEscapes(s, "")
 	} else if !strings.ContainsAny(s, "?#") {
 		// Without escapes or a literal delimiter, there is nothing to cut.
 		return -1, ""
@@ -182,20 +183,12 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	return cut, root
 }
 
-// normalizePercentEscapes reduces each %HH at the top of the stack as soon as it
+// normalizeEscapes skips the bytes in drop and reduces each %HH as soon as it
 // forms. Every source byte is pushed once and each reduction removes two stack
 // entries, even when decoded bytes assemble another escape. The source spans
 // partition s in order, so each start and the next (or len(s)) define one span.
-func normalizePercentEscapes(s string) (string, []int) {
-	return normalizeEscapes(s, "")
-}
-
-// normalizeEscapes is normalizePercentEscapes after removing the bytes in drop.
 func normalizeEscapes(s, drop string) (string, []int) {
-	const (
-		escapeWidth   = 3
-		bitsPerNibble = 4
-	)
+	const escapeWidth = 3
 	data := make([]byte, 0, len(s))
 	starts := make([]int, 0, len(s))
 	for i := range len(s) {
@@ -209,32 +202,16 @@ func normalizeEscapes(s, drop string) (string, []int) {
 			if data[at] != '%' {
 				break
 			}
-			high, highOK := hexNibble(data[at+1])
-			low, lowOK := hexNibble(data[at+2])
-			if !highOK || !lowOK {
+			// Decode the two trailing hex digits over the percent sign.
+			if _, err := hex.Decode(data[at:at+1], data[at+1:]); err != nil {
 				break
 			}
-			data[at] = high<<bitsPerNibble | low
 			data = data[:at+1]
 			starts = starts[:at+1]
 		}
 	}
 
 	return string(data), starts
-}
-
-func hexNibble(c byte) (byte, bool) {
-	const firstHexLetterValue = 10
-	switch {
-	case '0' <= c && c <= '9':
-		return c - '0', true
-	case 'a' <= c && c <= 'f':
-		return c - 'a' + firstHexLetterValue, true
-	case 'A' <= c && c <= 'F':
-		return c - 'A' + firstHexLetterValue, true
-	default:
-		return 0, false
-	}
 }
 
 // signedHostEnd returns the end of the first matching run. A delimiter after

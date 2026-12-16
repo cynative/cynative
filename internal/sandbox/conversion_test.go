@@ -403,3 +403,21 @@ func TestRun_RedactsConsoleUnitsBeforeJoining(t *testing.T) {
 		})
 	}
 }
+
+func TestRun_RejectsWithheldStructuredResult(t *testing.T) {
+	t.Parallel()
+
+	funcs := map[string]sandbox.ToolFunc{
+		"http_request": func(context.Context, string) (string, error) {
+			return `{"status":200,"body":"` + strings.Repeat("[", 140) + `","truncated":false}`, nil
+		},
+	}
+	s, err := sandbox.New(funcs, nil, 1024, 1, redact.New().RedactUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, s, `try { await http_request({}); console.log("unexpected"); } catch(e) { console.log(e.message); }`)
+	if !strings.Contains(got, "withheld") || strings.Contains(got, "unexpected") {
+		t.Fatalf("script saw %q", got)
+	}
+}

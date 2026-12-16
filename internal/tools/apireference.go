@@ -295,8 +295,9 @@ func capped(out referenceOutput) string {
 	render := func() string {
 		s := encode(out)
 		if len(s) <= apiref.MaxOutputBytes {
-			if clean := r.Redact(s); len(clean) <= apiref.MaxOutputBytes {
-				return clean
+			clean := r.RedactBody(s, "application/json", false)
+			if !clean.Withheld && len(clean.Text) <= apiref.MaxOutputBytes {
+				return clean.Text
 			}
 		}
 		return ""
@@ -330,13 +331,14 @@ func capped(out referenceOutput) string {
 		return s
 	}
 
-	return r.Redact(encode(minimalOutput{
+	identifier := func(v string) string { return apiref.Truncate(r.Redact(v), maxMinimalField) }
+	return encode(minimalOutput{
 		Outcome:     apiref.OutcomeIncomplete,
-		Connector:   apiref.Truncate(ref.Connector, maxMinimalField),
-		Service:     apiref.Truncate(ref.Service, maxMinimalField),
-		Operation:   apiref.Truncate(ref.Operation, maxMinimalField),
+		Connector:   identifier(ref.Connector),
+		Service:     identifier(ref.Service),
+		Operation:   identifier(ref.Operation),
 		Limitations: []string{budgetLimitation},
-	}))
+	})
 }
 
 func buildTemplate(ref *apiref.Reference) map[string]any {

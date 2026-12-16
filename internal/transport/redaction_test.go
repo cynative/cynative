@@ -174,3 +174,24 @@ func TestResponse_ChunkedWorkflowReachesModel(t *testing.T) {
 		t.Errorf("workflow changed at the model or MCP boundary, got %q", got)
 	}
 }
+
+func TestResponse_PreservesRepresentationLength(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ method, status string }{
+		{http.MethodHead, "200 OK"},
+		{http.MethodGet, "304 Not Modified"},
+	} {
+		c := newCLILocationClient(rawLocationWire("HTTP/1.1 " + tc.status + "\r\nContent-Length: 1234\r\n\r\n"))
+		args := strings.Replace(requestArgsForLocation(t, locationIssuer, 1024), `"GET"`, `"`+tc.method+`"`, 1)
+		resp, err := c.ExecuteStructured(t.Context(), args, []auth.Provider{&locationProvider{}})
+		if err != nil || resp.Body != "" || resp.Truncated ||
+			http.Header(resp.Headers).Get("Content-Length") != "1234" {
+			t.Errorf("%s %s response = %+v (%v)", tc.method, tc.status, resp, err)
+		}
+		dump, _, err := c.Execute(t.Context(), args, []auth.Provider{&locationProvider{}})
+		if err != nil || !strings.Contains(dump, "Content-Length: 1234\r\n") {
+			t.Errorf("%s %s dump = %q (%v)", tc.method, tc.status, dump, err)
+		}
+	}
+}

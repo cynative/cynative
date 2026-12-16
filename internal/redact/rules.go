@@ -92,6 +92,11 @@ var tokens = []rule{
 	},
 }
 
+// gated reports whether the rule has a matching keyword or needs no prefilter.
+func gated(s string, keywords []string) bool {
+	return len(keywords) == 0 || slices.ContainsFunc(keywords, func(k string) bool { return strings.Contains(s, k) })
+}
+
 // A token can occur outside string leaves, for example in an XML element
 // name or a YAML anchor. Check the rendering once without editing its syntax.
 func hasToken(text string) bool {

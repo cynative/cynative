@@ -54,6 +54,7 @@ func (s *scan) text(text string, depth int) string {
 			break
 		}
 		start := pos + next
+		prefix := text[pos:start]
 		pos = start + 1
 		rest := text[start:]
 		// An escaped quote belongs to the surrounding text. Starting a
@@ -61,7 +62,7 @@ func (s *scan) text(text string, depth int) string {
 		if rest[0] == '"' && start > 0 && text[start-1] == '\\' || !possibleJSON(rest) {
 			continue
 		}
-		n, red := s.fragment(rest, depth)
+		n, red := s.fragment(prefix, rest, depth)
 		if s.failed {
 			return unparsed
 		}
@@ -69,6 +70,11 @@ func (s *scan) text(text string, depth int) string {
 			continue
 		}
 		pos = start + n
+		// Keep a single-quoted shell argument together with its delimiters.
+		if red == fieldMask && strings.HasSuffix(prefix, "'") && strings.HasPrefix(text[pos:], "'") {
+			start--
+			pos++
+		}
 		// Brackets can also be part of a password, URL or environment
 		// assignment. An unchanged fragment must not split that value.
 		if red == rest[:n] && !strings.Contains(red, `"`) {
@@ -98,7 +104,7 @@ func possibleJSON(text string) bool {
 
 // Charge failed attempts too, so repeated openers never lead to quadratic
 // rescanning. An incomplete value can have its credential name beyond the cut.
-func (s *scan) fragment(text string, depth int) (int, string) {
+func (s *scan) fragment(prefix, text string, depth int) (int, string) {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
 	v, err := s.read(dec, 0)
@@ -132,6 +138,12 @@ func (s *scan) fragment(text string, depth int) (int, string) {
 		}
 		return 0, ""
 	}
+	// An embedded object can itself be the password. Inspect only
+	// the span since the last candidate so these checks are linear.
+	m := fragmentOwner.FindStringSubmatch(prefix)
+	if m != nil && (m[1] == "" || credentialFlag(m[1], m[2] == "=")) {
+		return v.end, fieldMask
+	}
 	out := edits{source: text[:v.end]}
 	s.walk(&out, v, depth, "")
 	return v.end, out.result()
@@ -139,9 +151,15 @@ func (s *scan) fragment(text string, depth int) (int, string) {
 
 const shellWord = `(?:[^ \t\n;|&'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
 
-const quotedKey = `\\?["'](?:` + keyEnd + `)\\?["']`
+const (
+	envKey    = `[ \t][\w.][\w.-]*(?:` + suffix + `|token)=`
+	quotedKey = `\\?["'](?:` + keyEnd + `)\\?["']`
+)
 
 var (
+	fragmentOwner = regexp.MustCompile(
+		`(?i)(?:<(?:` + keyEnd + `)>[ \t]*|` + envKey + `'?|(?:^|\s)(` + flagArg + `)([ \t]+|=)'?)$`,
+	)
 	sensitiveJSON = regexp.MustCompile(`(?i)\\u|--|"(?:headers|value|` + keyEnd + `)"\s*:`)
 	// Require a JSON separator. A shell test such as [ "$tag" = latest ]
 	// also starts with a bracket followed by a quoted word.
@@ -152,7 +170,7 @@ var (
 		`(?im)^([ \t]*(?:export[ \t]+|-[ \t]+)?[\w.-]*(?:` + suffix + `|token)[ \t]*[:=][ \t]*)([^\r\n]+)`,
 	)
 
-	assignment = regexp.MustCompile(`(?i)([ \t][\w.][\w.-]*(?:` + suffix + `|token)=)(` + shellWord + `)`)
+	assignment = regexp.MustCompile(`(?i)(` + envKey + `)(` + shellWord + `)`)
 	queryPair  = regexp.MustCompile(`[?&][^?&=#"\s]+=[^&"\s]+`)
 	headerLine = regexp.MustCompile(`(?im)^([ \t]*([a-z0-9_-]+)[ \t]*:[ \t]*)([^\r\n]+)`)
 	authHeader = regexp.MustCompile(`(?i)(?:-H\s*|--header(?:\s+|=))["']?([\w-]+)\s*:\s*[^"'\r\n]*`)

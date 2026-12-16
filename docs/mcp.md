@@ -149,6 +149,10 @@ limit during redaction. Ordinary text can still return a clipped prefix.
 - With `reason` set to `parse`, Cynative could not safely process the
   response. Check the format or request a smaller set of fields.
 
+If the complete response object exceeds the sandbox redaction limits,
+the promise rejects with `structured tool result withheld during redaction`.
+Request fewer items or fields in that case.
+
 Direct HTTP output reports the same reasons next to its truncation notice.
 It displays the decoded body without chunk sizes and labels sanitized
 trailers with a `Trailer-` prefix, for example `Trailer-X-Report`.

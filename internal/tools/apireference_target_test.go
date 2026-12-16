@@ -708,3 +708,24 @@ func TestAPIReferenceTargeted_RoutesTheManagedBlocks(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIReferenceTargeted_RedactionRefusal(t *testing.T) {
+	t.Parallel()
+
+	p := newTarget("kubernetes", func(ctx context.Context, rd auth.MetadataReader) apiref.Result {
+		_, err := rd.Read(ctx, auth.MetadataRead{Path: "/openapi/v3"})
+		if err == nil {
+			return foundRef()
+		}
+		return apiref.Result{Outcome: apiref.OutcomeUnavailable, Reason: err.Error()}
+	})
+	ex := &fakeExec{resp: func(string) (*transport.Response, error) {
+		return &transport.Response{Status: 200, Body: "[REDACTED:unparsed]", Truncated: true, Reason: "parse"}, nil
+	}}
+	sink := &refSink{}
+	r := runTargeted(t.Context(), t, []auth.Provider{p}, sink, ex, k8sArgs)
+	if r.parsed.Outcome != "unavailable" || !strings.Contains(r.parsed.Reason, "redaction") ||
+		len(sink.recs) != 2 || !sink.recs[1].Facts.Truncated {
+		t.Fatalf("metadata refusal = %s, audit = %+v", r.out, sink.recs)
+	}
+}

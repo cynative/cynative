@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -444,7 +443,8 @@ func (c *Client) readResponse(
 		result.Body = clip(safe.Text, maxBytes)
 		result.Truncated = true
 	}
-	if resp.Header.Get("Content-Length") != "" {
+	// HEAD and 304 can report the size of the selected representation.
+	if len(body) > 0 && resp.Header.Get("Content-Length") != "" {
 		resp.Header.Set("Content-Length", strconv.Itoa(len(result.Body)))
 	}
 	return result, nil
@@ -616,23 +616,25 @@ func (c *Client) formatResponse(
 	return dump, nil
 }
 
-func dumpResponse(original *http.Response, body string) string {
-	// The body is already decoded. Reapplying chunk framing would insert
-	// sizes into the document the model and audit redactors read.
-	resp := *original
-	resp.TransferEncoding = nil
-	if len(resp.Trailer) > 0 {
-		resp.Header = make(http.Header, len(original.Header)+len(resp.Trailer))
-		maps.Copy(resp.Header, original.Header)
-		for name, values := range resp.Trailer {
-			key := "Trailer-" + name
-			resp.Header[key] = slices.Concat(resp.Header[key], values)
-		}
-		resp.Trailer = nil
+func dumpResponse(resp *http.Response, body string) string {
+	// Display the decoded document directly. A wire dump would reapply
+	// chunk framing and lose representation lengths on bodyless responses.
+	headers := make(http.Header, len(resp.Header)+len(resp.Trailer))
+	maps.Copy(headers, resp.Header)
+	headers.Del("Transfer-Encoding")
+	headers.Del("Trailer")
+	if body != "" {
+		headers.Set("Content-Length", strconv.Itoa(len(body)))
 	}
-	resp.Body = io.NopCloser(strings.NewReader(body))
-	resp.ContentLength = int64(len(body))
-	// DumpResponse can only fail reading the body, now an in-memory reader.
-	dump, _ := httputil.DumpResponse(&resp, true)
-	return string(dump)
+	for name, values := range resp.Trailer {
+		key := "Trailer-" + name
+		headers[key] = slices.Concat(headers[key], values)
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "HTTP/%d.%d %s\r\n", resp.ProtoMajor, resp.ProtoMinor, resp.Status)
+	// Header.Write sanitizes line breaks. A strings.Builder write cannot fail.
+	_ = headers.Write(&out)
+	out.WriteString("\r\n")
+	out.WriteString(body)
+	return out.String()
 }

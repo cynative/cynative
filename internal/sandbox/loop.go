@@ -152,9 +152,13 @@ func (s *Sandbox) runWorker(
 	// Layer 1 (sandbox-ingress): redact at the source — before the verbose log,
 	// before toJSResult/resolve, and before reject — so a raw secret never
 	// reaches model-authored JS, the verbose writer, or (via transform) the model.
-	result = s.redact(result, false)
+	clean := s.redact(result, false)
 	if err != nil {
 		err = sanitizedError{msg: s.redact(err.Error(), false)}
+	} else if clean != result && !json.Valid([]byte(clean)) && json.Valid([]byte(result)) {
+		// A withheld envelope must reject the promise. Resolving a string
+		// would silently discard the status and truncation fields.
+		err = sanitizedError{msg: "structured tool result withheld during redaction"}
 	}
 
 	settle := func() error {
@@ -172,7 +176,7 @@ func (s *Sandbox) runWorker(
 			return s.rejectHost(reject, err.Error())
 		}
 
-		return resolve(toJSResult(s.vm, result))
+		return resolve(toJSResult(s.vm, clean))
 	}
 
 	select {

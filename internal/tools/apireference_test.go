@@ -735,3 +735,24 @@ func TestAPIReference_ChoicesFitAfterEscaping(t *testing.T) {
 		t.Errorf("oversized diagnostic was not bounded (%d bytes)", len(got))
 	}
 }
+
+func TestAPIReference_WithheldFieldsKeepEnvelope(t *testing.T) {
+	t.Parallel()
+
+	for _, minimal := range []bool{false, true} {
+		ref := bigRef(1, 0, 1, 0)
+		ref.Summary = strings.Repeat("[", 140)
+		if minimal {
+			ref.Service = ref.Summary
+		}
+		p := &docProvider{name: "aws", res: apiref.Result{Outcome: apiref.OutcomeFound, Reference: ref}}
+		got, out, _ := runRef(t, []auth.Provider{p}, `{"connector":"aws","operation":"Op"}`)
+		want := "found"
+		if minimal {
+			want = "incomplete"
+		}
+		if out.Outcome != want || !strings.Contains(got, `"operation":"Op"`) || strings.Contains(got, ref.Summary) {
+			t.Errorf("reference = %q", got)
+		}
+	}
+}

@@ -42,7 +42,7 @@ func yamlCandidate(text string) bool {
 type yamlScan struct {
 	*scan
 
-	changed, mapping, sequence, blocked bool
+	changed, collection, blocked bool
 }
 
 func (s *scan) yaml(text string, depth int, declared, cut bool) string {
@@ -63,11 +63,11 @@ func (s *scan) yaml(text string, depth int, declared, cut bool) string {
 		}
 		docs = append(docs, &doc)
 		y.walk(&doc, 0, depth, false, "")
-		if y.blocked || cut && y.mapping {
+		if y.blocked || cut && y.collection {
 			return unparsed
 		}
 	}
-	if !y.mapping && !y.sequence {
+	if !y.collection {
 		return s.text(text, depth)
 	}
 	s.structured = s.structured || depth == maxNesting
@@ -129,10 +129,10 @@ func (y *yamlScan) walk(n *yaml.Node, level, depth int, mask bool, key string) {
 			y.changed = true
 		}
 	case yaml.MappingNode:
-		y.mapping = true
+		y.collection = true
 		y.fields(n.Content, level+1, depth, mask, key)
 	case yaml.DocumentNode, yaml.SequenceNode:
-		y.sequence = y.sequence || n.Kind == yaml.SequenceNode
+		y.collection = y.collection || n.Kind == yaml.SequenceNode
 		take := false
 		for _, child := range n.Content {
 			word := child.Value
@@ -149,12 +149,18 @@ func (y *yamlScan) fields(fields []*yaml.Node, level, depth int, parentMask bool
 	for i := 0; i < len(fields); i += 2 {
 		named = named || pairName(fields[i].Value, fields[i+1].Value)
 	}
+	seen := make(map[string]string)
 	for i := 0; i < len(fields); i += 2 {
 		key, v := fields[i], fields[i+1]
+		original := key.Value
 		mask := yamlCredential(key.Value) || named && strings.EqualFold(key.Value, "value")
 		mask = mask && !workflowMetadata(parent, key.Value, v.Value)
 		y.walk(key, level, depth, false, "")
-		y.walk(v, level, depth, mask, key.Value)
+		if prev, ok := seen[key.Value]; ok && prev != original {
+			y.blocked = true
+		}
+		seen[key.Value] = original
+		y.walk(v, level, depth, mask, original)
 	}
 }
 

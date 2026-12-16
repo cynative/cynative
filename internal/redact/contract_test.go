@@ -31,6 +31,7 @@ func TestRedactBody_SelectionAndLimits(t *testing.T) {
 		{"cut before YAML name", "", "- value: private\n  meta: host", true},
 		{"cut inside malformed YAML", "", "- value: private\n  meta: [", true},
 		{"cut XML", "", " <Root><Password>private", true},
+		{"cut YAML sequence", "", "- --region\n- west", true},
 		{"alias", "", "source: &pw private\npassword: *pw", false},
 		{"flow alias", "", "x: {source: &pw private, password: *pw}", false},
 		{"merge", "application/yaml", "defaults: &a {value: private}\nx: {<<: *a, name: DB_PASSWORD}", false},
@@ -415,5 +416,73 @@ func TestRedact_AssignmentBeginningWithEquals(t *testing.T) {
 		"export DB_PASSWORD=[REDACTED:credential-field]\npassword == public"
 	if got := redact.New().Redact(input); got != want {
 		t.Errorf("assignments = %q, want %q", got, want)
+	}
+}
+
+func TestRedact_CommandContainers(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{
+		`["bash","-c","declare -a args=(--password private-value); declare -p args","west"]`,
+		`["bash","-c","args=(--token private-value)","west"]`,
+		`note <password>{"a":"private-value"}</password> west`,
+		`run --password {"a":"private-value"} --region west`,
+		`run --password '{"a":"private-value"}' --region west`,
+		`docker run -e DB_PASSWORD='{"a":"private-value"}' --region west`,
+		`run --password={"field":"private-value","token":"private-token"} --region west`,
+		`note <secret>["private-value","public-name"]</secret> west`,
+		`{"message":"run --token {\"x\":\"private-value\"} --region west"}`,
+	} {
+		r := redact.New()
+		got := r.Redact(input)
+		if strings.Contains(got, "private-") || !strings.Contains(got, "west") || r.Redact(got) != got {
+			t.Errorf("Redact(%q) = %q", input, got)
+		}
+	}
+}
+
+func TestRedact_XMLMetadata(t *testing.T) {
+	t.Parallel()
+
+	const doc = "\ufeff" + `<r xmlns:token="urn:list"><token:Name>west</token:Name><Password>private-value</Password></r>`
+	for _, media := range []string{"application/xml", ""} {
+		got := redact.New().RedactBody(doc, media, false)
+		var names struct {
+			Name string `xml:"urn:list Name"`
+		}
+		if err := xml.Unmarshal([]byte(got.Text), &names); err != nil || names.Name != "west" ||
+			strings.Contains(got.Text, "private-value") || !got.Structured {
+			t.Errorf("%q returned %q, err %v", media, got.Text, err)
+		}
+	}
+	for _, doc := range []string{
+		`<root xmlns="https://u:p@example.com"><Name>west</Name></root>`,
+		`<r xmlns:t="https://e.test/?sig=private-value"><t:Name>west</t:Name></r>`,
+		"outside<root/>",
+	} {
+		if got := redact.New().RedactBody(doc, "application/xml", false); !got.Withheld {
+			t.Errorf("unsafe namespace or exterior data = %q", got.Text)
+		}
+	}
+}
+
+func TestRedact_YAMLRewrittenKeys(t *testing.T) {
+	t.Parallel()
+
+	const first = "'--password=private-first': west\n"
+	const second = "'--password=private-second': east\n"
+	const distinct = "'--token=private-second': east\n"
+	r := redact.New()
+	if got := r.RedactBody(first+second, "application/yaml", false); !got.Withheld {
+		t.Fatalf("colliding YAML keys = %q", got.Text)
+	}
+	got := r.RedactBody(first+distinct, "application/yaml", false)
+	var values map[string]string
+	if err := yaml.Unmarshal(
+		[]byte(got.Text),
+		&values,
+	); err != nil || len(values) != 2 ||
+		strings.Contains(got.Text, "private-") {
+		t.Errorf("rewritten mapping = %q (%v)", got.Text, err)
 	}
 }

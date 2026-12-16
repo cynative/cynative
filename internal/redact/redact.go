@@ -110,7 +110,7 @@ func format(contentType string) string {
 }
 
 func (s *scan) unit(text, kind string, depth int, cut bool) string {
-	trim := strings.TrimSpace(text)
+	trim := strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
 	if cut && kind != "" {
 		return unparsed
 	}
@@ -183,14 +183,4 @@ func (r *Redactor) RedactHeader(h http.Header) {
 			}
 		}
 	}
-}
-
-// gated reports whether any pre-gate keyword is present (or there are none).
-func gated(s string, keywords []string) bool {
-	for _, k := range keywords {
-		if strings.Contains(s, k) {
-			return true
-		}
-	}
-	return len(keywords) == 0
 }

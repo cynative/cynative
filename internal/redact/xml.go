@@ -20,7 +20,7 @@ type xmlScan struct {
 // RawToken preserves namespace prefixes. Match the stack explicitly and
 // suppress everything inside sensitive elements, including nested CDATA.
 func (s *scan) xml(text string, depth int, declared bool) string {
-	d := xml.NewDecoder(strings.NewReader(text))
+	d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(text, "\ufeff")))
 	x := xmlScan{scan: s, depth: depth}
 	for {
 		tok, err := d.RawToken()
@@ -85,8 +85,13 @@ func (x *xmlScan) start(t xml.StartElement) {
 	x.out.WriteString("<" + xmlName(t.Name))
 	for _, a := range t.Attr {
 		clean := fieldMask
-		if !credential(a.Name.Local) {
+		// Changing a namespace URI changes the identity of every name using it.
+		namespace := a.Name.Space == "xmlns" || a.Name == (xml.Name{Local: "xmlns"})
+		if namespace || !credential(a.Name.Local) {
 			clean = x.leaf(a.Value, x.depth)
+		}
+		if namespace && clean != a.Value {
+			x.failed = true
 		}
 		x.changed = x.changed || clean != a.Value
 		x.out.WriteString(" " + xmlName(a.Name) + `="`)

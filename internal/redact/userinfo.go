@@ -61,7 +61,12 @@ func maskUserinfo(raw, s string, starts []int) string {
 
 // A lone encoded @ in a path or email address does not imply userinfo.
 func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
-	return starts == nil || strings.Contains(view[j:j+at], ":") || strings.Contains(raw[starts[i]:starts[j]], "%")
+	if starts == nil || strings.Contains(view[j:j+at], ":") {
+		return true
+	}
+	// Decoding a path or cursor can manufacture a second "//".
+	return (i == 0 || strings.ContainsAny(view[i-1:i], ": \t\n\r\"'<")) &&
+		strings.Contains(raw[starts[i]:starts[j]], "%")
 }
 
 // urlStart reports whether the run of slashes s[i:j] starts a URL authority.

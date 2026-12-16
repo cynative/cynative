@@ -70,6 +70,8 @@ expression is masked.
 Modified strings can have different escaping. Rewritten YAML and XML can
 lose comments and formatting. Inputs with YAML aliases or merges are
 withheld because the original scalar could disclose the same credential.
+Cynative also withholds a document when masking would collapse distinct
+YAML keys into one or change an XML namespace URI.
 For shell command arguments, `mvdan.cc/sh/v3/syntax` identifies words without
 running a shell. An ambiguous command with a credential flag is replaced
 with `[REDACTED:opaque-shell-command]`. A changed rendering must be stable on
