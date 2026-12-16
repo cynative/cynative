@@ -35,6 +35,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add("Authorization:\r\n\r\n```text\r\nprivate\r\n```")
 	f.Add("see [docs](%2F%2Fopaque-user%40h.test/x)")
 	f.Add("https://h.test/items?cursor=%2F%2Fb%40c")
+	f.Add("https://h.test/items/%2F%2Fb%3Ac%40d?cursor=%2F%2Fb%3Ac%40d")
+	f.Add("https://h.test/?next=https%3A%2F%2Fu%3Ap%40h.test%2Fx proxy=%2F%2Fu%3Ap%40h.test")
 	f.Add("https%3A%2F%2Fu%40h.test%2Fx %2F%252fu%40e.test %GG %0H")
 	f.Add("\ufeff" + `<r xmlns:token="urn:list"><token:Name>west</token:Name><Password>data</Password></r>`)
 	f.Add(`<r xmlns:t="https://e.test/?sig=private"><t:Name>west</t:Name></r>`)

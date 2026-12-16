@@ -50,6 +50,22 @@ func TestRedact_URLUserinfo(t *testing.T) {
 			"https://h.test/items?cursor=%2F%2Fb%40c",
 			"https://h.test/items?cursor=%2F%2Fb%40c",
 		},
+		"colon in encoded cursor": {
+			"https://h.test/items?cursor=%2F%2Fb%3Ac%40d",
+			"https://h.test/items?cursor=%2F%2Fb%3Ac%40d",
+		},
+		"colon in encoded path": {
+			"https://h.test/items/%2F%2Fb%3Ac%40d",
+			"https://h.test/items/%2F%2Fb%3Ac%40d",
+		},
+		"encoded URL in query": {
+			"https://h.test/?next=https%3A%2F%2Fu%3Ap%40h.test%2Fx",
+			"https://h.test/?next=https%3A%2F%2Fredacted-userinfo@h.test%2Fx",
+		},
+		"encoded scheme relative in assignment": {
+			"proxy=%2F%2Fu%3Ap%40h.test",
+			"proxy=%2F%2Fredacted-userinfo@h.test",
+		},
 		"encoded path":            {"https://h.test/items/%2F%2Fb%40c", "https://h.test/items/%2F%2Fb%40c"},
 		"encoded URL":             {"https%3A%2F%2Fu%40h.test%2Fx", "https%3A%2F%2Fredacted-userinfo@h.test%2Fx"},
 		"scp":                     {"git@github.com:o/r", "git@github.com:o/r"},

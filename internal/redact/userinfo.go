@@ -31,12 +31,10 @@ func maskUserinfo(raw, s string, starts []int) string {
 
 			continue
 		}
-		j := i
-		for j < len(s) && (s[j] == '/' || s[j] == '\\') {
-			j++
-		}
+		j := len(s) - len(strings.TrimLeft(s[i:], "/\\"))
 		end := j
-		for end < len(s) && !authorityStop(s[end]) {
+		// A URL parser drops tab, CR and LF, so they do not end an authority.
+		for end < len(s) && strings.IndexByte("/?#\\ \"<>`", s[end]) < 0 {
 			end++
 		}
 		at := strings.LastIndexByte(s[j:end], '@')
@@ -59,14 +57,20 @@ func maskUserinfo(raw, s string, starts []int) string {
 	return out.String()
 }
 
-// A lone encoded @ in a path or email address does not imply userinfo.
+// Decoding a path or cursor can manufacture a second "//", even before "a:b@c".
 func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
-	if starts == nil || strings.Contains(view[j:j+at], ":") {
+	if starts == nil {
 		return true
 	}
-	// Decoding a path or cursor can manufacture a second "//".
-	return (i == 0 || strings.ContainsAny(view[i-1:i], ":( \t\n\r\"'<")) &&
-		strings.Contains(raw[starts[i]:starts[j]], "%")
+	const boundary = "( \t\n\r\"'<"
+	password := strings.Contains(view[j:j+at], ":")
+	if i == 0 || strings.IndexByte(":"+boundary, view[i-1]) >= 0 {
+		return password || strings.Contains(raw[starts[i]:starts[j]], "%")
+	}
+	// Keep masking assignments such as proxy=//u:p@h outside a URL.
+	// Each lookback stops at or before reaching the preceding slash.
+	prev := strings.LastIndexAny(view[:i], "/\\?#"+boundary)
+	return password && (prev < 0 || strings.IndexByte(boundary, view[prev]) >= 0)
 }
 
 // urlStart reports whether the run of slashes s[i:j] starts a URL authority.
@@ -83,11 +87,6 @@ func urlStart(s string, i, j int) bool {
 		k--
 	}
 	return slices.Contains([]string{"http", "https", "ws", "wss", "ftp", "file"}, strings.ToLower(scheme[k:]))
-}
-
-// authorityStop reports whether c ends an authority. A URL parser drops tab, CR and LF.
-func authorityStop(c byte) bool {
-	return strings.IndexByte("/?#\\ \"<>`", c) >= 0
 }
 
 func schemeByte(c byte) bool {
