@@ -516,3 +516,17 @@ func TestResolveInvocation_RedactsBeforeFencing(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveInvocation_RedactsMarkdownBeforePipedInput(t *testing.T) {
+	t.Parallel()
+
+	const guide = "password:\n```text\nprivate-value\n```\n\n```yaml\nregion: west\n```"
+	got, err := resolveInvocation(invocationInputs{
+		autoApprove: true, printMode: true, arg: "Check this guide", stdinData: guide,
+	})
+	want := "Check this guide\n\n<piped_input>\n" +
+		strings.Replace(guide, "private-value", "[REDACTED:credential-field]", 1) + "\n</piped_input>"
+	if err != nil || got.task != want {
+		t.Errorf("got %q (%v), want %q", got.task, err, want)
+	}
+}

@@ -65,7 +65,7 @@ func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
 		return true
 	}
 	// Decoding a path or cursor can manufacture a second "//".
-	return (i == 0 || strings.ContainsAny(view[i-1:i], ": \t\n\r\"'<")) &&
+	return (i == 0 || strings.ContainsAny(view[i-1:i], ":( \t\n\r\"'<")) &&
 		strings.Contains(raw[starts[i]:starts[j]], "%")
 }
 

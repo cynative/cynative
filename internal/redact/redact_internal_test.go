@@ -51,9 +51,6 @@ func TestFoldKey_MatchesEqualFold(t *testing.T) {
 			}
 		}
 	}
-	if got := foldCounts([]string{"Accept", "ACCEPT", "x-a"}); got[foldKey("accept")] != 2 || got[foldKey("X-A")] != 1 {
-		t.Errorf("foldCounts = %v", got)
-	}
 }
 
 // If a second document cannot be written, the first one must not escape

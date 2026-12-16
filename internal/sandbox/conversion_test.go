@@ -417,7 +417,11 @@ func TestRun_RejectsWithheldStructuredResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := run(t, s, `try { await http_request({}); console.log("unexpected"); } catch(e) { console.log(e.message); }`)
-	if !strings.Contains(got, "withheld") || strings.Contains(got, "unexpected") {
+	if !strings.Contains(
+		got,
+		"tool already ran. Result withheld during redaction. Check the outcome before retrying.",
+	) ||
+		strings.Contains(got, "unexpected") {
 		t.Fatalf("script saw %q", got)
 	}
 }

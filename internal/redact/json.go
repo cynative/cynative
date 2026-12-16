@@ -159,21 +159,20 @@ type objectPolicy struct {
 
 func (s *scan) object(out *edits, fields []*value, depth int, context string) {
 	p := objectPolicy{context: context}
-	var names []string
+	if context == headerEntry || context == headerMap {
+		p.counts = make(map[string]int, len(fields))
+	}
 	for _, f := range fields {
 		p.named = p.named || pairName(f.key, f.text)
 		if strings.EqualFold(f.key, headerMap) {
 			p.headers++
 		}
-		if context == headerEntry || context == headerMap {
-			names = append(names, f.key)
+		if p.counts != nil {
+			p.counts[foldKey(f.key)]++
 			if strings.EqualFold(f.key, "key") {
 				p.key = f.text
 			}
 		}
-	}
-	if len(names) > 0 {
-		p.counts = foldCounts(names)
 	}
 	for _, f := range fields {
 		out.stringToken(&value{start: f.keyStart, end: f.start, text: f.key}, s.inline(f.key))
@@ -238,16 +237,6 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 		shell = shell || shellName.MatchString(w)
 		command = command || shell && commandOption.MatchString(w)
 	}
-}
-
-// foldCounts counts names by foldKey, so a member's count is one lookup rather than a scan of every name.
-func foldCounts(names []string) map[string]int {
-	freq := make(map[string]int, len(names))
-	for _, k := range names {
-		freq[foldKey(k)]++
-	}
-
-	return freq
 }
 
 // foldKey maps s to one spelling per [strings.EqualFold] class: each rune becomes the least rune of

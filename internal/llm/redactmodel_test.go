@@ -257,6 +257,8 @@ steps:
 	const piped = "check workflow\n\n<piped_input>\n" + workflow + "\n</piped_input>" + notice
 	const data = `{"password":"synthetic","nextPageToken":"next&more"}`
 	const safe = `{"password":"[REDACTED:credential-field]","nextPageToken":"next&more"}`
+	const doc = "password:\n```text\nsynthetic\n```\n\n```yaml\nregion: west\n```"
+	const filtered = "password:\n```text\n[REDACTED:credential-field]\n```\n\n```yaml\nregion: west\n```"
 	inner := &captureModel{}
 	m := llm.NewRedactingChatModel(inner, redact.New())
 	output := toolcall.WrapUntrusted("http_request", header+workflow)
@@ -264,6 +266,7 @@ steps:
 		schema.ToolMessage(output, "tool"),
 		schema.UserMessage(piped),
 		schema.ToolMessage(toolcall.WrapUntrusted("code_execution", data), "script"),
+		schema.ToolMessage(toolcall.WrapUntrusted("http_request", header+doc), "guide"),
 		schema.UserMessage("check " + ghToken() + "\n\n<piped_input>\n" + data + "\n</piped_input>"),
 	}
 	if _, err := m.Generate(t.Context(), in, nil); err != nil {
@@ -271,6 +274,7 @@ steps:
 	}
 	for i, want := range []string{
 		output, piped, toolcall.WrapUntrusted("code_execution", safe),
+		toolcall.WrapUntrusted("http_request", header+filtered),
 		"check [REDACTED:github-token]\n\n<piped_input>\n" + safe + "\n</piped_input>",
 	} {
 		got := inner.last[i].Text()

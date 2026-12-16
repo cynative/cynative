@@ -486,3 +486,23 @@ func TestRedact_YAMLRewrittenKeys(t *testing.T) {
 		t.Errorf("rewritten mapping = %q (%v)", got.Text, err)
 	}
 }
+
+func TestRedact_MarkdownCredentialBlock(t *testing.T) {
+	t.Parallel()
+
+	const example = "```text\nprivate-value\n```\n"
+	const independent = "## Region\n```yaml\nregion: west\n```\n"
+	for _, label := range []string{
+		"password:\n", "  'API_KEY': \n\n", "- name: DB_PASSWORD\n  value:\n", "Authorization:\n", "API_TOKEN=\n",
+	} {
+		for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+			if got := r.Redact(label + example); strings.Contains(got, "private-value") {
+				t.Errorf("unmasked fenced value in %q", got)
+			}
+			got := r.Redact(label + example + independent)
+			if strings.Contains(got, "private-value") || !strings.Contains(got, independent) || r.Redact(got) != got {
+				t.Errorf("label %q returned %q", label, got)
+			}
+		}
+	}
+}

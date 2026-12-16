@@ -144,14 +144,19 @@ XML or YAML response can lose the field that identifies a credential.
 Cynative withholds such documents, including documents that outgrow the
 limit during redaction. Ordinary text can still return a clipped prefix.
 
-- With `reason` set to `cut`, request a smaller page or raise
-  `max_response_body_size` within the [limits](#limits).
-- With `reason` set to `parse`, Cynative could not safely process the
-  response. Check the format or request a smaller set of fields.
+For a repeatable read, use `reason` to decide what to change.
+
+- With `cut`, request a smaller page or raise `max_response_body_size`
+  within the [limits](#limits).
+- With `parse`, Cynative could not safely process the document. Check
+  the format or request a smaller set of fields.
 
 If the complete response object exceeds the sandbox redaction limits,
-the promise rejects with `structured tool result withheld during redaction`.
-Request fewer items or fields in that case.
+the promise rejects with `tool already ran. Result withheld during redaction.
+Check the outcome before retrying.` The script may have no HTTP status
+even though the server received the request. Before repeating a write,
+check the corresponding audit record for a status and read the current
+resource state to confirm whether the change took effect.
 
 Direct HTTP output reports the same reasons next to its truncation notice.
 It displays the decoded body without chunk sizes and labels sanitized
@@ -159,6 +164,16 @@ trailers with a `Trailer-` prefix, for example `Trailer-X-Report`.
 A complete response can contain redaction markers in individual values.
 Preserve those markers when handling the result. See the
 [threat model](project/threat-model.md) for the limits of detection.
+
+Kubernetes `api_reference` lookups have an additional constraint. The
+redactor inspects the entire OpenAPI document, including the contents of
+`components.schemas`, before the reference reader can skip those schemas.
+A document under the 10 MiB read limit can still exceed 262,144 nodes.
+In that case the lookup reports that the metadata could not be processed
+safely and leaves the cache unchanged. Increasing the response byte limit
+or selecting another operation from the same group and version still reads
+the same document. Use documentation for that cluster version or retry
+when the served document changes.
 
 ### Download redirects
 

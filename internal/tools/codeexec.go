@@ -506,7 +506,8 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"or await Promise.all([...]) for a small fixed set.\n" +
 	"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 	"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
-	"For size limits, raise max_response_body_size (default 32768, max 10485760 bytes) or request fewer items. " +
+	"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+	"A withheld response can follow a completed write. Verify its outcome before retrying. " +
 	"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 	cliCodeRedirect +
 	"- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +

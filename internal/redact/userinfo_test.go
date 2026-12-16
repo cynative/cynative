@@ -41,6 +41,11 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		},
 		"at in path query fragment": {"https://h.test/a@b?c=d@e#f@g", "https://h.test/a@b?c=d@e#f@g"},
 		"percent at only":           {"https://h.test%40x/y", "https://h.test%40x/y"},
+		"encoded Markdown link": {
+			"see [docs](%2F%2Fopaque-user%40h.test/x)",
+			"see [docs](%2F%2Fredacted-userinfo@h.test/x)",
+		},
+		"parenthesized URL": {"(%2F%2Fopaque-user%40h.test/x)", "(%2F%2Fredacted-userinfo@h.test/x)"},
 		"encoded cursor": {
 			"https://h.test/items?cursor=%2F%2Fb%40c",
 			"https://h.test/items?cursor=%2F%2Fb%40c",

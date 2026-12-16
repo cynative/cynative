@@ -150,7 +150,7 @@ func (s *scan) unit(text, kind string, depth int, cut bool) string {
 	} else if yamlCandidate(text) {
 		return s.yaml(text, depth, false, cut)
 	}
-	return s.text(text, depth)
+	return s.fallback(text, depth, false)
 }
 
 // leaf recurses only into possible documents. Ordinary strings and cursors
@@ -161,7 +161,7 @@ func (s *scan) leaf(v string, depth int) string {
 	if joined && credentialFlag(name, joined) && !strings.ContainsAny(v, "\r\n") {
 		return name + "=" + fieldMask
 	}
-	if knownMask(v) || !strings.ContainsAny(v, `[{<"`) && !yamlCandidate(v) {
+	if knownMask(v) || !strings.ContainsAny(v, `[{<"`) && !strings.Contains(v, "```") && !yamlCandidate(v) {
 		return s.flat(v)
 	}
 	if depth == 0 {

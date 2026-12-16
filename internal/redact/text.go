@@ -11,16 +11,25 @@ import (
 
 // A Markdown guide can contain several valid examples while being neither
 // valid YAML nor XML itself. Process each fenced block as a separate input.
-var codeBlock = regexp.MustCompile("(?ms)^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$")
+var (
+	codeBlock  = regexp.MustCompile("(?ms)^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$")
+	blockLabel = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
+)
 
 func (s *scan) fallback(text string, depth int, risky bool) string {
 	if depth > 0 && strings.Contains(text, "```") {
 		var out strings.Builder
 		kept := 0
 		for _, block := range codeBlock.FindAllStringSubmatchIndex(text, -1) {
-			out.WriteString(s.unit(text[kept:block[0]], "", depth-1, false))
+			prefix, body := text[kept:block[0]], text[block[2]:block[3]]
+			// A label immediately before a fence owns the entire block.
+			if label := blockLabel.FindStringSubmatch(prefix); label != nil &&
+				(yamlCredential(label[1]) || strings.EqualFold(label[1], "value")) {
+				body = fieldMask + "\n"
+			}
+			out.WriteString(s.unit(prefix, "", depth-1, false))
 			out.WriteString(text[block[0]:block[2]])
-			out.WriteString(s.unit(text[block[2]:block[3]], "", depth-1, false))
+			out.WriteString(s.unit(body, "", depth-1, false))
 			out.WriteString(text[block[3]:block[1]])
 			kept = block[1]
 		}

@@ -158,7 +158,9 @@ func (s *Sandbox) runWorker(
 	} else if clean != result && !json.Valid([]byte(clean)) && json.Valid([]byte(result)) {
 		// A withheld envelope must reject the promise. Resolving a string
 		// would silently discard the status and truncation fields.
-		err = sanitizedError{msg: "structured tool result withheld during redaction"}
+		err = sanitizedError{
+			msg: "tool already ran. Result withheld during redaction. Check the outcome before retrying.",
+		}
 	}
 
 	settle := func() error {

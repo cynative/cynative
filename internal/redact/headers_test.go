@@ -159,6 +159,11 @@ func TestRedact_HeaderEntries(t *testing.T) {
 				`"],"accept":"` + m + `","X-Trace":["d"]}}`,
 		},
 		{
+			"duplicates use Unicode case folding while unrelated values survive",
+			`{"headers":{"X-K":"first","x-K":"second","Accept":"application/json"}}`,
+			`{"headers":{"X-K":"` + m + `","x-K":"` + m + `","Accept":"application/json"}}`,
+		},
+		{
 			"strings Go cannot bind as a header value",
 			`{"headers":[{"key":"Accept","value":{"x":"opaque-a"},"extra":"opaque-b"},"opaque-c",[{"y":"opaque-d"}],` +
 				`{"key":"A","value":"opaque-e","headers":[{"key":"B","value":"opaque-f"}]}],"h":{"headers":"opaque-g"}}`,

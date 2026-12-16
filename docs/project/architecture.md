@@ -80,7 +80,15 @@ recognizable tokens also covers metadata such as XML names and YAML anchors.
 
 When a guide containing fenced examples fails to parse as a single YAML
 or XML document, the text fallback can inspect the examples separately.
+A credential label immediately before a Markdown fence masks the whole
+example. Subsequent examples are still processed independently.
 An explicitly declared document must still parse in its stated format.
+
+For Kubernetes `api_reference` the transport checks every node in the
+OpenAPI document, even below `components.schemas` where the Kubernetes
+scanner stops counting elements. A redaction refusal ends that lookup
+before distillation. It does not trigger the retry for a stale hash.
+See [response handling](../mcp.md#reading-redacted-responses) for recovery.
 
 The [threat model](threat-model.md) describes the limits of these checks.
 The [original design](redaction-design.md) records the earlier proposal.

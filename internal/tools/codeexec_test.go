@@ -32,7 +32,8 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
 		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
-		"For size limits, raise max_response_body_size (default 32768, max 10485760 bytes) or request fewer items. " +
+		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+		"A withheld response can follow a completed write. Verify its outcome before retrying. " +
 		"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 		"Redirects are not followed; a 3xx resolves normally. Follow headers.Location[0] with a new http_request " +
 		"if the target host is authorized. An eligible signed Location is a handle that http_request accepts as " +
@@ -68,7 +69,8 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
 		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
-		"For size limits, raise max_response_body_size (default 32768, max 10485760 bytes) or request fewer items. " +
+		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+		"A withheld response can follow a completed write. Verify its outcome before retrying. " +
 		"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 		"Redirects are not followed. An eligible signed Location is returned as a placeholder. The exact URL " +
 		"appears in the fenced reply's Signed download URLs list. A placeholder can be passed to http_request " +
