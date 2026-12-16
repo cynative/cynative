@@ -51,6 +51,12 @@ func FuzzRedact(f *testing.F) {
 	f.Add("- --region\n- west")
 	f.Add("HTTP/1.1 200 OK\r\nSet-Cookie: s\r\n\r\npermissions:\n  id-token: write\n")
 	f.Add("DB_PASSWORD==private\npassword == public")
+	f.Add("export PASSWORD=private; echo ok\nPASSWORD=$VAR # keep\nexport API_TOKEN=$VAR # keep")
+	f.Add(`app --password='${{ secrets.DB_PASSWORD }}' --token=${{ x }}tail --password # keep`)
+	f.Add(`app --password=${{ format('}}', x) }}tail --api-key "$KEY"`)
+	f.Add(`app --password=${{ unfinished private`)
+	f.Add(`app --token --password='not closed`)
+	f.Add(`"--password","multiple words"`)
 	f.Add("use `Bearer <token>`\n```yaml\nkey: API_KEY\nvalue: data\n```\npublic")
 	f.Add("<p>text</p>\n```yaml\npassword: private\n```\n")
 	f.Add("# guide\n```yaml\npassword: |\n  example\n")
@@ -79,6 +85,10 @@ func FuzzRedact(f *testing.F) {
 	f.Add("['--password', 'hidden', '--region', 'west']")
 	f.Add("nextPageToken: west\nservice-token: hidden")
 	f.Add(`{"url":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture"}`)
+	f.Add(`{"url":"https://codeload.github.com/o\u0020https://codeload．github.com/o?zzq=a\nsecretTAIL"}`)
+	f.Add(`{"""codeload.github.com?\""codeload．github.com%3F\"codeload.github.com\\u003fQZ6X0Q`)
+	f.Add(` [redacted Location data]?zzq=x ½ｃodeload.github.com/o?zzq=y ℀ｃodeload.github.com/o#z`)
+	f.Add(`https://other.example//codeload.github.com/r?cursor=keep https://ｃodeload.github.com.example/o?p=q`)
 	f.Add(`{"https://example.test/?sig=value":"west"}`)
 	f.Add("name: DB_PASSWORD value: hidden")
 	f.Add("- --password\n- hidden\nx: ignored")
@@ -204,6 +214,7 @@ func FuzzRedact(f *testing.F) {
 
 	r := redact.New()
 	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
+	audit := redact.NewAuditText(auth.IsSignedRedirectHost)
 	f.Fuzz(func(t *testing.T, s string) {
 		got := r.Redact(s)
 		valid := json.Valid([]byte(s))
@@ -229,6 +240,10 @@ func FuzzRedact(f *testing.F) {
 		}
 		if again := mcp.Redact(got); again != got {
 			t.Fatalf("MCP Redact is not idempotent: first=%q second=%q", got, again)
+		}
+		got = audit(s)
+		if again := audit(got); again != got || valid && got != withheldUnit && !json.Valid([]byte(got)) {
+			t.Fatalf("invalid or unstable audit text: first=%q second=%q", got, again)
 		}
 	})
 }

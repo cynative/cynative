@@ -108,7 +108,7 @@ func joinTask(arg, stdin string, truncated, hasAgent bool) string {
 // no usable approval terminal and no --auto-approve, is a fail-closed error.
 func resolveInvocation(in invocationInputs) (resolvedRun, error) {
 	interactive := !in.printMode && in.stdinIsTTY
-	r := redact.New()
+	r := redact.NewSignedText(auth.IsSignedRedirectHost)
 	task := joinTask(r.Redact(in.arg), r.RedactUnit(in.stdinData, in.stdinTruncated), in.stdinTruncated, in.hasAgent)
 
 	if !interactive && task == "" && !in.hasAgent {
@@ -351,7 +351,7 @@ func (d *deps) runResearch(ctx context.Context, req runRequest, cfg config.Confi
 	var llmShown bool
 
 	a := d.newAgent(ctx, agent.Config{
-		Model:            llm.NewRedactingChatModel(cm, redact.New()),
+		Model:            llm.NewRedactingChatModel(cm, redact.NewSignedText(auth.IsSignedRedirectHost)),
 		Cfg:              cfg,
 		Tools:            toolSet,
 		Providers:        providers,
@@ -684,7 +684,7 @@ func (d *deps) interactiveLoop(
 		}
 
 		respBefore := acc.Snapshot().Responses
-		err := a.Run(ctx, redact.New().Redact(input), d.out)
+		err := a.Run(ctx, redact.NewSignedText(auth.IsSignedRedirectHost).Redact(input), d.out)
 		d.ui.RenderFooter(acc.TurnSnapshot(), "turn")
 		if err == nil {
 			established = true

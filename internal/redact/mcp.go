@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
@@ -15,13 +16,20 @@ func NewMCP(isSignedHost func(string) bool) *Redactor {
 	return &Redactor{signed: isSignedHost, wholeURL: true}
 }
 
-// NewAuditText uses the signed text policy on decoded leaves before token
-// substitution, so a substitution cannot hide the URL from the signed scan.
-func NewAuditText(isSignedHost func(string) bool) func(string) string {
-	return (&Redactor{signed: isSignedHost}).Redact
+// NewSignedText filters signed links while preserving labels in prose.
+func NewSignedText(isSignedHost func(string) bool) *Redactor {
+	return &Redactor{signed: isSignedHost}
 }
 
-const signedLocationMarker = " [redacted Location data]"
+// NewAuditText applies the same policy as the CLI response and model filters.
+func NewAuditText(isSignedHost func(string) bool) func(string) string {
+	return NewSignedText(isSignedHost).Redact
+}
+
+const (
+	locationLabel        = "[redacted Location data]"
+	signedLocationMarker = " " + locationLabel
+)
 
 // signedURLCut returns the cut for a whole value that reads as one URL on a
 // signed host, with or without a scheme. It reads the value the way WHATWG
@@ -81,7 +89,14 @@ func schemeEnd(s string) int {
 	return len(urlScheme.FindString(s))
 }
 
-var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+var (
+	urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	// Malformed and nested snippets can carry a literal JSON escape even
+	// after the enclosing string has been decoded. Cut before its backslashes.
+	queryStart  = regexp.MustCompile(`[?#]|\\+u00(?:3[fF]|23)`)
+	markerQuery = regexp.MustCompile(regexp.QuoteMeta(locationLabel) +
+		`(?:` + queryStart.String() + `|%3[fF]|%23)[^\x00-\x20"<>\x7f]*`)
+)
 
 // signedAuthorityCut reads s as slashes, an authority and the rest. It returns
 // the first '?' or '#' after a signed host, and "/" when no path precedes it.
@@ -113,8 +128,8 @@ func signedAuthorityCut(s string, isSignedHost func(string) bool) (int, string) 
 }
 
 func redactSignedLocation(s string, isSignedHost func(string) bool) string {
-	if !strings.ContainsAny(s, "%?#") {
-		return s
+	if strings.Contains(s, locationLabel) {
+		s = markerQuery.ReplaceAllString(s, locationLabel)
 	}
 
 	var out strings.Builder
@@ -158,7 +173,7 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	var starts []int
 	if strings.Contains(s, "%") {
 		normalized, starts = normalizeEscapes(s, "")
-	} else if !strings.ContainsAny(s, "?#") {
+	} else if !strings.ContainsAny(s, "?#\\") {
 		// Without escapes or a literal delimiter, there is nothing to cut.
 		return -1, ""
 	}
@@ -167,11 +182,11 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	if hostEnd < 0 {
 		return -1, ""
 	}
-	suffix := strings.IndexAny(normalized[hostEnd:], "?#")
-	if suffix < 0 {
+	suffix := queryStart.FindStringIndex(normalized[hostEnd:])
+	if suffix == nil {
 		return -1, ""
 	}
-	cut := hostEnd + suffix
+	cut := hostEnd + suffix[0]
 	root := ""
 	if port := strings.TrimLeft(strings.TrimPrefix(normalized[hostEnd:cut], ":"), "0123456789"); port == "" {
 		root = "/"
@@ -217,6 +232,10 @@ func normalizeEscapes(s, drop string) (string, []int) {
 // signedHostEnd returns the end of the first matching run. A delimiter after
 // any later matching run also follows this one.
 func signedHostEnd(s string, isSignedHost func(string) bool) int {
+	// A double slash in the path of an existing URL can precede a resource
+	// named like a host. Keep that URL's cursor. A new scheme still counts.
+	authority := strings.Index(s, "://")
+	query := strings.IndexAny(s, "?#")
 	for at := 0; at < len(s); {
 		if !hostRunByte(s[at]) {
 			at++
@@ -225,6 +244,10 @@ func signedHostEnd(s string, isSignedHost func(string) bool) int {
 		start := at
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
+		}
+		if authority >= 0 && start > authority+len("://") && (query < 0 || start < query) &&
+			strings.HasSuffix(s[:start], "//") && hostRunByte(s[start-len("://")]) {
+			continue
 		}
 		if signedName(s[start:at], isSignedHost) {
 			return at
@@ -241,8 +264,21 @@ func hostRunByte(c byte) bool {
 
 // signedName also checks the ASCII hostname a browser can derive from Unicode.
 func signedName(name string, match func(string) bool) bool {
-	if !allBytes(name, func(c byte) bool { return c < utf8.RuneSelf }) {
-		name, _ = idna.Lookup.ToASCII(name)
+	if allBytes(name, func(c byte) bool { return c < utf8.RuneSelf }) {
+		return match(strings.TrimSuffix(strings.ToLower(name), "."))
 	}
-	return match(strings.TrimSuffix(strings.ToLower(name), "."))
+	ascii, _ := idna.Lookup.ToASCII(name)
+	if match(strings.TrimSuffix(ascii, ".")) {
+		return true
+	}
+	// A compatibility symbol such as ℀ or ½ can map to several characters
+	// including a separator. Never join part of it to the following hostname.
+	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
+		return unicode.IsSymbol(r) || unicode.Is(unicode.No, r)
+	}) {
+		if part != name && signedName(part, match) {
+			return true
+		}
+	}
+	return false
 }

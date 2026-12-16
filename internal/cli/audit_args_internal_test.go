@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/config"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
 )
@@ -180,6 +181,39 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 				t.Errorf("reply = %q, want it to keep %s", reply, tc.keep)
 			}
 		})
+	}
+}
+
+// Exercise each boundary with the original input. The response filter must
+// not be able to hide a missing redactor on the audit or model path.
+func TestResearch_SignedURLsAndWorkflowReferences(t *testing.T) {
+	t.Parallel()
+
+	const command = `"run":"app --password='${{ secrets.DB_PASSWORD }}' keep"`
+	const raw = `{"one":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture",` +
+		`"two":"https://codeload.github.com/o\u0020https://codeload．github.com/o?zzq=a\nsecretTAIL",` +
+		`"literal":"app --password=${{ x }}fixture keep",` + command + `}`
+	const safe = `{"one":"https://codeload．github.com/o [redacted Location data]",` +
+		`"two":"https://codeload.github.com/o https://codeload．github.com/o [redacted Location data]",` +
+		`"literal":"app --password=[REDACTED:credential-field] keep",` + command + `}`
+	const header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+	record, _ := sinkResult(t, resultTool{out: header + raw})
+	if record.Result != header+safe {
+		t.Errorf("audit result = %q, want %q", record.Result, header+safe)
+	}
+	var delivered string
+	d := testDeps()
+	d.newChatModel = func(context.Context, config.Config, func(schema.Usage)) (chatModel, error) {
+		return transcriptModel(func(msgs []*schema.Message) *schema.Message {
+			delivered = msgs[len(msgs)-1].Text()
+			return assistantMsg("done")
+		}), nil
+	}
+	if err := d.runResearch(t.Context(), taskReq(raw), validCfg(), researchFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if delivered != safe {
+		t.Errorf("model input = %q, want %q", delivered, safe)
 	}
 }
 

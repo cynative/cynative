@@ -499,8 +499,11 @@ func TestResolveInvocation_RedactsBeforeFencing(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []bool{false, true} {
 		in := invocationInputs{
-			autoApprove: true, printMode: true, stdinTruncated: cut,
-			arg: `inspect {"password":"private-arg","region":"west"}`, stdinData: "value: private-input\n",
+			autoApprove:    true,
+			printMode:      true,
+			stdinTruncated: cut,
+			arg:            `inspect {"password":"private-arg","region":"west","url":"https://codeload．github.com/o?q=private-url"}`,
+			stdinData:      "value: private-input\n",
 		}
 		want := "DB_PASSWORD"
 		if cut {

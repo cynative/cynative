@@ -67,6 +67,20 @@ levels and standalone references to secrets and step outputs in `env`,
 `with` and `secrets`. A credential field with a literal or a fallback
 expression is masked.
 
+For registered signed download hosts, the CLI and MCP remove the query
+and fragment even when the hostname uses a Unicode spelling. A JSON
+string containing a signed URL and escaped whitespace can lose its entire
+query and the text following it. Ordinary prose keeps labels separated
+from a URL by a space. Authorized redirects still use the transport's
+handles and the MCP signed download list.
+
+In workflow commands, a complete reference such as
+`--password='${{ secrets.DB_PASSWORD }}'` stays readable. GitHub evaluates
+the reference before shell quoting. A shell variable such as `$PASSWORD`
+can also survive on its own or in double quotes. Single quotes make that
+shell variable literal. A value that mixes a reference with literal text
+is masked as a whole.
+
 Modified strings can have different escaping. Rewritten YAML and XML can
 lose comments and formatting. Inputs with YAML aliases or merges are
 withheld because the original scalar could disclose the same credential.

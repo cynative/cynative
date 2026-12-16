@@ -7,12 +7,21 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+// GitHub evaluates an expression before shell quoting. Its single-quoted
+// strings can contain a literal }}. An unfinished expression owns the line.
+const (
+	workflowExpr = `\$\{\{(?:(?:[^'}\r\n]|'[^'\r\n]*')*\}\}|[^\r\n]*)`
+	shellWord    = `(?:` + workflowExpr + `|[^$ \t\r\n;|&'"\\]+|\$|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
+)
+
 var (
 	shellName     = regexp.MustCompile(`^(?:.*/)?(?:sh|bash|ash|zsh|ksh|dash)$`)
 	commandOption = regexp.MustCompile(`^-[a-zA-Z]*c[a-zA-Z]*$`)
 	commandFlag   = regexp.MustCompile(`(?i)` + flagArg + `(?:\s|=|$)`)
 	flatFlag      = regexp.MustCompile(`(?i)(` + flagArg + `)(?:[ \t]+|(?:\\?")?=|"\s*,\s*")`)
 	flatWord      = regexp.MustCompile(`^` + shellWord)
+	quotedArg     = regexp.MustCompile(`^(?:[^"\\\r\n]|\\.)*`)
+	variable      = regexp.MustCompile(`^\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})$`)
 )
 
 // A bare --no-* switch consumes no value. An explicitly attached
@@ -20,6 +29,36 @@ var (
 func credentialFlag(name string, joined bool) bool {
 	return flag.MatchString(name) && (joined || !strings.HasPrefix(name, "--no-")) &&
 		!cursor.MatchString(strings.TrimPrefix(name, "--"))
+}
+
+// A shell variable in single quotes is literal. Only a complete reference
+// may survive, so an attached prefix, suffix or fallback is always masked.
+func shellReference(word string) bool {
+	if !strings.Contains(word, "$") {
+		return false
+	}
+	single := word[0] == '\''
+	if (single || word[0] == '"') && word[len(word)-1] == word[0] {
+		word = word[1 : len(word)-1]
+	}
+	return secretReference.MatchString(word) || !single && variable.MatchString(word)
+}
+
+func flagValue(text string, start int) string {
+	rest := text[start:]
+	switch text[start-1] {
+	case '"': // The opening quote in a "--flag","value" pair.
+		return quotedArg.FindString(rest)
+	case ' ', '\t':
+		if strings.HasPrefix(rest, "#") {
+			return ""
+		}
+	}
+	word := flatWord.FindString(rest)
+	if word == "" && rest != "" && strings.ContainsAny(rest[:1], `'"\`) {
+		word, _, _ = strings.Cut(rest, "\n")
+	}
+	return word
 }
 
 // Match flags independently. A flag can itself be the preceding flag's
@@ -34,13 +73,8 @@ func flatFlags(text string) string {
 			!credentialFlag(text[m[2]:m[3]], text[m[1]-1] == '=') || m[1] < out.kept {
 			continue
 		}
-		start := m[1]
-		v := flatWord.FindString(text[start:])
-		if v == "" && start < len(text) && strings.ContainsAny(text[start:start+1], `'"\`) {
-			v, _, _ = strings.Cut(text[start:], "\n")
-		}
-		if v != "" {
-			out.replace(start, start+len(v), fieldMask)
+		if v := flagValue(text, m[1]); v != "" && !shellReference(v) {
+			out.replace(m[1], m[1]+len(v), fieldMask)
 		}
 	}
 	return out.result()

@@ -289,7 +289,7 @@ func encode(v any) string {
 
 // capped bounds the output: text fields first, then progressively less of the reference, then a minimal answer.
 func capped(out referenceOutput) string {
-	r := redact.New()
+	r := redact.NewSignedText(auth.IsSignedRedirectHost)
 	// A candidate has to fit both before and after masking. Never return
 	// an oversized candidate just because there is no reference to prune.
 	render := func() string {

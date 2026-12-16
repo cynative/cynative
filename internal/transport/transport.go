@@ -106,7 +106,7 @@ func NewClient(opts ...Option) *Client {
 	c := &Client{
 		systemCertPool: x509.SystemCertPool,
 		readAll:        io.ReadAll,
-		redactor:       redact.New(),
+		redactor:       redact.NewSignedText(auth.IsSignedRedirectHost),
 		egress:         auth.NoProxy(),
 		redirectCheck:  auth.WithRedirectCheck,
 	}

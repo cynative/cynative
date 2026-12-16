@@ -170,10 +170,8 @@ func (s *scan) fragment(prefix, text string, depth int) (int, string) {
 	return v.end, out.result()
 }
 
-const shellWord = `(?:[^ \t\n;|&'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
-
 const (
-	envKey    = `[ \t][\w.][\w.-]*(?:` + suffix + `|token)=`
+	envKey    = `[ \t;](?:[\w.][\w.-]*)?(?:` + suffix + `|token)=`
 	quotedKey = `\\?["'](?:` + keyEnd + `)\\?["']`
 )
 
@@ -191,7 +189,7 @@ var (
 		`(?im)^([ \t]*(?:export[ \t]+|-[ \t]+)?[\w.-]*(?:` + suffix + `|token)[ \t]*[:=][ \t]*)([^\r\n]+)`,
 	)
 
-	assignment = regexp.MustCompile(`(?i)(` + envKey + `)(` + shellWord + `)`)
+	assignment = regexp.MustCompile(`(?i)` + envKey + shellWord)
 	queryPair  = regexp.MustCompile(`[?&][^?&=#"\s]+=[^&"\s]+`)
 	headerLine = regexp.MustCompile(`(?im)^([ \t]*([a-z0-9_-]+)[ \t]*:[ \t]*)([^\r\n]+)`)
 	authHeader = regexp.MustCompile(`(?i)(?:-H\s*|--header(?:\s+|=))["']?([\w-]+)\s*:\s*[^"'\r\n]*`)
@@ -216,7 +214,7 @@ func (r *Redactor) tokens(text string) string {
 	if strings.ContainsAny(text, "@%") {
 		text = userinfo(text)
 	}
-	if r.signed != nil && strings.ContainsAny(text, "?#%") {
+	if r.signed != nil && strings.ContainsAny(text, "?#%\\") {
 		if r.wholeURL {
 			if cut, root := signedURLCut(text, r.signed); cut >= 0 {
 				text = text[:cut] + root + signedLocationMarker
@@ -245,7 +243,13 @@ func (r *Redactor) inline(text string) string {
 		text = queryPair.ReplaceAllStringFunc(text, maskQuery)
 		text = signature.ReplaceAllString(text, "${1}"+placeholder("signed-url-signature"))
 		text = sessionToken.ReplaceAllString(text, "${1}"+placeholder("aws-session-token"))
-		text = assignment.ReplaceAllString(text, "${1}"+fieldMask)
+		text = assignment.ReplaceAllStringFunc(text, func(pair string) string {
+			key, word, _ := strings.Cut(pair, "=")
+			if shellReference(word) {
+				return pair
+			}
+			return key + "=" + fieldMask
+		})
 	}
 	if strings.Contains(text, "<") {
 		text = xmlField.ReplaceAllString(text, "${1}"+fieldMask+"${2}")
@@ -275,19 +279,35 @@ func maskLines(text string) string {
 		})
 	}
 	if strings.ContainsAny(text, "=:") {
-		text = lineField.ReplaceAllStringFunc(text, func(line string) string {
-			m := lineField.FindStringSubmatch(line)
-			// KEY==value assigns a value starting with '='. Only the
-			// spaced comparison KEY == value is unambiguous here.
-			comparison := strings.HasSuffix(m[1], " =") && strings.HasPrefix(m[2], "= ")
-			if knownMask(m[2]) || m[2] == placeholder("aws-session-token") || comparison ||
-				strings.HasPrefix(strings.TrimSpace(m[1]), "--") {
-				return line
-			}
-			return m[1] + fieldMask
-		})
+		text = lineField.ReplaceAllStringFunc(text, maskFieldLine)
 	}
 	return text
+}
+
+func maskFieldLine(line string) string {
+	m := lineField.FindStringSubmatch(line)
+	prefix, value := m[1], m[2]
+	// KEY==value assigns a value starting with '='. Only the spaced
+	// comparison KEY == value is unambiguous here.
+	comparison := strings.HasSuffix(prefix, " =") && strings.HasPrefix(value, "= ")
+	if knownMask(value) || value == placeholder("aws-session-token") || comparison ||
+		strings.HasPrefix(strings.TrimSpace(prefix), "--") {
+		return line
+	}
+	if strings.HasSuffix(prefix, "=") {
+		word := flatWord.FindString(value)
+		tail := value[len(word):]
+		// Only an explicit export makes a semicolon a shell separator.
+		separate := strings.HasPrefix(tail, ";") && strings.EqualFold(strings.Fields(prefix)[0], "export")
+		rest := strings.TrimSpace(tail)
+		if shellReference(word) && (separate || rest == "" || strings.HasPrefix(rest, "#")) {
+			return line
+		}
+		if separate {
+			return prefix + fieldMask + tail
+		}
+	}
+	return prefix + fieldMask
 }
 
 // Decode the name alone. Preserve the URL's original path, separators,

@@ -15,6 +15,7 @@ import (
 	"github.com/invopop/jsonschema"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 	"github.com/cynative/cynative/internal/schema"
@@ -125,12 +126,12 @@ func newCodeExecutionToolFor(
 	r *redact.Redactor,
 	opts ...codeExecOption,
 ) (schema.InvokableTool, error) {
+	if surface == SurfaceCLI {
+		r = redact.NewSignedText(auth.IsSignedRedirectHost)
+	}
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
-			if surface == SurfaceMCP {
-				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
-			}
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactUnit)
+			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
 		},
 		newID: uuid.NewString,
 	}

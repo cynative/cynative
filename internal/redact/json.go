@@ -119,6 +119,13 @@ func (e *edits) stringToken(v *value, clean string) {
 // The original spelling can have a match beginning inside a Unicode
 // escape. Withhold an ambiguous string rather than cutting a token in half.
 func (s *scan) jsonString(raw, v string, depth int) string {
+	// Escaped whitespace can split a single signed URL into multiple prose
+	// fragments. Resolve the whole decoded URL before placing any markers.
+	if s.signed != nil && (strings.Contains(raw, `\u0020`) || strings.ContainsAny(v, "\t\r\n")) {
+		if cut, root := signedURLCut(v, s.signed); cut >= 0 {
+			return s.leaf(v[:cut]+root+signedLocationMarker, depth)
+		}
+	}
 	clean := s.leaf(v, depth)
 	if strings.Contains(raw, `\`) && clean == v && s.tokens(raw) != raw {
 		return unparsed

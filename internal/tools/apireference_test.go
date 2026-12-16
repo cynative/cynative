@@ -709,8 +709,12 @@ func TestAPIReference_RedactsBeforeCapping(t *testing.T) {
 			apiref.MaxReason,
 		) + `","name":"DB_PASSWORD"}`,
 		Reference: &apiref.Reference{
-			Connector: "aws", Service: "svc", Operation: "Op", Method: "GET", Endpoint: "https://svc.amazonaws.com",
-			Summary: `{"password":"private-summary","region":"west"}`,
+			Connector: "aws",
+			Service:   "svc",
+			Operation: "Op",
+			Method:    "GET",
+			Endpoint:  "https://svc.amazonaws.com",
+			Summary:   `{"password":"private-summary","region":"west","url":"https://codeload．github.com/o?q=private-url"}`,
 		},
 	}}
 	got, out, _ := runRef(t, []auth.Provider{p}, `{"connector":"aws","operation":"Op"}`)

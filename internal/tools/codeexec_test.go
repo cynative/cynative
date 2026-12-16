@@ -114,9 +114,9 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 func TestCodeExecution_ToolResultSignedURLRedacted(t *testing.T) {
 	t.Parallel()
 
-	const base = "https://codeload.github.com/x?X-Amz-Signature="
-	const raw = base + "deadbeefcafe"
-	const masked = base + "[REDACTED:signed-url-signature]"
+	const base = "https://codeload.github.com/x"
+	const raw = base + "?X-Amz-Signature=deadbeefcafe&token=opaque"
+	const masked = base + " [redacted Location data]"
 	const handle = "cynative-location:abcd1234:1:codeload.github.com"
 	const dumpPrefix = "Location: "
 	const dumpSuffix = "\nX-Redirect-Handle: " + handle

@@ -228,17 +228,42 @@ func TestRedact_FlatValuesAndEmbeddedDocuments(t *testing.T) {
 	}
 }
 
-func TestMCP_UnicodeSignedURLInJSON(t *testing.T) {
+func TestRedact_UnicodeSignedURLs(t *testing.T) {
 	t.Parallel()
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	for _, input := range []string{
-		`{"url":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture"}`,
-		`{"url":"https://codeload.github.com/o\u0020https://codeload．github.com/o?zzq=a\nfixture"}`,
+
+	const hidden = " [redacted Location data]"
+	const path = "https://codeload．github.com/o"
+	for _, tc := range []struct{ input, want string }{
+		{
+			`{"url":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture"}`,
+			`{"url":"` + path + hidden + `"}`,
+		},
+		{
+			`{"url":"https://codeload.github.com/o\u0020https://codeload．github.com/o?zzq=a\nsecretTAIL"}`,
+			`{"url":"https://codeload.github.com/o ` + path + hidden + `"}`,
+		},
+		{
+			`{"""codeload.github.com?\""codeload．github.com%3F\"codeload.github.com\\u003fQZ6X0Q`,
+			`{"""codeload.github.com/` + hidden + `\""codeload．github.com/` + hidden + `\"codeload.github.com/` + hidden,
+		},
+		{hidden + "?zzq=fixture", hidden},
+		{"https://ⓒodeload.github.com/o?zzq=fixture", "https://ⓒodeload.github.com/o" + hidden},
+		{"½ｃodeload.github.com/o?zzq=fixture", "½ｃodeload.github.com/o" + hidden},
+		{"℀ｃodeload.github.com/o#fixture", "℀ｃodeload.github.com/o" + hidden},
+		{"https://ｃodeload.github.com.example/o?cursor=keep", "https://ｃodeload.github.com.example/o?cursor=keep"},
+		{"https://other.example//codeload.github.com/o?cursor=keep", "https://other.example//codeload.github.com/o?cursor=keep"},
+		{
+			`{"url":"https://codeload.github.com/o?x=1\nfixture","page":2}`,
+			`{"url":"https://codeload.github.com/o` + hidden + `","page":2}`,
+		},
 	} {
-		got := r.Redact(input)
-		if strings.Contains(got, "fixture") || !json.Valid([]byte(got)) ||
-			!strings.Contains(got, " [redacted Location data]") {
-			t.Errorf("signed URL survived in %s", got)
+		for _, filter := range []func(string) string{
+			redact.NewMCP(auth.IsSignedRedirectHost).Redact,
+			redact.NewAuditText(auth.IsSignedRedirectHost),
+		} {
+			if got := filter(tc.input); got != tc.want || filter(got) != got {
+				t.Errorf("filter(%q) = %q, want %q and stable", tc.input, got, tc.want)
+			}
 		}
 	}
 }
