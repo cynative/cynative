@@ -174,13 +174,25 @@ func normalizeEscapes(s, drop string, nested bool) (string, []int) {
 	return string(data), starts
 }
 
-// signedHostEnd returns the end of the first matching run. A delimiter after
-// any later matching run also follows this one.
+// A bare hostname can appear in prose or a query. Inside a URL path,
+// only a new authority can introduce another signed host.
 func (r *Redactor) signedHostEnd(s string) int {
-	authority := strings.Index(s, "//")
-	query := strings.IndexAny(s, "?#")
+	var inURL, inPath bool
 	for at := 0; at < len(s); {
-		if !hostRunByte(s[at]) {
+		switch s[at] {
+		case '/', '\\':
+			end := len(s) - len(strings.TrimLeft(s[at:], "/\\"))
+			if startsURL(s[:at], s[at:end]) {
+				inURL, inPath = true, false
+			} else {
+				inPath = inURL
+			}
+			at = end
+			continue
+		case '?', '#':
+			inURL, inPath = false, false
+		}
+		if inPath || !hostRunByte(s[at]) {
 			at++
 			continue
 		}
@@ -188,18 +200,10 @@ func (r *Redactor) signedHostEnd(s string) int {
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
 		}
-		// Punctuation can end a path segment. Only a fresh URL can start
-		// another authority before the query or fragment.
-		prefix := strings.TrimRight(s[:start], "/")
-		if authority >= 0 && len(prefix) > authority && len(prefix) < start &&
-			(query < 0 || start < query) && !startsURL(prefix, s[len(prefix):start]) {
-			continue
-		}
 		if r.signedName(s[start:at]) {
 			return at
 		}
 	}
-
 	return -1
 }
 

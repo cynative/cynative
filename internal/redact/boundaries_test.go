@@ -222,14 +222,19 @@ func TestSignedHostInPath(t *testing.T) {
 	const hidden = " [redacted Location data]"
 	for _, r := range []*redact.Redactor{redact.NewSignedText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost)} {
 		for _, segment := range []string{"repo;", "repo+", "repo~", "repo!", "repo%3B", "repo@"} {
-			for _, slash := range []string{"/", "//"} {
-				link := host + segment + slash + suffix + "?cursor=keep"
+			for _, gap := range []string{"", "/", "//", "/nested;"} {
+				link := host + segment + gap + suffix + "?cursor=keep"
 				assertRedaction(t, r.Redact, link, link)
 			}
 		}
-		colonPath := host + "repo:/" + suffix + "?cursor=keep"
-		assertRedaction(t, r.Redact, colonPath, colonPath)
-		for _, prefix := range []string{"repo;/https:/", "repo;/https://", "repo;/https%3A%2F%2F", ";url=//", "?next=//"} {
+		for _, prefix := range []string{host + "repo:/", `http:\\other.example//`, "//other.example/nested%3B"} {
+			link := prefix + suffix + "?cursor=keep"
+			assertRedaction(t, r.Redact, link, link)
+		}
+		assertRedaction(t, r.Redact, `http:\\`+suffix+"?ticket=demo", `http:\\`+suffix+hidden)
+		for _, prefix := range []string{
+			"repo;https://", "repo;/https:/", "repo;/https://", "repo;/https%3A%2F%2F", ";url=//", "?next=//",
+		} {
 			link := host + prefix + suffix
 			assertRedaction(t, r.Redact, link+"?ticket=demo", link+hidden)
 		}
