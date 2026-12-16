@@ -31,19 +31,20 @@ func yamlCandidate(text string) bool {
 			return true
 		}
 	}
-	sep := mapping.FindStringIndex(text)
-	if sep == nil {
+	// Preserve the exact separators and JSON payloads of HTTP header dumps.
+	return mapping.MatchString(text) && (!headerBlock.MatchString(text) || suspectYAML.MatchString(text))
+}
+
+// A header colon can make a curl command look like a single plain YAML
+// pair. Let the decoder rule out quoted keys and collections first.
+func curlLine(text string, root *yaml.Node) bool {
+	const pair = 2
+	if root.Kind != yaml.MappingNode || root.Style != 0 || len(root.Content) != pair ||
+		root.Content[0].Style != 0 || root.Content[1].Kind != yaml.ScalarNode || strings.Contains(text, "\n") {
 		return false
 	}
-	// In a curl command the header option precedes the first colon.
-	// A command inside a YAML value must not hide its sibling fields.
-	if !strings.Contains(text, "\n") {
-		if arg := authHeader.FindStringIndex(text); arg != nil && arg[0] < sep[0] {
-			return false
-		}
-	}
-	// Preserve the exact separators and JSON payloads of HTTP header dumps.
-	return !headerBlock.MatchString(text) || suspectYAML.MatchString(text)
+	arg := authHeader.FindStringIndex(strings.TrimSpace(text))
+	return arg != nil && arg[0] < len(root.Content[0].Value)
 }
 
 type yamlScan struct {
@@ -67,6 +68,9 @@ func (s *scan) yaml(text string, depth int, declared, cut bool) string {
 		}
 		if err != nil {
 			return s.yamlFallback(text, depth, declared, cut)
+		}
+		if !declared && curlLine(text, doc.Content[0]) {
+			return s.text(text, depth)
 		}
 		docs = append(docs, &doc)
 		y.walk(&doc, 0, depth, false, "")

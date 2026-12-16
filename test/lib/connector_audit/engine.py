@@ -1222,7 +1222,7 @@ _CONTENT_RULES = (
 _FIELD = (r"([\w.-]*(?:password|passwd|passphrase|secret|(?:api|private|access)[-_]?key|"
           r"(?:access|refresh|auth|id|session)[-_]?token|[-_]token)|token)")
 _LINE_FIELD = re.compile(r"^[ \t]*(?:export[ \t]+|-[ \t]+)?" + _FIELD + r"[ \t]*[:=][ \t]*([^\s;]+)", re.I | re.M)
-_PERMISSION = re.compile(r"""(["']?)(?:read|write|none)\1(?:[ \t]+#.*)?[ \t]*\r?$""", re.M)
+_LINE_PERMISSION = re.compile(r"""(["']?)(?:read|write|none)\1(?:[ \t]+#.*)?[ \t]*\r?$""", re.M)
 _SCALARS = (
     _LINE_FIELD,
     re.compile(r'"' + _FIELD + r'"\s*:\s*"([^"]+)', re.I),
@@ -1301,10 +1301,10 @@ def _check_text(blob, secrets):
         for rx in _SCALARS:
             for m in rx.finditer(text):
                 key, val = m.groups()
-                val = val.strip()
-                if key == "id-token" and (_PERMISSION.match(text, m.start(2)) if rx is _LINE_FIELD
-                                          else _PERMISSION.fullmatch(val)):
+                if key == "id-token" and (_LINE_PERMISSION.match(text, m.start(2)) if rx is _LINE_FIELD
+                                          else val in ("read", "write", "none")):
                     continue
+                val = val.strip()
                 if rx is _LINE_FIELD and re.fullmatch(r"""["']?\$\{\{.*|"?\$(?:\{\w+\}|\w+)"?""", val):
                     continue
                 if not re.fullmatch(r"""(["']?)\[REDACTED:[\w-]+\]\1""", val):
@@ -2693,6 +2693,12 @@ def _shared_selftest():
             ("cred_permission_unknown", 4, lambda: _guard(lambda: cp([_body_line('id-token: "other"')]))),
             ("cred_permission_tail", 4, lambda: _guard(lambda: cp([_body_line('id-token: "write"tail')]))),
             ("cred_permission_extra_word", 4, lambda: _guard(lambda: cp([_body_line('id-token: write tail')]))),
+            ("cred_permission_comment", 0, lambda: _guard(lambda: cp([_body_line('id-token: "write" # public')]))),
+            ("cred_permission_exact", 0, lambda: _guard(lambda: cp([
+                _body_line('{"id-token":"write"}'), _body_line('<id-token>read</id-token>')
+            ]))),
+            ("cred_permission_json_tail", 4, lambda: _guard(lambda: cp([_body_line('{"id-token":"write # tail"}')]))),
+            ("cred_permission_xml_tail", 4, lambda: _guard(lambda: cp([_body_line('<id-token>read # tail</id-token>')]))),
             ("cred_decoded_key", 4, lambda: _guard(lambda: cp([_body_line(
                 r'{"pass\u0077ord":"opaque-neutral-value"}'
             )], p_secrets))),

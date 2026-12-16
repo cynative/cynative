@@ -134,6 +134,18 @@ func TestCurlHeaderWords(t *testing.T) {
 		`["curl","-H","[REDACTED:header]","--header","Accept: text/plain"]`)
 }
 
+func TestYAMLHeaderLikeKeys(t *testing.T) {
+	t.Parallel()
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		assertMCPRedaction(t, r.Redact, `curl '-HAuthorization: Basic private-canary' --region west`,
+			`curl -H[REDACTED:header] --region west`)
+		assertMCPRedaction(t, r.Redact, `{ "-HAccept: x": 1, password: sibling-canary }`,
+			`{"-HAccept: x": 1, password: '[REDACTED:credential-field]'}`)
+		assertMCPRedaction(t, r.Redact, `"-HAccept: x": {password: sibling-canary}`,
+			`"-HAccept: x": {password: '[REDACTED:credential-field]'}`)
+	}
+}
+
 func TestPEMBoundaries(t *testing.T) {
 	t.Parallel()
 	const begin = "-----BEGIN RSA PRIVATE KEY-----"

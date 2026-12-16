@@ -129,6 +129,8 @@ func FuzzRedact(f *testing.F) {
 		`<s:Token><![CDATA[test]]><b>nested</b></s:Token></s:List>`)
 	f.Add(`curl -H "Authorization: Bearer pre"CANARY --header=X-Test: Basic fixture`)
 	f.Add(`{api-host: west, password: example}`)
+	f.Add(`{ "-HAccept: x": 1, password: sibling-canary }`)
+	f.Add(`"-HAccept: x": {password: sibling-canary}`)
 	f.Add(`cfg: {example: "curl -H 'Accept: text/plain'", password: example}`)
 	f.Add(`["curl","-H","X-Test: Token fixture","--header","Accept: text/plain"]`)
 	f.Add(
