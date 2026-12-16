@@ -122,7 +122,9 @@ credentials the operator supplies.
   prose, embedded snippets and malformed data without a declared format
   use heuristics. Independent strings are never joined to infer a secret,
   so an opening XML tag in one string cannot protect text in another.
-  Treat returned data as sensitive even after filtering.
+  Treat returned data as sensitive even after filtering. The
+  [URL and redirect rules](redaction-design.md#urls-and-redirects) describe
+  ambiguous encodings, text boundaries and the signed URLs returned to MCP clients.
   The document walk is limited to depth 128 and 262,144 nodes per scan.
   YAML inputs are capped at 1 MiB before decoding. A failed limit, an
   invalid declared document or a cut structured response can withhold the

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"unicode"
 )
@@ -136,7 +137,10 @@ func (s *scan) jsonString(raw, v string, depth int) string {
 func (s *scan) walk(out *edits, v *value, depth int, mask string) {
 	switch v.kind {
 	case '"':
-		if mask != headerMask && mask != fieldMask {
+		if strings.EqualFold(v.key, "url") && malformedHTTP(v.text) ||
+			strings.EqualFold(v.key, "code") && hasScriptCredentials(v.text) {
+			mask = unparsed
+		} else if mask != headerMask && mask != fieldMask {
 			mask = s.jsonString(out.source[v.start:v.end], v.text, depth)
 		}
 		out.stringToken(v, mask)
@@ -145,6 +149,21 @@ func (s *scan) walk(out *edits, v *value, depth int, mask string) {
 	case '[':
 		s.array(out, v.children, depth, mask)
 	}
+}
+
+// A rejected request can reach the audit log before the transport parses
+// its URL. A broken authority may be a password cut short before the @.
+func malformedHTTP(raw string) bool {
+	scheme, rest, _ := strings.Cut(strings.TrimSpace(raw), ":")
+	if !strings.EqualFold(scheme, "https") && !strings.EqualFold(scheme, "http") {
+		return false
+	}
+	authority, _, _ := strings.Cut(strings.TrimLeft(rest, "/"), "/")
+	if !strings.ContainsAny(authority, ":@") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err != nil || u.Hostname() == ""
 }
 
 const (
@@ -176,7 +195,7 @@ func (s *scan) object(out *edits, fields []*value, depth int, context string) {
 		}
 		if p.counts != nil {
 			p.counts[foldKey(f.key)]++
-			if strings.EqualFold(f.key, "key") {
+			if strings.EqualFold(f.key, "key") || strings.EqualFold(f.key, "name") {
 				p.key = f.text
 			}
 		}
@@ -199,7 +218,7 @@ func (p objectPolicy) mask(key string) string {
 		p.context == headerMap && (p.counts[foldKey(key)] != 1 || credential(key)):
 		return headerMask
 	case p.context == headerEntry && isValue:
-		if p.key == "" || credential(p.key) || p.counts["KEY"] != 1 || p.counts["VALUE"] != 1 {
+		if p.key == "" || credential(p.key) || p.counts["KEY"]+p.counts["NAME"] != 1 || p.counts["VALUE"] != 1 {
 			return headerMask
 		}
 	case credential(key), isValue && (p.named || p.context == fieldMask):
@@ -209,7 +228,7 @@ func (p objectPolicy) mask(key string) string {
 }
 
 func (s *scan) array(out *edits, items []*value, depth int, mask string) {
-	shell, command, take := false, false, false
+	var shell, command, take, header bool
 	for _, v := range items {
 		if v.kind != '"' {
 			ctx := mask
@@ -220,14 +239,14 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 				ctx = duplicateEntry
 			}
 			s.walk(out, v, depth, ctx)
-			shell, command, take = false, false, false
+			shell, command, take, header = false, false, false, false
 			continue
 		}
 		w := v.text
 		name, _, joined := strings.Cut(w, "=")
 		sensitive := credentialFlag(name, joined)
 		switch {
-		case mask == headerMask, mask == ambiguous:
+		case mask == headerMask, mask == ambiguous, header && credentialArgument(w):
 			out.stringToken(v, headerMask)
 		case mask == fieldMask, take:
 			if !knownMask(w) {
@@ -240,6 +259,7 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 		default:
 			s.walk(out, v, depth, "")
 		}
+		header = w == "-H" || w == "--header"
 		take = sensitive && !joined
 		shell = shell || shellName.MatchString(w)
 		command = command || shell && commandOption.MatchString(w)

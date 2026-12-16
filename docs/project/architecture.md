@@ -109,7 +109,8 @@ before distillation. It does not trigger the retry for a stale hash.
 See [response handling](../mcp.md#reading-redacted-responses) for recovery.
 
 The [threat model](threat-model.md) describes the limits of these checks.
-The [original design](redaction-design.md) records the earlier proposal.
+See the [redaction contract](redaction-design.md) for URL boundaries,
+redirect handling, approval previews and independent fixture checks.
 
 ## MCP process boundary
 

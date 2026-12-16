@@ -64,8 +64,8 @@ func TestHTTPRequestTool_Descriptions(t *testing.T) {
 
 	const cliDesc = "Make a generic HTTP request. Redirects are NOT followed: a 3xx response is returned as-is except " +
 		"for Location. An eligible signed Location comes back as a handle (cynative-location:...) that this tool " +
-		"accepts as url, with the same auth_provider, later in the same turn; only the 64 newest handles stay " +
-		"live. Other Location values have their query, fragment and userinfo stripped. Follow a target with a " +
+		"accepts as url, with the same auth_provider, during this run. Only the 64 newest handles stay " +
+		"live. Other Location values have their query, fragment and userinfo stripped. Do not guess missing values. Follow a target with a " +
 		"new request only if its host is authorized for the chosen auth_provider."
 	const cliURL = "The full URL to request (e.g. \"https://api.example.com/v1/users?q=hello\"). Must not embed " +
 		"userinfo (user:pass@): credentials are injected automatically by the auth_provider and model-supplied " +
@@ -73,7 +73,7 @@ func TestHTTPRequestTool_Descriptions(t *testing.T) {
 		"aws, gcp and azure require the default https port 443; gitlab and the Kubernetes connectors accept the " +
 		"port their connector is configured with. Write a port in its canonical form (:443, never :0443), since " +
 		"the port is matched as written. A redirect handle (cynative-location:...) from an earlier response in " +
-		"this turn is also accepted."
+		"this run is also accepted."
 	const cliAuthProvider = "REQUIRED. Name of the authentication provider to use; one of 'github', 'gitlab', 'aws', " +
 		"'eks', 'gcp', 'gke', 'azure', 'aks', 'kubernetes'. The request URL must be https (or a redirect handle " +
 		"minted by this same connector, whose target host must be authorized for it) and its host must belong to this " +

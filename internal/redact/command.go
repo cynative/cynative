@@ -15,6 +15,11 @@ const (
 )
 
 var (
+	// Shell fragments attached to a quoted value are part of the same
+	// argument. Also cover unquoted examples with spaces after the colon.
+	authHeader = regexp.MustCompile(`(?i)(-H[ \t]*|--header(?:[ \t]+|=))` +
+		`((?:[\w-]+[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?)?` + shellWord + `)`)
+	authScheme    = regexp.MustCompile(`(?i)^(?:Bearer|Basic|Token|Bot)\b`)
 	shellName     = regexp.MustCompile(`^(?:.*/)?(?:sh|bash|ash|zsh|ksh|dash)$`)
 	commandOption = regexp.MustCompile(`^-[a-zA-Z]*c[a-zA-Z]*$`)
 	commandFlag   = regexp.MustCompile(`(?i)` + flagArg + `(?:\s|=|$)`)
@@ -23,6 +28,12 @@ var (
 	quotedArg     = regexp.MustCompile(`^(?:[^"\\\r\n]|\\.)*`)
 	variable      = regexp.MustCompile(`^\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})$`)
 )
+
+func credentialArgument(word string) bool {
+	name, value, ok := strings.Cut(unquoteFlag.ReplaceAllString(word, ""), ":")
+	_, header := IsCredentialHeader(name)
+	return ok && (header || authScheme.MatchString(strings.TrimSpace(value)))
+}
 
 // A bare --no-* switch consumes no value. An explicitly attached
 // credential still needs masking. Keep pagination options usable.

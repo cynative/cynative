@@ -2249,6 +2249,11 @@ func TestStoppedEarlyError_ErrorEscapesAndWraps(t *testing.T) {
 func TestClampRawReason_RedactsBeforeClipping(t *testing.T) {
 	t.Parallel()
 
+	const path = "https://codeload.github.com/o/r"
+	if got := clampRawReason(path + "?token=fixture"); got != strconv.Quote(path+" [redacted Location data]") {
+		t.Errorf("signed stop reason = %s", got)
+	}
+
 	filler := strings.Repeat("r", 39) + " "
 	token := "ghp_" + strings.Repeat("fixture", 6)[:36]
 

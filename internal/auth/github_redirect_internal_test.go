@@ -1,4 +1,4 @@
-package auth //nolint:testpackage // Exercises GitHub's internal cache and the provider's authorization lifecycle.
+package auth
 
 import (
 	"context"

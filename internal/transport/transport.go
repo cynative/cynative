@@ -142,7 +142,7 @@ type RequestArgs struct {
 
 	URL string `json:"url" jsonschema_description:"The full URL to request (e.g. \"https://api.example.com/v1/users?q=hello\"). Must not embed userinfo (user:pass@): credentials are injected automatically by the auth_provider and model-supplied ones are rejected. The host must be ASCII; write an internationalized host in its punycode (xn--) form. github, aws, gcp and azure require the default https port 443; gitlab and the Kubernetes connectors accept the port their connector is configured with. Write a port in its canonical form (:443, never :0443), since the port is matched as written."` //nolint:lll // struct tags are indivisible
 
-	Headers []KeyValue `json:"headers,omitempty" jsonschema_description:"List of HTTP headers. Omit if none. Never include Host: the request authority is derived from url, and a model-supplied Host header is rejected. Never include credential headers (Authorization, Proxy-Authorization, X-Ms-Authorization-Auxiliary, Private-Token, Job-Token): credentials are injected automatically by the auth_provider and model-supplied ones are rejected."` //nolint:lll // struct tags are indivisible
+	Headers []KeyValue `json:"headers,omitempty" jsonschema_description:"List of HTTP headers. Omit if none. Never include Host: the request authority is derived from url, and a model-supplied Host header is rejected. Never include credential headers such as Authorization or Cookie. The auth_provider injects credentials and rejects model-supplied credentials."` //nolint:lll // struct tags are indivisible
 	Body    string     `json:"body,omitempty"    jsonschema_description:"The request body as a string. Omit if none."`
 
 	TimeoutSeconds      int `json:"timeout_seconds,omitempty"        jsonschema_description:"Request timeout in seconds (1-60, default 20)."`
@@ -370,15 +370,12 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	// so LIFO closes the body — idling the connection — before cleanup releases it.
 	defer cleanup()
 	if err != nil {
-		return "", 0, c.requestError(resolved, err)
+		return "", 0, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
 	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
-	if resolved {
-		return body, status, ferr
-	}
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -394,7 +391,7 @@ func (c *Client) ExecuteStructured(
 	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
 	defer cleanup() // always non-nil; see Execute for the defer-ordering rationale.
 	if err != nil {
-		return nil, c.requestError(resolved, err)
+		return nil, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -418,10 +415,7 @@ func (c *Client) readResponse(
 	if err != nil {
 		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
 		markRequestError(ctx, audit.ReasonTransportError, err)
-		if fixedErrors {
-			return nil, mcpResponseError(err)
-		}
-		return nil, fmt.Errorf("transport: read response body: %w", err)
+		return nil, responseError("transport: read response body", err, fixedErrors)
 	}
 	dropLocationTrailers(resp)
 	c.redactor.RedactHeader(resp.Trailer)

@@ -167,7 +167,11 @@ func WithTextRedactor(redact func(string) string) Option {
 
 // WithArgumentRedactor sets the redactor for arguments of records that no projection rewrites.
 func WithArgumentRedactor(redact func(string) string) Option {
-	return func(l *Logger) { l.redactArgs = redact }
+	return func(l *Logger) {
+		if redact != nil {
+			l.redactArgs = redact
+		}
+	}
 }
 
 // WithProjection transforms each record before text redaction and marshaling.

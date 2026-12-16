@@ -180,9 +180,10 @@ func TestBuildToolSet_ApprovalOutput(t *testing.T) {
 			"│     \"X-Token\"\n" +
 			"│   ]\n" +
 			"│ }\n\n"
-		codeShown = "🔧 Tool Call: code_execution\n\n│ console.log(1)\n│ f()\n\n"
-		httpEvent = "🔧 http_request GET api.example.com\n"
-		codeEvent = "🔧 code_execution\n"
+		codeShown   = "🔧 Tool Call: code_execution\n\n│ console.log(1)\n│ f()\n\n"
+		signedShown = "🔧 Tool Call: code_execution\n\n│ const u = 'https://codeload.github.com/o/r [redacted Location data]\n│ console.log(u)\n" + maskingNoteLine + "\n"
+		httpEvent   = "🔧 http_request GET api.example.com\n"
+		codeEvent   = "🔧 code_execution\n"
 	)
 	all := []approvalCall{{"http_request", httpArg}, {"code_execution", codeArg}, {"code_execution", signedArg}}
 	for _, tc := range []struct {
@@ -190,15 +191,15 @@ func TestBuildToolSet_ApprovalOutput(t *testing.T) {
 		flags researchFlags
 		opts  []ui.Option
 		calls []approvalCall
-		want  string // exact output of the first two calls, when set.
+		want  string
 	}{
 		{
 			name: "typed", opts: []ui.Option{ui.WithInput(strings.NewReader("y\ny\ny\n"))}, calls: all,
-			want: httpShown + ask + codeShown + ask,
+			want: httpShown + ask + codeShown + ask + signedShown + ask,
 		},
 		{
 			name: "single key", opts: []ui.Option{ui.WithController(keyController{dec: tools.ApproveOnce})}, calls: all,
-			want: httpShown + ask + "\n" + codeShown + ask + "\n",
+			want: httpShown + ask + "\n" + codeShown + ask + "\n" + signedShown + ask + "\n",
 		},
 		{
 			name: "session grant", opts: []ui.Option{ui.WithInput(strings.NewReader("a\na\n"))},
@@ -218,8 +219,8 @@ func TestBuildToolSet_ApprovalOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			out, replies, got := runApprovals(t, tc.flags, tc.opts, tc.calls)
-			if !strings.HasPrefix(out, tc.want) {
-				t.Errorf("output = %q\nwant prefix %q", out, tc.want)
+			if out != tc.want {
+				t.Errorf("output = %q\nwant %q", out, tc.want)
 			}
 			for _, secret := range []string{"fixture-url-token", "fixture-header-token", "fixture-body-token", token} {
 				if strings.Contains(out, secret) {

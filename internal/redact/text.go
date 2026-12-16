@@ -16,8 +16,23 @@ var (
 	// belongs to a multiline credential. Only a fence sets group one.
 	codeBlock = regexp.MustCompile("(?ms:^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$)|" +
 		pemPattern + "|" + xmlField.String() + "|" + quotedPair.String())
-	blockLabel = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
+	scriptHeaders = regexp.MustCompile(`(?i)\bheaders["']?\s*:\s*[\[{]`)
+	blockLabel    = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
 )
+
+// A script can use unquoted JavaScript keys. Withhold the script if a
+// header literal mentions a credential instead of interpreting JavaScript.
+func hasScriptCredentials(code string) bool {
+	if scriptHeaders.MatchString(code) {
+		folded := strings.ToLower(strings.ReplaceAll(code, "_", "-"))
+		for _, h := range credentialHeaderNames {
+			if strings.Contains(folded, strings.ToLower(h)) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (s *scan) fallback(text string, depth int, risky bool) string {
 	var blocks [][]int
@@ -116,6 +131,10 @@ func possibleJSON(text string) bool {
 	rest := strings.TrimLeft(text[1:], " \t\r\n")
 	switch text[0] {
 	case '"':
+		// A stray quote before an object must not consume its first key.
+		if strings.HasPrefix(rest, "{") && strings.HasPrefix(strings.TrimSpace(rest[1:]), `"`) {
+			return false
+		}
 		return strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "[")
 	case '{':
 		return strings.HasPrefix(rest, `"`)
@@ -190,9 +209,10 @@ var (
 	)
 
 	assignment = regexp.MustCompile(`(?i)` + envKey + shellWord)
-	queryPair  = regexp.MustCompile(`[?&][^?&=#"\s]+=[^&"\s]+`)
+	queryPair  = regexp.MustCompile(`[?&][^?&=#"\f ]+=[^&"\f ]+`)
+	//nolint:gochecknoglobals // Immutable URL whitespace substitutions.
+	urlGaps    = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 	headerLine = regexp.MustCompile(`(?im)^([ \t]*([a-z0-9_-]+)[ \t]*:[ \t]*)([^\r\n]+)`)
-	authHeader = regexp.MustCompile(`(?i)(?:-H\s*|--header(?:\s+|=))["']?([\w-]+)\s*:\s*[^"'\r\n]*`)
 	signature  = regexp.MustCompile(
 		`(?i)((?:X-Amz-Signature|X-Goog-Signature|Signature|sig)=)[^&"'\s]+`,
 	)
@@ -215,7 +235,7 @@ func (r *Redactor) tokens(text string) string {
 		text = userinfo(text)
 	}
 	if r.signed != nil && strings.ContainsAny(text, "?#%\\") {
-		if r.wholeURL {
+		if r.wholeURL || strings.ContainsAny(strings.TrimSpace(text), "\t\r\n") && !strings.Contains(text, " ") {
 			if cut, root := signedURLCut(text, r.signed); cut >= 0 {
 				text = text[:cut] + root + signedLocationMarker
 			}
@@ -259,8 +279,9 @@ func (r *Redactor) inline(text string) string {
 			text = quotedPair.ReplaceAllString(text, "$1$2$3$4$5"+fieldMask)
 		}
 		text = authHeader.ReplaceAllStringFunc(text, func(v string) string {
-			if _, ok := IsCredentialHeader(authHeader.FindStringSubmatch(v)[1]); ok {
-				return headerMask
+			m := authHeader.FindStringSubmatch(v)
+			if credentialArgument(m[2]) {
+				return m[1] + headerMask
 			}
 			return v
 		})
@@ -313,10 +334,18 @@ func maskFieldLine(line string) string {
 // Decode the name alone. Preserve the URL's original path, separators,
 // unknown parameters and cursor encodings.
 func maskQuery(pair string) string {
-	key, _, _ := strings.Cut(pair, "=")
+	body := strings.TrimRight(pair, "\t\r\n")
+	tail := pair[len(body):]
+	if strings.ContainsAny(body, "\t\r\n") {
+		body = urlGaps.Replace(body)
+		if signature.MatchString(body) || sessionToken.MatchString(body) {
+			return body + tail
+		}
+	}
+	key, _, _ := strings.Cut(body, "=")
 	name, _ := url.QueryUnescape(key[1:])
 	if IsCredentialParam(name) {
-		return key + "=" + fieldMask
+		return key + "=" + fieldMask + tail
 	}
 	return pair
 }

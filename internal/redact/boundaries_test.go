@@ -1,0 +1,143 @@
+package redact_test
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/redact"
+)
+
+func TestWrappedUserinfo(t *testing.T) {
+	t.Parallel()
+	const start = "https%3A%2F%2F"
+	const clean = start + "redacted-userinfo@host%2Fx"
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewSignedText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		for _, delim := range []string{"%252F", "%253F", "%2523", "%2520", "%255C", "%2522"} {
+			in := start + "u%3Aab" + delim + "cd%40host%2Fx"
+			assertMCPRedaction(t, r.Redact, "x="+in, "x="+clean)
+			assertMCPRedaction(t, r.Redact, `{"url":"`+in+`"}`, `{"url":"`+clean+`"}`)
+		}
+		for _, tt := range []struct{ in, want string }{
+			{"https%3A//u%3Apass%40host/x", "https%3A//redacted-userinfo@host/x"},
+			{`{"url":"https%3A\/\/u%3Apass%40host"}`, `{"url":"https%3A//redacted-userinfo@host"}`},
+			{"https:/u:p@h%2F%2Fa%40b", "https:/redacted-userinfo@h%2F%2Fa%40b"},
+			{"q=a%2F%2Fjohn%40example.com", "q=a%2F%2Fjohn%40example.com"},
+			{"//u:p@h.test/x", "//redacted-userinfo@h.test/x"},
+			{"https://other.example//codeload.github.com/r?cursor=keep", "https://other.example//codeload.github.com/r?cursor=keep"},
+			{start + "h.test%3A443%2Fa%40b.test", withheldUnit},
+			{start + "u%3Apass@host%2Fx", clean},
+			{"https%253A%252F%252Fu%253Apass%2540host%252Fx", withheldUnit},
+			{"https://h.test/path//a@b.test", "https://h.test/path//a@b.test"},
+		} {
+			assertMCPRedaction(t, r.Redact, tt.in, tt.want)
+		}
+	}
+}
+
+func TestSignedLinkBoundaries(t *testing.T) {
+	t.Parallel()
+	const hidden = " [redacted Location data]"
+	const path = "https://codeload.github.com/r"
+	const wrapped = "https%3A%2F%2Fcodeload.github.com%2Fo"
+	for _, filter := range []func(string) string{redact.NewAuditText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost).Redact} {
+		for _, tt := range []struct{ in, want string }{
+			{`stray " {"url":"https:\/\/code\u006coad.github.com\/r\u003fzzq=CANARY","page":2}`, `stray " {"url":"` + path + hidden + `","page":2}`},
+			{`"{"url":"https://codeload\u002egithub.com/r?zzq=CANARY"}`, `"{"url":"` + path + hidden + `"}`},
+			{wrapped + "%3Fzzq%3Dabc%27CANARY", wrapped + hidden},
+			{wrapped + "?zzq%3Dabc%09CANARY", wrapped + hidden},
+			{wrapped + "#zzq%3Dabc%09CANARY", wrapped + hidden},
+			{wrapped + "%2523data%252Frelease%3Fzzq%3DCANARY", wrapped + "%2523data%252Frelease" + hidden},
+			{"next=" + wrapped + "%3Fzzq%3DCANARY keep", "next=" + wrapped + hidden + " keep"},
+			{path + "%3Fzzq%3Dabc%20CANARY", path + hidden},
+			{path + "?", path + hidden},
+			{"https://codeload．github．com?zzq=CANARY", "https://codeload．github．com/" + hidden},
+			{path + "?zzq=CANARY\u2028archive", path + hidden},
+			{"https://example.com/items?page=codeload.github.com", "https://example.com/items?page=codeload.github.com"},
+		} {
+			assertMCPRedaction(t, filter, tt.in, tt.want)
+		}
+		for _, gap := range []string{"\t", "\r", "\n", "\r\n"} {
+			for _, val := range []string{"pre" + gap + "CANARY", "pre" + gap + `\CANARY`} {
+				assertMCPRedaction(t, filter, "?sig="+val, "?sig=[REDACTED:signed-url-signature]")
+			}
+			assertMCPRedaction(t, filter, "?si"+gap+"g=CANARY", "?sig=[REDACTED:signed-url-signature]")
+			host := strings.Replace(path, "codeload", "code"+gap+"load", 1)
+			assertMCPRedaction(t, filter, host+"?zzq=CANARY", host+hidden)
+			assertMCPRedaction(t, filter, path+gap+"?zzq=CANARY", path+gap+hidden)
+			assertMCPRedaction(t, filter, path+"?zzq=a"+gap+"CANARY", path+hidden)
+		}
+	}
+}
+
+func TestJSONEscapesStayWhole(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		`{"x":"\ud83d\ude0eyJfoo.eyJbar","p":1}`: `{"x":"[REDACTED:unparsed]","p":1}`,
+		`{"x":"\\u0eyJfoo.eyJbar","p":1}`:        `{"x":"\\u0[REDACTED:jwt]","p":1}`,
+		`{"password":"[REDACTED:jwt]tail"}`:      `{"password":"[REDACTED:credential-field]"}`,
+	} {
+		assertMCPRedaction(t, redact.New().Redact, in, want)
+	}
+}
+
+func TestCurlHeaderWords(t *testing.T) {
+	t.Parallel()
+	r := redact.New()
+	const keep = " -H 'Accept: application/json' --region west"
+	for _, flag := range []string{"-H ", "-H", "--header ", "--header="} {
+		for _, arg := range []string{
+			`"Authorization: Bearer pre"CANARY`, `'X-Test: Token pre'"CANARY"`,
+			`Private-Token:preCANARY`, `Authorization: Bearer preCANARY`,
+			`'X-Test: Bot pre'CANARY`, `"Cookie: [REDACTED:header]"CANARY`,
+			`"X-Other: Basic pre"CANARY`, `X-Test: Bearer preCANARY`,
+		} {
+			input := "curl " + flag + arg + keep
+			want := "curl " + flag + "[REDACTED:header]" + keep
+			assertMCPRedaction(t, r.Redact, input, want)
+			assertMCPRedaction(t, r.Redact, jsonString(input), jsonString(want))
+		}
+	}
+	assertMCPRedaction(t, r.Redact, `["curl","-H","X-Token: Bot CANARY","--header","Accept: text/plain"]`,
+		`["curl","-H","[REDACTED:header]","--header","Accept: text/plain"]`)
+}
+
+func TestPEMBoundaries(t *testing.T) {
+	t.Parallel()
+	const begin = "-----BEGIN RSA PRIVATE KEY-----"
+	const end = "-----END RSA PRIVATE KEY-----"
+	const mark = "[REDACTED:pem-private-key]"
+	const b64 = "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCgABAgMEBQYHCAkKCwwNDg8QERIT"
+	const hidden = "[REDACTED:base64-pem]"
+	r := redact.New()
+	for _, tc := range []struct{ in, want string }{
+		{begin + "\nComment: \"" + end + "\", b\n\nQ0FOQVJZ\n" + end, mark},
+		{begin + "\nQ0FOQVJZ", mark},
+		{"AKIA0123456789ABCDEF" + begin + "Q0FOQVJZ" + end, "[REDACTED:aws-access-key-id]" + mark},
+		{b64 + "\n" + b64[:32] + "\nQ0FOQVJZ\nCg==", hidden},
+		{b64 + `\n` + b64[:28] + `\t\nQ0FOQVJZCg==`, hidden},
+		{b64 + "Cg==\nOK\nname: value\n", hidden + "\nOK\nname: value\n"},
+	} {
+		assertMCPRedaction(t, r.Redact, tc.in, tc.want)
+		doc := func(value string) string {
+			return `{"k":` + jsonString(value) + `,"n":1}`
+		}
+		assertMCPRedaction(t, r.Redact, doc(tc.in), doc(tc.want))
+	}
+	assertMCPRedaction(t, r.Redact, `{"k":"-----BEGIN PRIVATE KEY-----"Q0FOQVJZ-----END PRIVATE KEY-----`, withheldUnit)
+}
+
+func BenchmarkQuotedPEM(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			s := strings.Repeat(`"-----BEGIN PRIVATE KEY-----" `, n)
+			r := redact.New()
+			b.SetBytes(int64(len(s)))
+			b.ReportAllocs()
+			for b.Loop() {
+				r.Redact(s)
+			}
+		})
+	}
+}

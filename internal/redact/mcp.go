@@ -41,7 +41,7 @@ func signedURLCut(u string, isSignedHost func(string) bool) (int, string) {
 	if !urlHead(u[lead:]) {
 		return -1, ""
 	}
-	view, starts := normalizeEscapes(strings.TrimRightFunc(u[lead:], controlOrSpace), "\t\r\n")
+	view, starts := normalizeEscapes(strings.TrimRightFunc(u[lead:], controlOrSpace), "\t\r\n", false)
 	for _, at := range []int{0, schemeEnd(view)} {
 		if cut, root := signedAuthorityCut(view[at:], isSignedHost); cut >= 0 {
 			return lead + starts[at+cut], root
@@ -62,7 +62,7 @@ func urlHead(s string) bool {
 	end := strings.IndexAny(s, "/?#\\%")
 
 	return end >= 0 && strings.ContainsAny(s[end:], "?#%") &&
-		authorityText(strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(s[:end]))
+		authorityText(urlGaps.Replace(s[:end]))
 }
 
 // authorityText reports whether s holds only bytes Go's URL parser accepts in
@@ -90,7 +90,8 @@ func schemeEnd(s string) int {
 }
 
 var (
-	urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	urlScheme    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	wrappedQuery = regexp.MustCompile(`%(?:25)*3[fF]`)
 	// Malformed and nested snippets can carry a literal JSON escape even
 	// after the enclosing string has been decoded. Cut before its backslashes.
 	queryStart  = regexp.MustCompile(`[?#]|\\+u00(?:3[fF]|23)`)
@@ -172,21 +173,22 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	normalized := s
 	var starts []int
 	if strings.Contains(s, "%") {
-		normalized, starts = normalizeEscapes(s, "")
+		normalized, starts = normalizeEscapes(s, "", false)
 	} else if !strings.ContainsAny(s, "?#\\") {
 		// Without escapes or a literal delimiter, there is nothing to cut.
 		return -1, ""
 	}
 
-	hostEnd := signedHostEnd(normalized, isSignedHost)
-	if hostEnd < 0 {
+	hostEnd, cut := signedBounds(normalized, isSignedHost)
+	// Older links can wrap even the host or delimiter multiple times.
+	// Prefer the outer URL's own boundary whenever it is recognizable.
+	if cut < 0 && strings.Contains(normalized, "%") && (hostEnd < 0 || wrappedQuery.MatchString(normalized[hostEnd:])) {
+		normalized, starts = normalizeEscapes(s, "", true)
+		hostEnd, cut = signedBounds(normalized, isSignedHost)
+	}
+	if cut < 0 {
 		return -1, ""
 	}
-	suffix := queryStart.FindStringIndex(normalized[hostEnd:])
-	if suffix == nil {
-		return -1, ""
-	}
-	cut := hostEnd + suffix[0]
 	root := ""
 	if port := strings.TrimLeft(strings.TrimPrefix(normalized[hostEnd:cut], ":"), "0123456789"); port == "" {
 		root = "/"
@@ -198,11 +200,20 @@ func signedLocationCut(s string, isSignedHost func(string) bool) (int, string) {
 	return cut, root
 }
 
-// normalizeEscapes skips the bytes in drop and reduces each %HH as soon as it
-// forms. Every source byte is pushed once and each reduction removes two stack
-// entries, even when decoded bytes assemble another escape. The source spans
-// partition s in order, so each start and the next (or len(s)) define one span.
-func normalizeEscapes(s, drop string) (string, []int) {
+func signedBounds(s string, isSignedHost func(string) bool) (int, int) {
+	end := signedHostEnd(s, isSignedHost)
+	if end >= 0 {
+		if suffix := queryStart.FindStringIndex(s[end:]); suffix != nil {
+			return end, end + suffix[0]
+		}
+	}
+	return end, -1
+}
+
+// Only the signed-host fallback may assemble further escapes. For credentials
+// a second layer is component data, so %252F must never end an authority.
+// Each reduction removes two entries from the source-offset stack.
+func normalizeEscapes(s, drop string, nested bool) (string, []int) {
 	const escapeWidth = 3
 	data := make([]byte, 0, len(s))
 	starts := make([]int, 0, len(s))
@@ -214,7 +225,7 @@ func normalizeEscapes(s, drop string) (string, []int) {
 		starts = append(starts, i)
 		for len(data) >= escapeWidth {
 			at := len(data) - escapeWidth
-			if data[at] != '%' {
+			if data[at] != '%' || !nested && i-starts[at]+1 != escapeWidth {
 				break
 			}
 			// Decode the two trailing hex digits over the percent sign.

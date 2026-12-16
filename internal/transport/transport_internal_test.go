@@ -2407,45 +2407,32 @@ func TestClient_InvokesRedactorOnBothExits(t *testing.T) {
 		})
 	}
 
-	t.Run("execute", func(t *testing.T) {
-		t.Parallel()
-
-		srv, providers := newServer(t)
-		fake := &countingRedactor{}
-		args := fmt.Sprintf(`{"method":"GET","url":%q,"auth_provider":"loopback"}`, srv.URL)
-
-		c := NewClient(WithRedactor(fake))
-		if _, _, err := c.Execute(context.Background(), args, providers); err != nil {
-			t.Fatalf("Execute: %v", err)
+	for _, mcp := range []bool{false, true} {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mcp=%t/structured=%t", mcp, structured), func(t *testing.T) {
+				t.Parallel()
+				srv, providers := newServer(t)
+				fake := &countingRedactor{}
+				args := fmt.Sprintf(`{"method":"GET","url":%q,"auth_provider":"loopback"}`, srv.URL)
+				c := NewClient(WithRedactor(fake))
+				c.mcpResponses = mcp
+				var err error
+				if structured {
+					_, err = c.ExecuteStructured(t.Context(), args, providers)
+				} else {
+					_, _, err = c.Execute(t.Context(), args, providers)
+				}
+				if err != nil || fake.redactN < 1 || fake.headerN != 2 {
+					t.Errorf(
+						"err=%v, redactions=%d, header passes=%d, want body, headers and trailers",
+						err,
+						fake.redactN,
+						fake.headerN,
+					)
+				}
+			})
 		}
-		if fake.redactN < 1 {
-			t.Errorf("redactN = %d, want >= 1", fake.redactN)
-		}
-		// send redacts the headers and the formatter redacts the trailers.
-		if fake.headerN != 2 {
-			t.Errorf("headerN = %d, want 2", fake.headerN)
-		}
-	})
-
-	t.Run("structured", func(t *testing.T) {
-		t.Parallel()
-
-		srv, providers := newServer(t)
-		fake := &countingRedactor{}
-		args := fmt.Sprintf(`{"method":"GET","url":%q,"auth_provider":"loopback"}`, srv.URL)
-
-		c := NewClient(WithRedactor(fake))
-		if _, err := c.ExecuteStructured(context.Background(), args, providers); err != nil {
-			t.Fatalf("ExecuteStructured: %v", err)
-		}
-		if fake.redactN < 1 {
-			t.Errorf("redactN = %d, want >= 1", fake.redactN)
-		}
-		// send redacts headers and readResponse redacts trailers.
-		if fake.headerN != 2 {
-			t.Errorf("headerN = %d, want 2", fake.headerN)
-		}
-	})
+	}
 
 	t.Run("format response", func(t *testing.T) {
 		t.Parallel()
@@ -2469,7 +2456,7 @@ func TestFormatResponse_PreservesLocationHandle(t *testing.T) {
 
 	const handle = "cynative-location:abcd1234:1:objects.githubusercontent.com"
 	resp := &http.Response{
-		StatusCode: http.StatusFound, Status: "302 Found", Proto: "HTTP/1.0",
+		StatusCode: http.StatusFound, Status: "302 Found", Proto: "HTTP/1.0", ProtoMajor: 1,
 		Body: io.NopCloser(strings.NewReader("")),
 		Header: http.Header{
 			"Location": {handle},
@@ -2480,7 +2467,7 @@ func TestFormatResponse_PreservesLocationHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(out, "\r\nLocation: "+handle+"\r\n") {
+	if out != "HTTP/1.0 302 Found\r\nLocation: "+handle+"\r\n\r\n" {
 		t.Errorf("formatted response lost Location handle %q: %q", handle, out)
 	}
 }

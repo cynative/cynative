@@ -108,6 +108,21 @@ func TestRedact_HeaderEntries(t *testing.T) {
 	const m = `[REDACTED:header]`
 	cases := []struct{ name, in, want string }{
 		{
+			"Unicode folding and whitespace",
+			`{"headerſ":[{"Key":"Set-Cookie ","value":"sid=fixture"}]}`,
+			`{"headerſ":[{"Key":"Set-Cookie ","value":"[REDACTED:header]"}]}`,
+		},
+		{
+			"HAR name preserves public values",
+			`{"headers":[{"name":"Accept","value":"text/plain"},{"value":"fixture","name":"Authorization"}]}`,
+			`{"headers":[{"name":"Accept","value":"text/plain"},{"value":"[REDACTED:header]","name":"Authorization"}]}`,
+		},
+		{
+			"mixed HAR and request keys",
+			`{"headers":[{"name":"Accept","key":"X-Trace","value":"fixture"}]}`,
+			`{"headers":[{"name":"Accept","key":"X-Trace","value":"[REDACTED:header]"}]}`,
+		},
+		{
 			"list shape keeps Content-Type",
 			`{"method":"PATCH","headers":[{"key":"Content-Type","value":"application/json"},` +
 				`{"key":"Authorization","value":"synthetic-opaque-value"}]}`,

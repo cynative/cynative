@@ -46,7 +46,7 @@ func TestSignedText_AuditRows(t *testing.T) {
 		},
 		{
 			name: "escaped JSON",
-			in:   `{"Location":"https:\/\/codeload.github.com\/o\/r?token=fixture-a&sig=fixture-b"}`,
+			in:   `{"Location":"https:\/\/code\u006coad.github.com\/o\/r\u003ftoken=fixture-opaque"}`,
 			want: `{"Location":"https://codeload.github.com/o/r` + hidden + `"}`,
 		},
 		{
@@ -122,10 +122,8 @@ func TestSignedText_OverlappingRules(t *testing.T) {
 	})
 }
 
-// TestSignedText_RecordedLimit pins accepted limit 7 in the redaction design.
-// These rows record a known limit, not wanted behavior: a signed URL ends at
-// raw whitespace, so what follows it stays readable.
-func TestSignedText_RecordedLimit(t *testing.T) {
+// A literal space ends a URL in prose. URL parsers discard embedded line breaks.
+func TestSignedText_Whitespace(t *testing.T) {
 	t.Parallel()
 
 	runSignedTextRows(t, []signedTextRow{
@@ -135,6 +133,10 @@ func TestSignedText_RecordedLimit(t *testing.T) {
 			in:   "https://codeload.github.com/o/r?a=demo extra&token=fixture-opaque",
 			want: "https://codeload.github.com/o/r [redacted Location data] extra&token=fixture-opaque",
 		},
-		{name: "line break before query", in: "https://codeload.github.com/o/r\n?token=fixture-opaque"},
+		{
+			name: "line break before query",
+			in:   "https://codeload.github.com/o/r\n?token=fixture-opaque",
+			want: "https://codeload.github.com/o/r\n [redacted Location data]",
+		},
 	})
 }

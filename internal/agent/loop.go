@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
@@ -106,7 +107,7 @@ func (e *stoppedEarlyError) Unwrap() error { return errStoppedEarly }
 // forging extra lines in the terminal, and it renders any byte left invalid by
 // the truncation as an escape rather than raw output.
 func clampRawReason(raw string) string {
-	raw = redact.New().Redact(raw)
+	raw = redact.NewSignedText(auth.IsSignedRedirectHost).Redact(raw)
 	if len(raw) > maxRawReasonBytes {
 		raw = raw[:maxRawReasonBytes]
 	}

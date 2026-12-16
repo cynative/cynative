@@ -13,15 +13,24 @@ var (
 	assignmentList = regexp.MustCompile(`(?:^|\s)(?:[a-zA-Z_]\w*=[^\s;"'\\]*;)+[a-zA-Z_]\w*=`)
 	specialScheme  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9+.-])(?:https?|wss?|ftp|file):$`)
 	schemeSuffix   = regexp.MustCompile(`(?:^|[^a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]*:$`)
+	// A wrapper that left percent signs intact is indistinguishable from
+	// a port followed by a path containing an address. Withhold either.
+	deepAuthority      = regexp.MustCompile(`(?i)%(?:25)+3a(?:%(?:25)*2f|/){2}[^\s?#@]*(?:%(?:25)*40|@)`)
+	ambiguousAuthority = regexp.MustCompile(
+		`(?i)%3a(?:%2f|/){2}[^/\s?#@]+%3a[^/\s?#@]*(?:%2f|%3f|%23|%20|%5c|%22)[^/\s?#@]*(?:%40|@)`,
+	)
 )
 
 // userinfo masks the userinfo of each URL in s: through the last @ of the authority that follows a
 // run of slashes holding "//" or following a special scheme's colon.
 func userinfo(s string) string {
+	if strings.Contains(s, "%") && (ambiguousAuthority.MatchString(s) || deepAuthority.MatchString(s)) {
+		return unparsed
+	}
 	if strings.Contains(s, "@") {
 		s = maskUserinfo(s, s, nil)
 	}
-	if strings.Contains(s, "%") {
+	if strings.Contains(s, "%40") || strings.Contains(s, "@") && strings.Contains(s, "%") {
 		// Keep source offsets intact and split before decoding %3B.
 		input := s
 		if strings.Contains(s, ";") {
@@ -29,7 +38,7 @@ func userinfo(s string) string {
 				return strings.ReplaceAll(v, ";", " ")
 			})
 		}
-		view, starts := normalizeEscapes(input, "")
+		view, starts := normalizeEscapes(input, "", false)
 		s = maskUserinfo(s, view, append(starts, len(s)))
 	}
 	return s
@@ -81,7 +90,7 @@ func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
 		return false
 	}
 	if starts == nil {
-		return true
+		return i == 0 || strings.IndexByte(boundary+"=\x60", view[i-1]) >= 0 || schemeSuffix.MatchString(prefix)
 	}
 	password := strings.Contains(view[j:j+at], ":")
 	if !password && !strings.Contains(raw[starts[i]:starts[j]], "%") {

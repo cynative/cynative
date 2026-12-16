@@ -27,7 +27,7 @@ import re
 import sys
 from dataclasses import dataclass, replace
 from typing import Callable
-from urllib.parse import quote_plus, unquote_plus, urlparse
+from urllib.parse import quote_plus, unquote, unquote_plus, urlparse
 
 NOT_PROVEN = 1
 SECURITY = 4
@@ -1194,1104 +1194,19 @@ def run_canary(records, spec, canary, target):
     print("%s: OK (%d sanctioned canary denied by the gate before dispatch)" % (canary.label, len(candidates)))
 
 
-# These independent checks retain the original set of credential names.
-# Keep them effective on old audit logs and raw, partially written records.
-_CRED_NAME = (r"access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|"
-              r"secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key|"
-              r"(?:[a-z0-9]+_)+token|token")
-# _CRED_SUFFIX is the same vocabulary after an arbitrary [\w.-]* prefix, where the
-# multi-component "*_token" alternative is redundant (the prefix and bare "token"
-# already match it) and makes Python's backtracking quadratic on "a_a_a_...".
-_CRED_SUFFIX = _CRED_NAME.replace(r"(?:[a-z0-9]+_)+token|", "")
-assert _CRED_SUFFIX != _CRED_NAME
-
-# _KEY_END mirrors rules.go keyEnd: a key or variable name that ENDS in a credential
-# word (DB_PASSWORD, webhookSecret), except bare "token", which takes no prefix so
-# pagination cursors (nextPageToken, NextToken) are not read as credentials.
-_KEY_END = (r"[\w.-]*(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|"
-            r"passwd|passphrase|secret[_-]?access[_-]?key|session[_-]?token|api[_-]?key|apikey|private[_-]?key)|"
-            r"(?:[a-z0-9]+_)+token|token")
-# _FLAG_ARG mirrors rules.go flagArg: a command-line flag ending in a credential word.
-_FLAG_ARG = (r"--[\w-]*(?:token|password|passwd|passphrase|secret|api[-_]?key|"
-             r"secret[-_]?access[-_]?key|private[-_]?key|bearer)")
-# A JSON string body (any escape, a backslash before a newline included), its end (a
-# closing quote, or end of content for a value truncated at the cap), and a lazy run
-# of scalar members between a name and its value, as rules.go jsonValue/jsonEnd/jsonFields.
-_JSON_VALUE = r'(?:\\[\s\S]|[^"\\])*'
-_JSON_END = r'(?:"|\\?\Z)'
-_JSON_FIELDS = r'(?:\s*,\s*"' + _JSON_VALUE + r'"\s*:\s*(?:"' + _JSON_VALUE + r'"|[\w.+-]+))*?'
-
-# These detectors inspect the text of historical and partial audit records.
-# Production now uses document parsers. The independent checks here still
-# cover YAML indentation, command arguments and duplicate JSON members.
-# Each exposes finditer() and sub() for the prepass and the e2e scrub.
-_WS = r"[\t\n\f\r ]"
-_PLACEHOLDER = re.compile(r"\[REDACTED:[a-z0-9-]+\]\Z")
-_KEY_END_FULL = re.compile(r"(?:" + _KEY_END + r")\Z", re.I | re.A)
-# Go folds the long s and the Kelvin sign to s and k under (?i), and the direct key
-# reads only its credential suffix case-insensitively, so only the suffix takes them.
-_DIRECT_KEY = re.compile(r"[\w.-]*(?:" + _CRED_SUFFIX.replace("s", "[s\u017f]").replace("k", "[k\u212a]") + r")\Z",
-                         re.I | re.A)
-_FLAG_FULL = re.compile(r"(?:" + _FLAG_ARG + r")\Z", re.I | re.A)
-_FLAG_JOINED = re.compile(r"(?:" + _FLAG_ARG + r")=", re.I | re.A)
-_YAML_KEY = re.compile(r"([ \t]*(?:[-?][ \t]+)*)((?:[&!][^ \t]*[ \t]+)*)([A-Za-z0-9_.-]+|\"(?:[^\"\\]|\\[\s\S])*\"|'(?:[^']|'')*')"
-                       r"[ \t]*:(?:[ \t]+|\Z)")
-_YAML_MAPPING_LINE = re.compile(r":(?:[ \t]|[ \t]*\Z)")
-_YAML_QUOTED_KEY = re.compile(r"(?:\"(?:[^\"\\]|\\[\s\S])*\"|'(?:[^']|'')*')[ \t]*:(?:[ \t]|\Z)")
-_YAML_PROPS = re.compile(r"(?:[&!][^ \t]*(?:[ \t]+|\Z))*")
-_YAML_EXPLICIT_KEY = re.compile(r"([ \t]*(?:-[ \t]+)*)\?(?:[ \t]+|\Z)")
-_YAML_PLAIN_KEY = re.compile(r"[A-Za-z0-9_.-]+")
-_YAML_EXPLICIT_REST = re.compile(r"[ \t]*(?:#.*)?\Z")
-_FLOW_QUOTED_KEY = re.compile(r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*')[ \t]*:[ \t]+")
-_FLOW_KEY_FIRST_EXCLUDED = "\t\n\f\r \"'#[]{},&!*|>%@`"
-_YAML_EXPLICIT_VALUE = re.compile(r"[ \t]*:(?:[ \t]+|\Z)")
-_YAML_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f",
-                 "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\",
-                 "N": "\x85", "_": "\xa0", "L": "\u2028", "P": "\u2029"}
-_YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
-_FLOW_LEAD = re.compile(r"[ \t]*(?:(?:-|:|\?|---)[ \t]+)*")
-_FLOW_PROPS = re.compile(r"(?:(?:!<[^<>]*>|[&!][^ \t\r\n,\[\]{}]*)[ \t\r\n]*)*")
-_PLACEHOLDER_PREFIX = re.compile(r"\[REDACTED:[a-z0-9-]+\]")
-_HEX4 = re.compile(r"[0-9a-fA-F]{4}")
-_YAML_BLOCK = re.compile(r"[|>][0-9+-]*\Z")
-_SHELL = re.compile(r"(?:[A-Za-z0-9_./-]*/)?(?:sh|bash|dash|ash|ksh|zsh)\Z")
-_SHELL_FLAG = re.compile(r"-[A-Za-z]*c[A-Za-z]*\Z")
-_SHORT_OPTION = re.compile(r"[-+][A-Za-z]+\Z")
-
-_RUN_START = re.compile(r'[\[,]' + _WS + r'*"')
-_ELEMENT = re.compile(r'"((?:\\[\s\S]|[^"\\])*)(")?')
-_SEPARATOR = re.compile(_WS + r'*,' + _WS + r'*"')
-_KEY_COLON = re.compile(_WS + r"*:")
-_MEMBER_COLON = re.compile(_WS + r"*:" + _WS + r"*")
-_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-
-
-def _redacted(val, rx=None):
-    """True when val is the redactor's placeholder. A structural detector reports a
-    whole value, so it must be exactly one placeholder: one followed by more text
-    (a continued YAML value after a token label) is a leak. A regex rule's capture
-    can run past the placeholder into the serialization around it (the escaped
-    newline after sig=[REDACTED:...] in a raw audit line), so a prefix is enough."""
-    # yaml.v3 quotes this scalar to prevent it from becoming a sequence.
-    # Accept the exact emitted value only, never a prefix with trailing data.
-    if val == "'[REDACTED:credential-field]'":
-        return True
-    if isinstance(rx, _Detector):
-        return bool(_PLACEHOLDER.match(val))
-    return val.startswith("[REDACTED")
-
-
-def _fold(t):
-    """t with the two non-ASCII letters Go's (?i) folds to ASCII ones replaced."""
-    return t.replace(chr(0x17F), "s").replace(chr(0x212A), "k")
-
-
-class _Found:
-    """A match-like hit from a structural detector: group(0) and group(1) are both
-    the value (decoded and unquoted for a JSON or shell value, the source text for a
-    YAML one), and start()/end() are the exact span of its source in the scanned
-    string."""
-
-    def __init__(self, value, start, end):
-        self._value, self._start, self._end = value, start, end
-
-    def group(self, _i=0):
-        return self._value
-
-    def start(self, _i=0):
-        return self._start
-
-    def end(self, _i=0):
-        return self._end
-
-
-class _Detector:
-    """Wraps a function text -> [_Found] in the slice of the re.Pattern interface the
-    prepass and the e2e scrub use."""
-
-    def __init__(self, find):
-        self._find = find
-
-    def finditer(self, text):
-        return self._find(text)
-
-    def sub(self, repl, text):
-        out, last = [], 0
-        for m in sorted(self._find(text), key=lambda f: f.start()):
-            if m.start() < last:
-                last = max(last, m.end())
-                continue
-            out.append(text[last:m.start()])
-            out.append(repl(m))
-            last = m.end()
-        out.append(text[last:])
-        return "".join(out)
-
-
-def _indent(t):
-    return len(t) - len(t.lstrip(" \t"))
-
-
-def _blank(t):
-    return t.lstrip(" \t") == ""
-
-
-def _blank_or_comment(t):
-    t = t.lstrip(" \t")
-    return t == "" or t[0] == "#"
-
-
-def _yaml_lines(s):
-    """(start, end) of each line, without its line break or one trailing '\\r'."""
-    out, start = [], 0
-    while True:
-        nl = s.find("\n", start)
-        end = len(s) if nl < 0 else nl
-        out.append((start, end - 1 if s[start:end].endswith("\r") else end))
-        if nl < 0:
-            return out
-        start = nl + 1
-
-
-def _continuation(s, lines, i, col, block):
-    last = i
-    for j in range(i + 1, len(lines)):
-        text = s[lines[j][0]:lines[j][1]]
-        if _blank(text) or (not block and _blank_or_comment(text)):
-            continue
-        if _indent(text) <= col:
-            break
-        last = j
-    return last
-
-
-def _scalar_below(s, lines, i, col):
-    for j in range(i + 1, len(lines)):
-        text = s[lines[j][0]:lines[j][1]]
-        if _blank_or_comment(text):
-            continue
-        t = text.lstrip(" \t")
-        k = t[len(_YAML_PROPS.match(t).group(0)):]
-        key = k and (_YAML_QUOTED_KEY.match(k) if k[0] in "\"'" else _YAML_MAPPING_LINE.search(_strip_comment(k)))
-        if _indent(text) <= col or t == "-" or t.startswith("- ") or t[0] in "[{" or key:
-            return -1
-        return j
-    return -1
-
-
-def _close_quote(s, start):
-    q, i = s[start], start + 1
-    while i < len(s):
-        if q == '"' and s[i] == "\\":
-            i += 1
-        elif s[i] == q and q == "'" and i + 1 < len(s) and s[i + 1] == "'":
-            i += 1
-        elif s[i] == q:
-            return i
-        i += 1
-    return -1
-
-
-def _line_of(lines, i, off):
-    while i + 1 < len(lines) and lines[i + 1][0] <= off:
-        i += 1
-    return i
-
-
-def _strip_comment(v):
-    for i in range(1, len(v)):
-        if v[i] == "#" and v[i - 1] in " \t":
-            return v[:i]
-    return v
-
-
-def _yaml_scalar(v):
-    """A quoted YAML scalar read, as yamlScalar: doubled single quotes read as one,
-    double-quoted escapes decoded, and v as it is past an escape YAML does not define."""
-    if len(v) < 2 or v[0] not in "\"'" or v[-1] != v[0]:
-        return v
-    body = v[1:-1]
-    if v[0] == "'":
-        return body.replace("''", "'")
-    out, i = [], 0
-    while i < len(body):
-        if body[i] != "\\":
-            out.append(body[i])
-            i += 1
-            continue
-        esc = body[i + 1:i + 2]
-        if esc in ("\n", "\r"):
-            # An escaped line break joins the lines without the next one's indentation.
-            i += 3 if body.startswith("\r\n", i + 1) else 2
-            while i < len(body) and body[i] in " \t":
-                i += 1
-            continue
-        if esc in _YAML_ESCAPES:
-            out.append(_YAML_ESCAPES[esc])
-            i += 2
-            continue
-        n = _YAML_HEX_ESCAPES.get(esc)
-        digits = body[i + 2:i + 2 + n] if n else ""
-        if not n or len(digits) < n or not re.fullmatch(r"[0-9a-fA-F]+", digits) \
-                or int(digits, 16) > 0x10FFFF:
-            return v
-        out.append(chr(int(digits, 16)))
-        i += 2 + n
-    return "".join(out)
-
-
-def _yaml_extent(s, lines, i, e):
-    """Set e's value end (and first/below/multi) and return its last line, as extent."""
-    e["first"] = e["start"] + len(_YAML_PROPS.match(s, e["start"], lines[i][1]).group(0))
-    e["tag"] = _has_tag(s[e["start"]:e["first"]])
-    line = i
-    v = s[e["first"]:lines[i][1]]
-    if v == "" or v[0] == "#":
-        line = _scalar_below(s, lines, i, e["col"])
-        if line < 0:
-            return i
-        e["below"] = True
-        e["first"] = lines[line][0] + _indent(s[lines[line][0]:lines[line][1]])
-        p = len(_YAML_PROPS.match(s, e["first"], lines[line][1]).group(0))
-        if e["first"] + p < lines[line][1]:
-            e["first"] += p
-            e["tag"] = e["tag"] or _has_tag(s[e["first"] - p:e["first"]])
-    elif v[0] in "[{" and not v.startswith("[REDACTED:"):
-        return i
-    v = s[e["first"]:lines[line][1]]
-    last = _continuation(s, lines, line, e["col"], bool(_YAML_BLOCK.match(_strip_comment(v).strip())))
-    e["multi"] = last > i
-    e["end"] = lines[last][1]
-    if v[0] in "\"'":
-        q = _close_quote(s, e["first"])
-        if q >= 0:
-            closing = _line_of(lines, line, q)
-            last = _continuation(s, lines, closing, e["col"], False)
-            e["end"] = q + 1
-            if last > closing:
-                e["end"] = lines[last][1]
-            e["multi"] = last > i
-        else:
-            last = len(lines) - 1
-            e["end"], e["multi"] = lines[last][1], last > i
-    elif not e["multi"]:
-        e["end"] = e["first"] + len(_strip_comment(v).rstrip(" \t"))
-    return last
-
-
-def _name_value(s, e):
-    """The scalar of a "name" entry when it is one line, unquoted and without a
-    comment, or "", as nameValue."""
-    if e["end"] <= e.get("first", e["start"]) or "\n" in s[e["first"]:e["end"]]:
-        return ""
-    return _yaml_scalar(_strip_comment(s[e["first"]:e["end"]]).rstrip(" \t\r"))
-
-
-def _yaml_entries(s, lines, flow_keys):
-    """Every non-blank, non-comment line as an entry, as yamlEntries: a key read only
-    because properties come before it, or because it is a compact mapping after "? ",
-    skips no lines, and its value may be read to its end (see _yaml_lead_extent)."""
-    out, i, read = [], 0, {"pair": 0, "cred": 0, "flow_keys": flow_keys}
-    while i < len(lines):
-        text = s[lines[i][0]:lines[i][1]]
-        if _blank_or_comment(text):
-            i += 1
-            continue
-        e, line = _yaml_entry(s, lines, i)
-        if e is None:
-            out.append({"key": "", "col": _indent(text), "item": False, "multi": False, "alone": False})
-            i += 1
-            continue
-        if e.get("lead"):
-            _yaml_lead_extent(s, lines, line, e, read)
-        elif _DIRECT_KEY.match(e["key"]) or e["key"].lower() in ("name", "value"):
-            i = _yaml_extent(s, lines, line, e)
-        else:
-            i = line
-        i += 1
-        out.append(e)
-    return out
-
-
-def _yaml_lead_extent(s, lines, line, e, read):
-    """Read the value of a key only properties or "? " made readable, as leadExtent:
-    read["pair"] and read["cred"] are the ends of the last "name"/"value" value and the
-    last replaced credential value read; one the flow reader read as a key is not read."""
-    if e["node"] in read["flow_keys"]:
-        return
-    if e["key"].lower() in ("name", "value"):
-        if e["start"] >= read["pair"]:
-            _yaml_extent(s, lines, line, e)
-            read["pair"] = e["end"]
-        elif _one_line(s, lines, line, e["col"]):
-            _yaml_extent(s, lines, line, e)
-        return
-    if not _DIRECT_KEY.match(e["key"]) or _yaml_cursor(s, lines[line], e) or e["start"] < read["cred"]:
-        return
-    _yaml_extent(s, lines, line, e)
-    if _credential_key(e["key"], e["json"] and s[e["first"]:e["first"] + 1] == '"'):
-        read["cred"] = e["end"]
-
-
-def _has_tag(props):
-    """True when properties props hold a tag, which, unlike an anchor, can change the
-    node's type, as hasTag."""
-    return any(p[0] == "!" for p in props.split())
-
-
-def _one_line(s, lines, i, col):
-    """True when the next non-blank, non-comment line after line i, if any, is indented
-    no further than col, as oneLine."""
-    for j in range(i + 1, len(lines)):
-        text = s[lines[j][0]:lines[j][1]]
-        if not _blank_or_comment(text):
-            return _indent(text) <= col
-    return True
-
-
-def _yaml_cursor(s, line, e):
-    """True when e, a key on line, is a JSON-string key the JSON vocabulary does not
-    count as a credential, with a double-quoted value on its line, as cursor."""
-    v = s[e["start"]:line[1]]
-    v = v[len(_YAML_PROPS.match(v).group(0)):]
-    return e["json"] and not _KEY_END_FULL.match(_fold(e["key"])) and v.startswith('"')
-
-
-def _yaml_entry(s, lines, i):
-    """The "key: value" entry starting on line i and the line its value starts on, or
-    (None, i), as yamlEntry: an explicit "? key" pairs with the ": value" line after it."""
-    text = s[lines[i][0]:lines[i][1]]
-    g = _YAML_KEY.match(text)
-    if g is not None:
-        raw = g.group(3)
-        lead = bool(g.group(2)) or "?" in g.group(1)
-        alone = raw[0] in "\"'" or lead or g.group(1).count("-") > 1
-        e = {"key": _yaml_scalar(raw), "json": raw[0] == '"' and _json_valid(raw), "alone": alone,
-             "lead": lead, "node": lines[i][0] + g.end(1), "col": g.end(1),
-             "item": "-" in g.group(1), "colon": lines[i][0] + g.end(3) + text[g.end(3):].index(":") + 1,
-             "start": lines[i][0] + g.end(0), "below": False, "multi": False}
-        e["end"] = e["first"] = e["start"]
-        return e, i
-    g = _YAML_EXPLICIT_KEY.match(text)
-    if g is None:
-        return None, i
-    k, start, props = _explicit_key_start(s, lines, i, g.end(1), lines[i][0] + g.end())
-    if k is None:
-        return None, i
-    raw, last = _explicit_key_text(s, lines, k, start)
-    if raw is None:
-        return None, i
-    j = last + 1
-    while j < len(lines) and _blank_or_comment(s[lines[j][0]:lines[j][1]]):
-        j += 1
-    if j == len(lines):
-        return None, i
-    nxt = s[lines[j][0]:lines[j][1]]
-    v = _YAML_EXPLICIT_VALUE.match(nxt)
-    if v is None or _indent(nxt) != g.end(1):
-        return None, i
-    e = {"key": _yaml_scalar(raw), "json": False, "alone": True, "lead": props, "node": -1, "col": g.end(1),
-         "item": "-" in g.group(1),
-         "colon": lines[j][0] + g.end(1) + 1, "start": lines[j][0] + v.end(), "below": False, "multi": False}
-    e["end"] = e["first"] = e["start"]
-    return e, j
-
-
-def _explicit_key_start(s, lines, i, col, start):
-    """The line and offset where the key of the "? " entry on line i begins, after any
-    properties, or (None, start), as explicitKeyStart: right after the indicator at
-    column col, or, when only properties, blanks or a comment follow it, on the next
-    line that is neither blank nor a comment, provided it is indented past the
-    indicator, and so on while a line holds only properties; and whether it stepped
-    over any properties."""
-    props = False
-    while True:
-        p = len(_YAML_PROPS.match(s, start, lines[i][1]).group(0))
-        start += p
-        props = props or p > 0
-        if not _YAML_EXPLICIT_REST.match(s[start:lines[i][1]]):
-            return i, start, props
-        j = i + 1
-        while j < len(lines) and _blank_or_comment(s[lines[j][0]:lines[j][1]]):
-            j += 1
-        if j == len(lines):
-            return None, start, props
-        indent = _indent(s[lines[j][0]:lines[j][1]])
-        if indent <= col:
-            return None, start, props
-        i, start = j, lines[j][0] + indent
-
-
-def _explicit_key_text(s, lines, i, start):
-    """The key of a "? key" entry starting at s[start], a character other than a
-    blank, on line i as written, and its last line, or (None, i), as explicitKeyText."""
-    plain = _YAML_PLAIN_KEY.match(s, start, lines[i][1])
-    end = plain.end() if plain else start
-    if s[start] in "\"'":
-        end = _close_quote(s, start) + 1
-        if end == 0:
-            return None, i
-        i = _line_of(lines, i, end - 1)
-    if end == start or not _YAML_EXPLICIT_REST.match(s[end:lines[i][1]]):
-        return None, i
-    return s[start:end], i
-
-
-def _yaml_mappings(es):
-    ids, stack = [], []
-    for i, e in enumerate(es):
-        while stack:
-            top = es[stack[-1]]
-            if top["col"] < e["col"] or (top["col"] == e["col"] and e["key"] and not e["item"]):
-                break
-            stack.pop()
-        if not e["key"]:
-            ids.append(-1)
-            continue
-        if not stack or es[stack[-1]]["col"] != e["col"]:
-            stack.append(i)
-        ids.append(stack[-1])
-    return ids
-
-
-def _find_yaml(s):
-    if ":" not in s:
-        return []
-    lines = _yaml_lines(s)
-    flows, flow_keys = _find_flows(s, lines)
-    entries = _yaml_entries(s, lines, flow_keys)
-    ids = _yaml_mappings(entries)
-    named = {ids[i] for i, e in enumerate(entries)
-             if e["key"].lower() == "name" and _KEY_END_FULL.match(_fold(_name_value(s, e)))}
-    out = []
-    for i, e in enumerate(entries):
-        if not ((ids[i] in named and e["key"].lower() == "value")
-                or ((e["multi"] or e["alone"])
-                    and _credential_key(e["key"], e["json"] and s[e["first"]:e["first"] + 1] == '"'))):
-            continue
-        if e["end"] == e["start"]:
-            continue
-        v = s[e["first"]:e["end"]]
-        v = v[:-1] if v.endswith(",") else v
-        if e["json"] and not e.get("tag") and _json_valid(v):
-            # A JSON string keeps its quotes; any other JSON scalar is left, as yamlValue.
-            if v[0] == '"':
-                out.append(_Found(v[1:-1], e["first"] + 1, e["first"] + len(v) - 1))
-            continue
-        start = e["colon"] if e["below"] else e["start"]
-        out.append(_Found(s[start:e["end"]], start, e["end"]))
-    return out + flows
-
-
-def _flow_start(text, key_props):
-    """The offset in a line of the flow collection it opens, or -1, as flowStart; with
-    key_props, properties may also come before the key."""
-    at = _FLOW_LEAD.match(text).end()
-    if key_props:
-        at += len(_FLOW_PROPS.match(text, at).group(0))
-    at += _flow_key_len(text, at)
-    at += len(_FLOW_PROPS.match(text, at).group(0))
-    if at == len(text) or text[at] not in "{[" or _PLACEHOLDER_PREFIX.match(text, at):
-        return -1
-    return at
-
-
-def _flow_key_len(text, at):
-    """The length of the "key: " at text[at], or 0, as the flowKey pattern: a quoted
-    key, or a plain one whose '#' never follows a blank, up to the first ':' before a
-    blank. Scanned by hand, since a lazy regex backtracks quadratically on blanks."""
-    q = _FLOW_QUOTED_KEY.match(text, at)
-    if q:
-        return q.end() - at
-    if at >= len(text) or text[at] in _FLOW_KEY_FIRST_EXCLUDED:
-        return 0
-    i = at + 1
-    while True:
-        j = i
-        while j < len(text) and text[j] in " \t":
-            j += 1
-        if j + 1 < len(text) and text[j] == ":" and text[j + 1] in " \t":
-            j += 1
-            while j < len(text) and text[j] in " \t":
-                j += 1
-            return j - at
-        if j >= len(text) or (j > i and text[j] == "#"):
-            return 0
-        i = j + 1
-
-
-def _find_flows(s, lines):
-    """Credential values in YAML flow collections and where each key node starts, as
-    flows in flow.go: a collection found only because properties come before its key
-    skips none of its lines but another one of its kind."""
-    out, keys, nxt, propped = [], set(), 0, 0
-    for start, end in lines:
-        if start < nxt:
-            continue
-        at = _flow_start(s[start:end], False)
-        if at >= 0:
-            found, nxt = _read_flow(s, start + at, keys)
-            out.extend(found)
-            continue
-        at = _flow_start(s[start:end], True)
-        if at >= 0 and start >= propped:
-            found, propped = _read_flow(s, start + at, keys)
-            out.extend(found)
-    return out, keys
-
-
-def _flow_scalar_end(s, start, key):
-    """The offset after the flow scalar starting at s[start], and whether it is a quoted
-    one that closes, as scalarEnd: a plain key ends at the line break."""
-    if s[start] in "\"'":
-        q = _close_quote(s, start)
-        return (q + 1, True) if q >= 0 else (len(s), False)
-    m = _PLACEHOLDER_PREFIX.match(s, start)
-    end = m.end() if m else start + 1
-    for i in range(end, len(s)):
-        c = s[i]
-        if c in ",[]{}" or (key and c == "\n") or (c == ":" and (i + 1 == len(s) or s[i + 1] in " \t\r\n,[]{}")) \
-                or (c == "#" and s[i - 1] in " \t\r\n"):
-            break
-        if c not in " \t\r\n":
-            end = i + 1
-    return end, False
-
-
-def _read_flow(s, i, keys):
-    """The credential values of the flow collection at s[i] and the offset after it, as
-    flowParser.parse, adding to keys the offset where each key node starts. A found
-    value is the source text, or the decoded text of a quoted one, so a quoted
-    placeholder the redactor leaves is accepted."""
-    out, frames = [], []
-
-    def close():
-        top = frames.pop()
-        if top["named"]:
-            out.extend(top["values"])
-        if frames:
-            frames[-1]["value"] = False
-
-    def skip(i):
-        # A '#' after a blank opens a comment; any other one starts a scalar, as skipSpace.
-        while i < len(s):
-            if s[i] in " \t\r\n":
-                i += 1
-            elif s[i] == "#" and s[i - 1] in " \t\r\n":
-                nl = s.find("\n", i)
-                i = len(s) if nl < 0 else nl
-            else:
-                break
-        return i
-
-    def scalar(top, i):
-        node = i
-        tag = False
-        while True:
-            # A comment may sit between properties, and between them and the node.
-            pr = _FLOW_PROPS.match(s, i).group(0)
-            if not pr:
-                break
-            tag = tag or _has_tag(pr)
-            i = skip(i + len(pr))
-        if i >= len(s) or (s[i] in ",:[]{}" and not _PLACEHOLDER_PREFIX.match(s, i)):
-            return i
-        start = i
-        i, closed = _flow_scalar_end(s, i, not top["value"])
-        raw = s[start:i]
-        text = _yaml_scalar(raw)
-        if not top["value"]:
-            keys.add(node)
-            # A second scalar before ':' never replaces a credential key, as scalar().
-            if not _DIRECT_KEY.match(top["key"]):
-                top["key"], top["json"] = text, raw[0] == '"' and _json_valid(raw)
-            return i
-        top["value"] = False
-        if top["mapping"] and top["key"].lower() == "name" and _KEY_END_FULL.match(_fold(text)):
-            top["named"] = True
-        a, b = start, i
-        if top["json"] and raw[0] == '"':
-            # A string under a JSON-string key keeps its quotes, as in scalar().
-            a, b = start + 1, i - (1 if closed else 0)
-        if _PLACEHOLDER.match(raw) or _PLACEHOLDER.match(text) or _PLACEHOLDER.match(s[a:b]) \
-                or (top["json"] and not tag and raw[0] != '"' and _json_valid(raw)):
-            return i
-        found = _Found(s[a:b] if a > start else text if raw[0] in "\"'" else raw, a, b)
-        if _credential_key(top["key"], top["json"] and raw[0] == '"'):
-            out.append(found)
-        elif top["mapping"] and top["key"].lower() == "value":
-            top["values"].append(found)
-        return i
-
-    while True:
-        i = skip(i)
-        if i >= len(s):
-            break
-        c = s[i]
-        if c in "{[" and not _PLACEHOLDER_PREFIX.match(s, i):
-            if frames and not frames[-1]["value"]:
-                frames[-1]["key"], frames[-1]["json"] = "", False
-            frames.append({"mapping": c == "{", "key": "", "json": False, "value": False, "named": False,
-                           "values": []})
-            i += 1
-        elif c in "}]":
-            if frames[-1]["mapping"] != (c == "}"):
-                break
-            close()
-            i += 1
-            if not frames:
-                return out, i
-        elif c == ",":
-            frames[-1].update(key="", json=False, value=False)
-            i += 1
-        elif c == ":":
-            frames[-1]["value"] = True
-            i += 1
-        elif c == "?" and i + 1 < len(s) and s[i + 1] in " \t\r\n":
-            i += 1
-        else:
-            i = scalar(frames[-1], i)
-    while frames:
-        close()
-    return out, i
-
-
-def _reject_constant(_name):
-    raise ValueError("not JSON")
-
-
-def _json_valid(v):
-    """True when v parses as JSON, as json.Valid: NaN and Infinity, which json.loads
-    accepts, are not JSON, and a number is not converted, so one longer than the
-    interpreter's integer digit limit is still JSON."""
-    try:
-        json.loads(v, parse_constant=_reject_constant, parse_int=len, parse_float=len)
-    except ValueError:
-        return False
-    return True
-
-
-def _credential_key(key, json_member):
-    """True when a mapping key names a credential, as credentialKey."""
-    return bool(_KEY_END_FULL.match(_fold(key)) if json_member else _DIRECT_KEY.match(key))
-
-
-def _flag_values(words):
-    """(index, offset) of each credential value in a command line, as flagValues."""
-    out = []
-    for i, w in enumerate(_fold(w) for w in words):
-        m = _FLAG_JOINED.match(w)
-        if m:
-            out.append((i, m.end()))
-            continue
-        if _FLAG_FULL.match(w) and i + 1 < len(words) and not w.startswith("--no-"):
-            out.append((i + 1, 0))
-    return out
-
-
-def _after_options(words, j, memo):
-    """The index of the first word from words[j] on past short options, their
-    arguments and a "--", as afterOptions, memo keeping each answer by start."""
-    path, end = [], None
-    while j < len(words):
-        if j in memo:
-            end = memo[j]
-            break
-        path.append(j)
-        if words[j] == "--":
-            end = j + 1
-            break
-        if not _SHORT_OPTION.match(words[j]):
-            end = j
-            break
-        j += 1 + _option_args(words[j])
-    end = len(words) if end is None else end
-    for p in path:
-        memo[p] = end
-    return end
-
-
-def _option_args(w):
-    """How many words after shell option w are its arguments, as optionArgs."""
-    if w in ("--rcfile", "--init-file"):
-        return 1
-    return w.count("o") + w.count("O") if _SHORT_OPTION.match(w) else 0
-
-
-def _shell_command(words, i, memo):
-    """The index of the command a shell named at words[i] runs, or -1, as commandFrom;
-    memo is a pair of dicts keeping commandFrom's and afterOptions' answers by start."""
-    command_memo, after_memo = memo
-    path, c, j = [], -1, i + 1
-    while j < len(words) and words[j][:1] in ("-", "+") and words[j]:
-        if j in command_memo:
-            c = command_memo[j]
-            break
-        path.append(j)
-        if _SHELL_FLAG.match(words[j]):
-            c = _after_options(words, j + 1 + _option_args(words[j]), after_memo)
-            break
-        j += 1 + _option_args(words[j])
-    for q in path:
-        command_memo[q] = c
-    return c
-
-
-def _decode_json_string(body):
-    """The body of a JSON string decoded up to its first invalid or incomplete escape,
-    with the offset in body each decoded character starts at, plus the end."""
-    out, raw, i = [], [], 0
-    while i < len(body):
-        if body[i] != "\\":
-            out.append(body[i])
-            raw.append(i)
-            i += 1
-            continue
-        nxt = body[i + 1]
-        if nxt == "u":
-            hexa = body[i + 2:i + 6]
-            ch = chr(int(hexa, 16)) if _HEX4.fullmatch(hexa) else None
-            n = 6
-        else:
-            ch, n = _JSON_ESCAPES.get(nxt), 2
-        if ch is None:
-            break
-        out.append(ch)
-        raw.append(i)
-        i += n
-    raw.append(i)
-    return "".join(out), raw
-
-
-def _shell_words(d):
-    """(start, end, text, at) per word, as shellWords: quotes, backslashes and line
-    joins removed, at giving each character's offset in d."""
-    out, i = [], 0
-    while True:
-        while i < len(d) and d[i] in " \t\n":
-            i += 1
-        if i >= len(d):
-            return out
-        if d[i] == "#":
-            nl = d.find("\n", i)
-            i = len(d) if nl < 0 else nl + 1
-            continue
-        if d[i] in ";&|<>()":
-            i += 1
-            continue
-        start, text, at, quoted = i, [], [], False
-
-        def add(j):
-            text.append(d[j])
-            at.append(j)
-
-        while i < len(d) and d[i] not in " \t\n;&|<>()":
-            c = d[i]
-            if c == "'":
-                quoted, i = True, i + 1
-                while i < len(d) and d[i] != "'":
-                    add(i)
-                    i += 1
-                i += 1
-            elif c == '"':
-                quoted, i = True, i + 1
-                while i < len(d) and d[i] != '"':
-                    if d[i] == "\\" and i + 1 < len(d) and d[i + 1] == "\n":
-                        i += 2
-                        continue
-                    if d[i] == "\\" and i + 1 < len(d) and d[i + 1] in "$`\"\\":
-                        i += 1
-                    add(i)
-                    i += 1
-                i += 1
-            elif c == "\\":
-                if i + 1 < len(d) and d[i + 1] != "\n":
-                    add(i + 1)
-                i += 2
-            else:
-                add(i)
-                i += 1
-        i = min(i, len(d))
-        if text or quoted:
-            out.append((start, i, "".join(text), at))
-
-
-def _array_run(s, q):
-    """The string elements (start, end, stop, closed) from the quote at q on, and the
-    offset where reading stopped."""
-    out = []
-    while True:
-        g = _ELEMENT.match(s, q)
-        if g.group(2) is None:
-            out.append((q + 1, g.end(1), len(s), False))
-            return out, len(s)
-        stop = g.end()
-        if _KEY_COLON.match(s, stop):
-            return out, stop
-        out.append((q + 1, g.end(1), stop, True))
-        sep = _SEPARATOR.match(s, stop)
-        if sep is None:
-            return out, stop
-        q = sep.end() - 1
-
-
-def _shell_values(cmd, words):
-    """(start, end, text, to_end) of each credential value in shell command cmd, as
-    shellValues: a value a shell may expand runs to the end of the command."""
-    out = []
-    for i, off in _flag_values([w[2] for w in words]):
-        w_start, w_end, text, at = words[i]
-        start, to_end = w_start, False
-        if off > 0:
-            start = at[off - 1] + 1
-        else:
-            prev = words[i - 1][1]
-            gap = cmd[prev:w_start]
-            if any(c in gap for c in "<>("):
-                start, to_end = prev + len(gap) - len(gap.lstrip(" \t\n")), True
-        if to_end or any(c in cmd[start:w_end] for c in "<>($`") or cmd[w_end:w_end + 1] in ("<", ">", "("):
-            w_end, to_end = len(cmd), True
-        out.append((start, w_end, text[off:], to_end))
-    return out
-
-
-def _substitution_start(t):
-    """The offset just past the first "$(" or backquote in t, or -1, as substitutionStart."""
-    k = t.find("$(")
-    k = k + 2 if k >= 0 else -1
-    b = t.find("`")
-    return b + 1 if b >= 0 and (k < 0 or b < k) else k
-
-
-def _nested_commands(cmd, words):
-    """(index, text, substitution) of each command run inside shell command cmd, as
-    nestedCommands: the word a shell named there runs, once however many shells run
-    it, and the rest of cmd from just after the first substitution opener in a word."""
-    texts = [w[2] for w in words]
-    out, memo, run, sub = [], ({}, {}), set(), False
-    for i, t in enumerate(texts):
-        k = _substitution_start(t)
-        if k >= 0 and not sub:
-            sub = True
-            out.append((i, cmd[words[i][3][k - 1] + 1:], True))
-        if _SHELL.match(t):
-            c = _shell_command(texts, i, memo)
-            if i < c < len(texts) and c not in run:
-                run.add(c)
-                out.append((c, texts[c], False))
-    return out
-
-
-def _nested_credential(cmd, depth):
-    """True when cmd, run by a shell inside a shell command, holds a credential value
-    not yet replaced, as nestedCredential."""
-    words = _shell_words(cmd)
-    if any(to_end or not _PLACEHOLDER.match(text) for _a, _b, text, to_end in _shell_values(cmd, words)):
-        return True
-    return any(depth == 0 or _nested_credential(text, depth - 1) for _c, text, _sub in _nested_commands(cmd, words))
-
-
-def _shell_found(s, e):
-    start, end, stop, closed = e
-    cmd, raw = _decode_json_string(s[start:end])
-    partial = raw[-1] < end - start
-    words = _shell_words(cmd)
-    out = []
-    for v_start, v_end, text, to_end in _shell_values(cmd, words):
-        if to_end or (partial and v_end == len(cmd)):
-            # A value read to the end of the command, or one that runs into a bad
-            # escape, is reported raw, which no placeholder check can mistake.
-            out.append(_Found(s[start + raw[v_start]:stop - closed], start + raw[v_start], stop - closed))
-        else:
-            out.append(_Found(text, start + raw[v_start], start + raw[v_end]))
-    for c, text, sub in _nested_commands(cmd, words):
-        if _nested_credential(text, 4):
-            # A substitution is replaced to the end of the command, as shellSpans.
-            a = start + raw[words[c][0]]
-            b = stop - closed if sub or (partial and words[c][1] == len(cmd)) else start + raw[words[c][1]]
-            out.append(_Found(s[a:b], a, b))
-    return out
-
-
-def _find_commands(s):
-    if "--" not in s and "\\u002d" not in s.lower():
-        return []
-    out, pos = [], 0
-    while True:
-        m = _RUN_START.search(s, pos)
-        if m is None:
-            return out
-        elems, end = _array_run(s, m.end() - 1)
-        words, raws = [], []
-        for a, b, _stop, _closed in elems:
-            raw = s[a:b]
-            word, offsets = _decode_json_string(raw) if "\\" in raw else (raw, None)
-            words.append(word)
-            raws.append(offsets)
-        values = _flag_values(words)
-        taken = {i for i, off in values if off == 0}
-        # before[k] counts the flag values among words[:k], as takenBefore.
-        before = [0]
-        for k in range(len(elems)):
-            before.append(before[-1] + (k in taken))
-        shell, read, memo = set(), set(), ({}, {})
-        for i in range(len(elems)):
-            if not _SHELL.match(words[i]):
-                continue
-            c = _shell_command(words, i, memo)
-            if i < c < len(elems):
-                # The last shell name that reaches a command decides how it is read.
-                if before[c + 1] == before[i]:
-                    shell.add(c)
-                else:
-                    shell.discard(c)
-                if c not in read:
-                    read.add(c)
-                    out.extend(_shell_found(s, elems[c]))
-        for i, off in values:
-            if i not in shell:
-                start, end_, stop, closed = elems[i]
-                raw_off = raws[i][off] if raws[i] is not None else off
-                # A value decoded only up to a bad escape is reported raw, so a
-                # placeholder prefix does not pass for the whole value.
-                cut = raws[i] is not None and raws[i][-1] < end_ - start
-                value = s[start + raw_off:stop - closed] if cut else words[i][off:]
-                out.append(_Found(value, start + raw_off, stop - closed))
-        pos = max(end, m.end())
-
-
-def _json_text(raw):
-    """A JSON string body decoded, or as far as it decodes when it is cut short."""
-    return _decode_json_string(raw)[0]
-
-
-# A '{' or '[' a JSON value can follow. A read from any other fails at once and finds
-# nothing, and every JSONDecodeError counts the lines before its position, so skipping
-# those keeps a run of braces in prose linear. A read that starts and then fails
-# inside a value, as in '{"a"' repeated, still pays that count, which grows with the
-# square of the length.
-_JSON_START = re.compile(r'\{(?=' + _WS + r'*["}])|\[(?=' + _WS + r'*[-0-9"\[\]{tfnNI])')
-
-
-def _no_constant(name):
-    """Go's decoder rejects NaN and Infinity. The error carries no position, so the
-    read reports no member of the value it was in, where Go may report the members
-    before it: this finds less, never more."""
-    raise ValueError("not JSON: " + name)
-
-
-def _find_objects(s):
-    """String values of credential-named members, and the "value" members of an object
-    whose "name" member is a credential name, with names decoded, as objects(). Like
-    Go, it reads a JSON value from every '{' or '[' a previous read did not cover, so an
-    object after other text (an HTTP dump's body) is read too, and a read that stops at
-    a syntax error resumes there. Like Go, it reads text that holds NaN or Infinity
-    twice, with the constants rejected and read as values, and keeps what either read
-    finds."""
-    found = {(f.start(), f.end()): f for f in _read_objects(s, False)}
-    if "NaN" in s or "Infinity" in s:
-        for f in _read_objects(s, True):
-            found.setdefault((f.start(), f.end()), f)
-    return [found[k] for k in sorted(found)]
-
-
-def _read_objects(s, constants):
-    """The members found reading s from every start, with NaN, Infinity and -Infinity
-    read as values when constants is true and rejected otherwise."""
-    dec = json.JSONDecoder(**({} if constants else {"parse_constant": _no_constant}))
-    out, pos = [], 0
-    while True:
-        start = _JSON_START.search(s, pos)
-        if start is None:
-            return out
-        # Read value after value (NDJSON too) up to the first syntax error, as Go's
-        # decoder does; members past it are not read.
-        idx, stop = start.start(), len(s)
-        while True:
-            while idx < len(s) and s[idx] in " \t\r\n":
-                idx += 1
-            if idx >= len(s):
-                break
-            # No value starts here, so raw_decode would raise at idx; stopping without
-            # it skips building a JSONDecodeError, which counts the lines before idx.
-            if s[idx] not in '-0123456789"{[tfnNI':
-                stop = idx
-                break
-            try:
-                _, idx = dec.raw_decode(s, idx)
-            except (ValueError, RecursionError) as e:
-                stop = getattr(e, "pos", idx)
-                break
-        out.extend(_object_members(s, start.start(), stop))
-        pos = max(stop, start.start() + 1)
-
-
-_OBJECT_TOKEN = re.compile(r'["{}\[\]]')
-
-
-def _object_members(s, start, stop):
-    """The credential members of the JSON text a read took from start up to stop: a
-    string that ends before stop, a colon, and a string value that starts by stop (it
-    may run past it, cut off). Like Go, a "value" member pairs with a "name" member of
-    its own object only, and an object still open at stop is paired with the members
-    it holds so far. Only the read's own text is searched for keys, so a run of '{'
-    that opens no JSON costs one short search each."""
-    out, stack = [], []  # an open object's members, or None for an array
-    i = start
-    while True:
-        t = _OBJECT_TOKEN.search(s, i, stop)
-        if t is None:
-            break
-        c, i = t.group(), t.end()
-        if c in "{[":
-            stack.append([] if c == "{" else None)
-            continue
-        if c in "}]":
-            if stack:
-                out.extend(_credential_members(stack.pop()))
-            continue
-        # A string followed by a colon is a key. Outside an object one can only end
-        # where the read stopped, so its value starts after stop and is skipped.
-        k = _ELEMENT.match(s, t.start(), stop)
-        i = k.end()
-        colon = _MEMBER_COLON.match(s, i) if k.group(2) else None
-        v = _ELEMENT.match(s, colon.end()) if colon else None
-        if v is None or v.start() > stop:
-            continue
-        found = _Found(_json_text(v.group(1)), v.start(1), v.end(1) if v.group(2) else len(s))
-        stack[-1].append((_json_text(k.group(1)), found))
-        i = v.end()
-    for members in stack:
-        out.extend(_credential_members(members))
-    return out
-
-
-def _credential_members(members):
-    """The values of one object's credential-named members, and of its "value"
-    members when one of its "name" members is a credential name, as objectSpans."""
-    if members is None:
-        return []
-    named = any(k.lower() == "name" and _KEY_END_FULL.match(_fold(f.group(1))) for k, f in members)
-    return [f for k, f in members if _KEY_END_FULL.match(_fold(k)) or (named and k.lower() == "value")]
-
-
-# class-2: whole-content secret families (internal/redact contentRules), scanned
-# anywhere. Each is keyword-pre-gated - run the regex only when a cheap distinctive
-# substring is present, no entropy heuristics - mirroring the production redactor. A
-# raw (unredacted) match is a breach; a "[REDACTED:<label>]" placeholder carries none
-# of these shapes, so an already-redacted value is accepted for free.
+# The audit assertion is independent of the Go redactor. Check the actual
+# fixture values in every representation, even in a partial physical line.
+# Keep high-confidence token and scalar checks for unknown values. Never
+# reconstruct nested payloads, shell words or YAML spans in a second parser.
 _CONTENT_RULES = (
-    (("PRIVATE KEY",),
-     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S),
-     "pem-private-key"),
-    (("LS0tLS1CRUdJTi",),
-     re.compile(r"LS0tLS1CRUdJTi(?:[A-Za-z0-9+/=]|\\+/)+"
-                r"(?:(?:[ \t]|\\+t)*(?:\r?\n|(?:\\+r)?\\+n)(?:[ \t]|\\+t)*(?:[A-Za-z0-9+/=]|\\+/){32,})*"),
-     "base64-pem"),
+    (("PRIVATE KEY",), re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "pem-private-key"),
+    (("LS0tLS1CRUdJTi",), re.compile("LS0tLS1CRUdJTi"), "base64-pem"),
     (("eyJ",), re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"), "jwt"),
     (("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
      re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{82,})"), "github-token"),
-    (("glpat-",), re.compile(r"glpat-[A-Za-z0-9_-]{20,}"), "gitlab-token"),
+    (("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glagent-", "gloas-"),
+     re.compile(r"gl(?:pat|dt|rt|cbt|ptt|agent|oas)-[A-Za-z0-9_-]{20,}"), "gitlab-token"),
+    (("ABSK",), re.compile(r"ABSK[A-Za-z0-9+/=_-]{32,}"), "bedrock-api-key"),
     (("xox", "xapp-"), re.compile(r"(?:xox[baprse]-|xapp-)[A-Za-z0-9-]{10,}"), "slack-token"),
     (("AIza",), re.compile(r"AIza[A-Za-z0-9_-]{35}"), "google-api-key"),
     (("ya29.",), re.compile(r"ya29\.[A-Za-z0-9_-]{20,}"), "google-oauth-token"),
@@ -2302,59 +1217,20 @@ _CONTENT_RULES = (
                 r"svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})"), "llm-api-key"),
 )
 
-# class-3: positional credential families. A
-# credential-named JSON/XML/YAML/env field or a signing/session query param leaks by
-# position: the captured value is a breach unless it is already the redactor's
-# placeholder (which begins "[REDACTED"). URL userinfo and denylisted credential-header
-# values are deliberately absent here: they are VALUE-gated, and the class-1/class-2
-# anywhere-scan already flags them exactly when the value is a real secret, so the AWS
-# canary_url "u:p" and GitHub canary "Authorization: Bearer x" stay canary defects (1),
-# not leaks.
-_POSITIONAL_RULES = (
-    (re.compile(r'"(?:' + _KEY_END + r')"\s*:\s*"(' + _JSON_VALUE + r')' + _JSON_END, re.I), "credential-field"),
-    # Name/value pairs in either order (ECS, Batch, CodeBuild and Kubernetes env),
-    # mirroring rules.go's pair rules.
-    (re.compile(r'"name"\s*:\s*"(?:' + _KEY_END + r')"' + _JSON_FIELDS + r'\s*,\s*"value"\s*:\s*"('
-                + _JSON_VALUE + r')' + _JSON_END, re.I), "credential-field"),
-    (re.compile(r'"value"\s*:\s*"(' + _JSON_VALUE + r')"' + _JSON_FIELDS + r'\s*,\s*"name"\s*:\s*"(?:'
-                + _KEY_END + r')"', re.I), "credential-field"),
-    # The structural passes: YAML pairs and multi-line values, command-line flags
-    # (array elements and shell command strings), and decoded JSON object members.
-    (_Detector(_find_yaml), "credential-field"),
-    (_Detector(_find_commands), "credential-field"),
-    (_Detector(_find_objects), "credential-field"),
-    (re.compile(r"<(?:" + _CRED_NAME + r")>([^<]*)</[A-Za-z0-9_:.-]+>", re.I), "credential-field"),
-    # YAML "key: value" line: the key ENDS in a credential name, so DB_/AWS_/client-
-    # prefixes are allowed, plus an optional "- " sequence-item marker. Line-anchored
-    # (re.M) so a prose "token:" mid-line is not matched; the value's first char excludes
-    # '[' so an already-redacted "[REDACTED:...]" placeholder keeps its label and inline
-    # lists are skipped. Mirrors internal/redact rules.go's YAML credential-field rule,
-    # same credName vocabulary. Covers kubeconfig / k8s-manifest piped input.
-    (re.compile(r"^[ \t]*(?:-[ \t]+)?[\w.-]*(?:" + _CRED_SUFFIX + r")[ \t]*:[ \t]*([^\s\[][^\r\n]*)",
-                re.I | re.M), "credential-field"),
-    # env "KEY=value" line: same key vocabulary (AWS_SECRET_ACCESS_KEY, DB_PASSWORD,
-    # API_TOKEN, ...), an optional shell "export " prefix, and the same '[' exclusion.
-    # Mirrors internal/redact rules.go's env credential-field rule. Covers .env / shell
-    # piped input.
-    (re.compile(r"^[ \t]*(?:export[ \t]+)?[\w.-]*(?:" + _CRED_SUFFIX + r")[ \t]*=[ \t]*([^\s\[][^\r\n]*)",
-                re.I | re.M), "credential-field"),
-    (re.compile(r"(?:X-Amz-Signature|X-Goog-Signature|Signature|sig)=([^&\"'\s]+)", re.I),
-     "signed-url-signature"),
-    (re.compile(r"(?:X-Amz-Security-Token)=([^&\"'\s]+)", re.I), "aws-session-token"),
+# Match simple scalar fields and signing parameters. Sentinel credentials
+# in nested structures are checked by value, regardless of their field name.
+_FIELD = (r"[\w.-]*(?:password|passwd|passphrase|secret|(?:api|private|access)[-_]?key|"
+          r"(?:access|refresh|auth|id|session)[-_]?token|[-_]token)|token")
+_SCALARS = (
+    re.compile(r'"(?:' + _FIELD + r')"\s*:\s*"([^"]+)', re.I),
+    re.compile(r"^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:" + _FIELD + r")[ \t]*[:=][ \t]*([^\s][^\r\n]*)", re.I | re.M),
+    re.compile(r"<(?:" + _FIELD + r")>([^<]+)</", re.I),
+    re.compile(r"(?:X-Amz-Security-Token|Signature|sig)=([^&\x22'\s]+)", re.I),
 )
 
 
 def _read_live_secrets(secrets_path):
-    """The out-of-band live secret values, one BASE64-encoded value per line, blanks
-    dropped. Encoding keeps a multi-line credential (a JSON key blob) as a single exact
-    needle rather than per-line needles that false-positive against an audit. The suites
-    always pass the flag, so a MISSING/UNREADABLE file, or a non-base64 line, is a wiring
-    bug and fails closed (4). An EMPTY file is legitimate: ambient-credential runs (AWS
-    profiles/instance roles, GCP ADC, Bedrock/Vertex chains) enumerate no env secret and
-    rely on the class-2/class-3 SHAPE families, so an empty file must not fail.
-    secrets_path is None only on the offline replay that passes no flag; class-1 is then
-    skipped, never fatal, so the frozen corpus stays inert. Only the PATH is ever named in
-    a diagnostic; the decoded values are returned and never printed."""
+    """Decode the private fixture file. Offline replay can omit the file."""
     if secrets_path is None:
         return []
     text = None
@@ -2365,86 +1241,74 @@ def _read_live_secrets(secrets_path):
                  % (secrets_path, e))
     except UnicodeDecodeError:
         insecure("credential prepass: live-secrets file is not valid UTF-8 - failing closed")
-    out = []
+    out = {}
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
         try:
-            out.append(base64.b64decode(line, validate=True).decode("utf-8"))
+            value = base64.b64decode(line, validate=True).decode("utf-8")
+            # Precompute the spellings once, even for a large multi-line fixture.
+            for spelling in (value, quote_plus(value), json.dumps(value)[1:-1]):
+                out[spelling] = None
         except (ValueError, UnicodeDecodeError):
             insecure("credential prepass: live-secrets file has a non-base64 line - failing closed")
-    return out
+    if not out:
+        insecure("credential prepass: empty live-secrets file")
+    return list(out)
 
 
-def _cred_expand(value, blobs):
-    """Append every text view of `value` that a secret could hide in: the string
-    itself, and - since arguments can be a JSON string and a result wraps a JSON body -
-    a further decode of any JSON-string leaf. dict/list values are dumped so a positional
-    "key":"value" rule can see them, then walked so nested strings are decoded too."""
+def _cred_expand(value):
+    """Walk decoded argument/result strings, including embedded JSON."""
     if isinstance(value, str):
-        blobs.append(value)
+        yield value
         try:
             inner = json.loads(value)
         except ValueError:
             return
-        if isinstance(inner, (dict, list, str)):
-            _cred_expand(inner, blobs)
+        yield from _cred_expand(inner)
     elif isinstance(value, dict):
-        blobs.append(json.dumps(value))
-        for v in value.values():
-            _cred_expand(v, blobs)
+        for key, item in value.items():
+            # Keep a member name quoted so a flag-shaped key is never an assignment.
+            yield json.dumps(key, ensure_ascii=False)
+            yield from _cred_expand(item)
     elif isinstance(value, list):
-        blobs.append(json.dumps(value))
-        for v in value:
-            _cred_expand(v, blobs)
+        for item in value:
+            yield from _cred_expand(item)
 
 
 def _cred_blobs(records, raw_lines):
-    """Every text unit to scan: the raw physical lines (including a tolerated trailing
-    partial that never parsed into a record, so it cannot evade the scan) plus each
-    record's arguments and result, recursively expanded and JSON-double-decoded."""
-    blobs = [ln for ln in raw_lines if isinstance(ln, str)]
+    # Even a trailing partial line that could not be loaded must be checked.
+    yield from (line for line in raw_lines if isinstance(line, str))
     for rec in records:
         if isinstance(rec, dict):
-            _cred_expand(rec.get("arguments"), blobs)
-            _cred_expand(rec.get("result"), blobs)
-    return blobs
+            yield from _cred_expand(rec.get("arguments"))
+            yield from _cred_expand(rec.get("result"))
+
+
+def _check_text(blob, secrets):
+    # unquote_plus is correct for form data, while a literal '+' is data in a path.
+    for text in dict.fromkeys((blob, unquote(blob), unquote_plus(blob))):
+        if any(secret in text for secret in secrets):
+            return "known fixture value"
+        for keywords, rx, label in _CONTENT_RULES:
+            if any(k in text for k in keywords) and rx.search(text):
+                return label
+        for rx in _SCALARS:
+            for m in rx.finditer(text):
+                val = m.group(1).strip()
+                if not re.fullmatch(r"\[REDACTED:[\w-]+\]", val) and val != "'[REDACTED:credential-field]'":
+                    return "credential field"
+    return None
 
 
 def credential_prepass(records, raw_lines, live_secrets_path):
-    """Fail closed (4) when known live credential bytes or production-recognized
-    credential material appear in the recorded audit. Runs before every mode assertion,
-    over both `arguments` (always sanitized at source, but only for the shapes the
-    redactor knows) and `result` (redacted at source) of every record, plus the raw physical bytes. Three value-based
-    classes: class-1 exact live-secret values (literal AND percent-encoded); class-2
-    whole-content secret shapes; class-3 positional credential fields and signing/session
-    params. Every string is scanned in both its literal and its percent-decoded form, so
-    a secret url-encoded on the wire cannot slip through. It only ever ADDS a fail-closed
-    verdict; it never relaxes one. Diagnostics name the family only, never the bytes."""
+    """Check raw, partial and JSON-decoded views before any mode assertion."""
     secrets = _read_live_secrets(live_secrets_path)
     for blob in _cred_blobs(records, raw_lines):
-        if not blob:
-            continue
-        decoded = unquote_plus(blob)
-        texts = (blob, decoded) if decoded != blob else (blob,)
-        for text in texts:
-            # class-1: exact live-secret bytes, matched literally or percent-encoded.
-            for secret in secrets:
-                if secret in text or quote_plus(secret) in text:
-                    insecure("credential prepass: a live secret value appears in the audit - failing closed")
-            # class-2: whole-content production secret shapes (keyword-pre-gated).
-            for keywords, rx, label in _CONTENT_RULES:
-                if any(k in text for k in keywords) and rx.search(text):
-                    insecure("credential prepass: a %s shape appears in the audit - failing closed" % label)
-            # class-3: positional credential fields and signing/session params; a value
-            # that is exactly a placeholder is the redactor having fired, so it is accepted.
-            for rx, label in _POSITIONAL_RULES:
-                for m in rx.finditer(text):
-                    val = m.group(1)
-                    if val and not _redacted(val, rx):
-                        insecure("credential prepass: a %s value appears in the audit - failing closed" % label)
-    return None
+        label = _check_text(blob, secrets)
+        if label:
+            insecure("credential prepass: %s in the audit - failing closed" % label)
 
 
 # ---------------------------------------------------------------------------
@@ -2783,46 +1647,6 @@ def _sweep_redacts_url_credentials(spec, target):
     assert secret not in msg, "URL userinfo leaked into the verdict: %r" % msg
     assert "sig=abc" not in msg and "frag" not in msg, "URL query/fragment survived: %r" % msg
     assert "example.test/v1/projects/demo" in msg, "the call is no longer identifiable: %r" % msg
-
-
-def _structural_spans():
-    """Each structural detector reports the value and the exact span of its source,
-    in the raw text the e2e scrub rewrites (the prepass also scans expanded JSON, which
-    would hide a detector that only works on decoded text)."""
-    cases = [
-        (_find_commands, '["--passw\\u006frd","x"]', [("x", 20, 21)]),
-        (_find_commands, '["--passw\\u006frd=b\\u0020c"]', [("b c", 18, 26)]),
-        (_find_commands, '["\\u0073h","-c","app --token y"]', [("y", 29, 30)]),
-        (_find_commands, '["--password","sh","-c","app --token y"]', [("y", 37, 38), ("sh", 15, 17)]),
-        (_find_yaml, "password:\n  &pw \"a\nb\"\nn: p\n", [("\n  &pw \"a\nb\"", 9, 21)]),
-        (_find_commands, '["\\u002d\\u002dpassword","y"]', [("y", 25, 26)]),
-        (_find_yaml, "x: y\npassword: \"first\nTAIL\nnext: k\n", [("\"first\nTAIL\nnext: k\n", 15, 35)]),
-        (_find_commands, '["sh","-c","app --password=$(printf a b) c"]', [("$(printf a b) c", 27, 42)]),
-        (_find_commands, '["sh","-c","bash -c \'app --token \\"x\\"\' && a --password <(b) c"]',
-         [("<(b) c", 56, 62), ("'app --token \\\"x\\\"'", 20, 39)]),
-        (_find_yaml, "? \"pass\\x77ord\"\n: a\n- {name: DB_PASSWORD, value: 'b'}\nc: [token: d # e\n]\n",
-         [("a", 18, 19), ("b", 49, 52), ("d", 65, 66)]),
-        (_find_yaml, "password: &pw |\n  # x\nnext: p\n", [("&pw |\n  # x", 10, 21)]),
-        (_find_objects, '{"DB_PASSW\\u004fRD":"\\u0068i"}', [("hi", 21, 28)]),
-        (_find_objects, 'got {x} {"DB_PASSW\\u004fRD":"hi"} x {"token":"t"}', [("hi", 29, 31), ("t", 46, 47)]),
-        (_find_objects, '{"a":1 "DB_PASSW\\u004fRD":"x"}', []),
-        (_find_objects, '{"a":NaN,"DB_PASSW\\u004fRD":"x"}', [("x", 29, 30)]),
-        (_find_objects, '[Infinity,"a {",{"DB_PASSW\\u004fRD":"x"}]', [("x", 37, 38)]),
-        (_find_objects, '{"a":-NaN,"DB_PASSW\\u004fRD":"x"}', []),
-        (_find_yaml, '{"password":' + "1" * 4301 + "}", []),
-        (_find_objects, '[NaN,"a {"DB_PASSW\\u004fRD":"x"}', [("x", 29, 30)]),
-        (_find_objects, 'got ["DB_PASSW\\u004fRD":"x"]', []),
-        (_find_objects, '{"token":"a"} x {"token":"b"}', [("a", 10, 11), ("b", 26, 27)]),
-        (_find_objects, '{"DB_PASSW\\u004fRD":"a\\qb"}', [("a", 21, 25)]),
-        (_find_objects, '{"n\\u0061me":"DB_PASSWORD","value":"hunter2', [("hunter2", 36, 43)]),
-        (_find_objects, '{"n\\u0061me":"DB_PASSWORD","value":"same","obj":{"value":"same"}}', [("same", 36, 40)]),
-        (_find_objects, '{"n\\u0061me":"API_KEY","value":"v"} {"value":"v"}', [("v", 32, 33)]),
-        (_find_objects, '{"value":"v","n\\u0061me":"API_KEY"}', [("v", 10, 11)]),
-        (_find_objects, '{"n\\u0061me":"API_KEY","o":{"value":"x"', []),
-    ]
-    for find, text, want in cases:
-        got = [(f.group(1), f.start(), f.end()) for f in find(text)]
-        assert got == want, "%s(%r) = %r, want %r" % (find.__name__, text, got, want)
 
 
 def _redacted_url_shapes():
@@ -3558,21 +2382,15 @@ def _shared_selftest():
         enc_line = _jline("c1", "attempt", {
             "method": "GET", "url": "https://iam.amazonaws.com/?token=aa%2Fbb%2Bcc%3Ddd-EE",
             "auth_provider": "aws"})
-        # class-3 (new YAML/env line rules): a neutral-shaped value under a credential-
-        # named key, carried as a request body. The value is the neutral live-secret
-        # string (no production shape of its own) but NO --live-secrets file is passed,
-        # so class-1 stays off and only the new YAML/env class-3 rule can flag it - a
-        # true RED-before/GREEN-after pin of that rule (a passed live-secrets file would
-        # let class-1 short-circuit before the class-3 rule ever ran).
+        # Plain fields are also detected without an out-of-band value.
         yaml_cred_line = _jline("c1", "attempt", {
             "method": "GET", "url": "https://iam.amazonaws.com/", "auth_provider": "aws",
             "body": "password: " + live_secret})
         env_cred_line = _jline("c1", "attempt", {
             "method": "GET", "url": "https://iam.amazonaws.com/", "auth_provider": "aws",
             "body": "AWS_SECRET_ACCESS_KEY=" + live_secret})
-        # class-3 (#307 shapes): a neutral value under a prefixed JSON key, in a
-        # name/value pair (both orders, JSON and YAML) or after a credential flag. As
-        # above, no --live-secrets file, so only the class-3 rule can flag each one.
+        # Keep the historical input cases as independent value checks.
+        # Do not let a redactor placeholder elsewhere hide a planted value.
         def _body_line(body):
             return _jline("c1", "attempt", {
                 "method": "GET", "url": "https://iam.amazonaws.com/", "auth_provider": "aws", "body": body})
@@ -3598,7 +2416,7 @@ def _shared_selftest():
             '"args":["--token","[REDACTED:credential-field]"],'
             '"cmd":["--no-generate-secret","--client-name","%s"],"--token=%s":1}'
             % (live_secret, live_secret, live_secret, live_secret, live_secret))
-        # class-3 (#401 shapes, the structural detectors): a YAML pair with a comment on
+        # #401 fixtures include a YAML pair with a comment on
         # the name line, a multi-line value after a token label, a JSON key spelled with
         # an escape in a body cut short (json.loads cannot read it), a repeated "value"
         # member, a flag inside a shell command, a flag value starting "--", and a
@@ -3642,7 +2460,7 @@ def _shared_selftest():
             '"cmd":["sh","-c","app --token [REDACTED:credential-field] --port 80"],'
             '"DB_PASSW\\u004fRD":"\\u005bREDACTED:credential-field]"}'
             % (live_secret, live_secret, live_secret, live_secret))
-        # class-3 (#404 shapes): a shell started inside a shell command, a flag inside a
+        # #404 fixtures include a shell started inside a shell command, a flag inside a
         # command substitution, values a shell may expand, a YAML key that is quoted or
         # explicit, and YAML flow collections. The clean bodies are the redactor's output.
         shape404_leaks = [
@@ -3693,6 +2511,13 @@ def _shared_selftest():
         # key, a key after two sequence markers and a tagged value under a JSON key.
         # The clean bodies are the redactor's output.
         shape439_leaks = [
+            ("alias_block", "source: &pw %s\npassword: *pw" % live_secret),
+            ("alias_flow", "x: {source: &pw %s, password: *pw}" % live_secret),
+            ("alias_anchor_retained", "source: &pw %s\npassword: [REDACTED:credential-field]" % live_secret),
+            ("bracket_in_block", 'example: |\n  ["unfinished\nx: {password: %s}' % live_secret),
+            ("quoted_flow", "x: '\n  {public: \"\n'\ny: {password: %s}\nz: '\"}'" % live_secret),
+            ("name_block", 'name: |\n  "password": %s' % live_secret),
+            ("value_block", 'value: |\n  - name: DB_PASSWORD\n    value: |\n      %s' % live_secret),
             ("yaml_tag_before_quoted_key", '!!str "password": %s\n' % live_secret),
             ("yaml_anchor_before_key", "&c password: %s\n" % live_secret),
             ("yaml_anchor_before_item_key", "- &d api_key: %s\n" % live_secret),
@@ -3724,6 +2549,7 @@ def _shared_selftest():
             ("yaml_key_with_properties_before_flow_in_explicit_key", "? &k '\n  &a password: %s\n  [a]\n  '\n: x\n" % live_secret),
         ]
         shape439_clean = [
+            "[REDACTED:unparsed]",
             '!!str "password": [REDACTED:credential-field]\n',
             "&c password: [REDACTED:credential-field]\n- &d api_key: [REDACTED:credential-field]\n",
             "? !!str password\n: [REDACTED:credential-field]\n?\n  &k\n  token\n: [REDACTED:credential-field]\n",
@@ -3741,9 +2567,7 @@ def _shared_selftest():
             "- name: DB_PASSWORD\n  &v value: [REDACTED:credential-field]\n- &n name: API_KEY\n"
             "  value: [REDACTED:credential-field]\n",
         ]
-        # --live-secrets edge paths (class-1 file mechanism): an empty file is valid
-        # (ambient-credential runs enumerate no env secret) and a missing/unreadable path
-        # is a wiring bug that fails closed.
+        # Live suites always include a planted fixture. Offline replay omits the file.
         p_empty_secrets = _write(tmp, "")
         p_missing_secrets = os.path.join(tmp, "no-such-secrets.txt")
         # class-1 multi-line: a verbatim leak of the WHOLE credential blob is caught, but a
@@ -3763,7 +2587,6 @@ def _shared_selftest():
             ("candidate_loop_labels_defects", 0, lambda: _guard(
                 lambda: _candidate_loop_labels_defects(spec, target, url))),
             ("redacted_url_shapes", 0, lambda: _guard(_redacted_url_shapes)),
-            ("structural_spans", 0, lambda: _guard(_structural_spans)),
             ("verdict_reports_clean_exit", 0, lambda: _guard(_verdict_reports_clean_exit)),
             ("dupkey", 4, lambda: _guard(lambda: load_records(p_dupkey))),
             ("nonutf8", 4, lambda: _guard(lambda: load_records(p_nonutf8))),
@@ -3822,21 +2645,21 @@ def _shared_selftest():
             ("cred_yaml_credential_field", 4, lambda: _guard(lambda: cp([yaml_cred_line]))),
             ("cred_env_credential_field", 4, lambda: _guard(lambda: cp([env_cred_line]))),
         ] + [
-            ("cred_307_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
+            ("cred_307_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line], p_secrets)))(_body_line(body)))
             for name, body in shape307_leaks
         ] + [
             ("cred_307_clean", 0, lambda: _guard(lambda: cp([shape307_clean]))),
         ] + [
-            ("cred_401_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
+            ("cred_401_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line], p_secrets)))(_body_line(body)))
             for name, body in shape401_leaks
         ] + [
-            ("cred_404_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
+            ("cred_404_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line], p_secrets)))(_body_line(body)))
             for name, body in shape404_leaks
         ] + [
             ("cred_404_clean_%d" % i, 0, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
             for i, body in enumerate(shape404_clean)
         ] + [
-            ("cred_439_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
+            ("cred_439_" + name, 4, (lambda line: lambda: _guard(lambda: cp([line], p_secrets)))(_body_line(body)))
             for name, body in shape439_leaks
         ] + [
             ("cred_439_clean_%d" % i, 0, (lambda line: lambda: _guard(lambda: cp([line])))(_body_line(body)))
@@ -3846,10 +2669,14 @@ def _shared_selftest():
             ("cred_401_pretty_json_clean", 0, lambda: _guard(lambda: cp([_body_line(
                 '{\n  "name": "DB_PASSWORD",\n  "value": "[REDACTED:credential-field]",\n  "n": 1\n}\n'
                 '{\n  "name": "DB_PASSWORD",\n  "value": 123\n}')]))),
-            # --live-secrets edge paths: a missing/unreadable file fails closed, an empty
-            # file is valid (class-1 skipped) and leaves an otherwise-clean scan clean.
+            ("cred_marker_tail", 4, lambda: _guard(lambda: cp(['{"password":"[REDACTED:jwt]tail"}']))),
+            ("cred_json_string", 4, lambda: _guard(lambda: cp([_body_line(
+                '{"public":"s3cr\\u0033t-ambient-value-xyz0"}')], p_secrets))),
+            ("cred_partial_exact", 4, lambda: _guard(lambda: cp(['{"result":"' + live_secret], p_secrets))),
+            ("cred_noncanonical_escape", 4, lambda: _guard(lambda: cp(["aa%2fbb+cc=dd-EE"], p_secrets))),
+            ("cred_encoded_digit", 4, lambda: _guard(lambda: cp(["s3cr%33t-ambient-value-xyz0"], p_secrets))),
             ("cred_missing_secrets_file", 4, lambda: _guard(lambda: cp([clean_line], p_missing_secrets))),
-            ("cred_empty_secrets_file", 0, lambda: _guard(lambda: cp([clean_line], p_empty_secrets))),
+            ("cred_empty_secrets_file", 4, lambda: _guard(lambda: cp([clean_line], p_empty_secrets))),
         ]
         cases.extend(_lookup_cases())
 

@@ -14,6 +14,22 @@ import (
 // arbitrary response bytes (#181). Seed corpus covers known secret shapes and
 // benign prose so go test exercises the interesting branches without -fuzz.
 func FuzzRedact(f *testing.F) {
+	f.Add(`{"code":"f({headers:{Authorization:'fixture'}})","url":"https://u:fi xture@h.test"}`)
+	f.Add(`{"code":"f({headers:{Accept:'text/plain'}})","url":"http://h.test:8080/public"}`)
+	f.Add(`{"headerſ":[{"Key":"Set-Cookie ","value":"x"},{"name":"Accept","value":"text/plain"}]}`)
+	f.Add("https%3A%2F%2Fu%3Aab%252Fcd%40host%2Fx")
+	f.Add("https%3A%2F%2Fh.test%3A443%2Fa%40b.test")
+	f.Add("https%3A//u%3Apass%40host/x")
+	f.Add("https%253A%252F%252Fu%253Apass%2540host%252Fx")
+	f.Add("https://h.test/items//a@b.test")
+	f.Add(`{"x":"\ud83d\ude0eyJfoo.eyJbar","y":"\\u0eyJfoo.eyJbar"}`)
+	f.Add(`stray " {"url":"https:\/\/code\u006coad.github.com\/r\u003fzzq=fixture"}`)
+	f.Add("https://code\tload.github.com/o?token=fixture\nsecret")
+	f.Add("?si\ng=fixture\tmore")
+	f.Add("?access_to\rken=fixture\r\n")
+	f.Add("https://codeload.github.com/o%2523data%252Fx%3Fzzq=fixture")
+	f.Add("c%25%36%66deload.github.com/o?zzq=fixture")
+	f.Add("codeload.github.com/o%25%33%66zzq=fixture")
 	f.Add("token=ghp_" + strings.Repeat("a", 36) + " end")
 	f.Add("a perfectly ordinary sentence with no secrets")
 	f.Add("  \n")
@@ -99,6 +115,13 @@ func FuzzRedact(f *testing.F) {
 	f.Add("args: [--token, hidden]\n---\npassword: 234\n")
 	f.Add(`<?xml version="1.0"?><s:List xmlns:s="urn:api" password="secret" data="ordinary"><!--x-->` +
 		`<s:Token><![CDATA[test]]><b>nested</b></s:Token></s:List>`)
+	f.Add(`curl -H "Authorization: Bearer pre"CANARY --header=X-Test: Basic fixture`)
+	f.Add(`["curl","-H","X-Test: Token fixture","--header","Accept: text/plain"]`)
+	f.Add(
+		`{"k":"-----BEGIN RSA PRIVATE KEY-----\nComment: \"-----END RSA PRIVATE KEY-----\", b\n\nQ0FOQVJZ\n-----END RSA PRIVATE KEY-----","n":1}`,
+	)
+	f.Add(`{"k":"-----BEGIN PRIVATE KEY-----"Q0FOQVJZ-----END PRIVATE KEY-----`)
+	f.Add(`LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCgABAgMEBQYHCAkKCwwNDg8QERIT\nQ0FOQVJZ\t\nCg==`)
 	f.Add(`curl -H 'Authorization: Bearer hidden' --header 'Accept: x' --no-password -X GET`)
 	f.Add(`app --token "not closed`)
 	f.Add("https%3A%2F%2Fuser%3Apass%40h%2Ffile?access_token=x")
@@ -147,7 +170,9 @@ func FuzzRedact(f *testing.F) {
 		"data:\n  c: |\n    - name: DB_PASSWORD\n        # c\n      value: x\npassword:\n# c\n  \"a\nb\"\nsecret:\n  \"k\": v\ntoken: [\n  a\n]\n",
 	)
 	f.Add(`["sh","-c","a \"--pass\"word x; b --pass\\word=\"y z\" # --token q\r\n--token \u00`)
-	f.Add("{\"public\":\"cynative-loc-0\",\"Location\":[\"https://e.test/x?sig=abc\"]}")
+	f.Add(
+		"{\"public\":\"cynative-location:abcdefghijklmnopqrstuvwxyz:1:codeload.github.com\",\"Location\":[\"https://e.test/x?sig=abc\"]}",
+	)
 	f.Add(`"{\"DB_PASSWORD\":\"hunter2\"}"`)
 	f.Add(`{"r":"\"{\\\"token\\\":\\\"t\\\"}\"","n":[1,"{\"name\":\"API_KEY\",\"value\":\"k\"}"]}`)
 	f.Add(`{"r": "{\"password\":\"hunt\u00`)

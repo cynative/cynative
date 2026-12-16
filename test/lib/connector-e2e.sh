@@ -182,142 +182,21 @@ e2e_pin_audit_size() {
 	export CYNATIVE_AUDIT_COMPRESS=false
 }
 
-# _e2e_scrub_file SRC DEST SECRET_FILE - write a scrubbed copy of SRC to DEST.
-# SECRET_FILE may be empty (no exact class-1 live-secret values to scrub; the
-# class-2/class-3 shape families still run). Reuses the shared audit parser's regex
-# families (test/lib/connector_audit/engine.py _CONTENT_RULES/_POSITIONAL_RULES/
-# _read_live_secrets) so the scrub can never drift from the credential prepass that
-# gates the run. Matches class-1 in both literal and percent-encoded form and
-# class-2/class-3 in both literal and percent-decoded form (cynative#59 review-4):
-# a shape or a live secret hiding behind percent-encoding must not survive into the
-# published summary. Those passes only know a secret's literal and quote_plus()
-# canonical form, so a NON-canonical reversible encoding (lowercase %2f, an over-
-# encoded %61%62, %20 for a space) would still slip through; a final line backstop
-# mirrors the prepass's decoded-view detection and drops any whole line whose
-# percent-decoded form still reveals a secret the passes could not scrub, the only
-# safe move when the encoding cannot be enumerated (cynative#152). Never fails the
-# caller (a scrub problem must not mask the real failure being reported): on any error
-# it falls back to writing an empty DEST.
+# Inspect the whole artifact, including multiline credentials. If any value
+# matches, withhold the entire copy. Raw evidence stays in the private workdir.
+# A read or scanner failure must never copy unchecked data to the upload.
 _e2e_scrub_file() {
-	_src=$1
-	_dst=$2
-	_secrets=$3
-	python3 -B - "$_src" "$_dst" "$_secrets" "$_connector_e2e_dir/lib" <<'PYEOF' || : > "$_dst"
+	python3 -B - "$1" "$2" "$3" "$_connector_e2e_dir/lib" <<'PYEOF' || : > "$2"
 import sys
-from urllib.parse import quote_plus, unquote_plus
+from pathlib import Path
 
 sys.path.insert(0, sys.argv[4])
-from connector_audit.engine import _CONTENT_RULES, _POSITIONAL_RULES, _read_live_secrets, _redacted
+from connector_audit.engine import _check_text, _read_live_secrets
 
-src, dst, secrets_path = sys.argv[1], sys.argv[2], (sys.argv[3] or None)
-secrets = [s for s in _read_live_secrets(secrets_path) if s] if secrets_path else []
-
-
-def redact_decoded_matches(t, decoded):
-    """Pass 1: find every class-1/2/3 match in the CLEAN decoded view and redact its
-    full span - both literal and percent-encoded form - directly in `t` (still
-    untouched by any other pass). This must run BEFORE any literal-regex pass touches
-    `t`: a shape whose characters straddle a percent-encoded byte (e.g. a base64 blob
-    containing "+") would otherwise regex-match only its unencoded prefix in `t`,
-    leaving a half-redacted shape with a leftover encoded tail - a real leak. Finding
-    the full match in `decoded` first and mopping up both encodings in one shot avoids
-    that entirely."""
-    for secret in secrets:
-        if secret and secret in decoded:
-            t = t.replace(secret, "[REDACTED:live-secret]")
-            enc = quote_plus(secret)
-            if enc != secret:
-                t = t.replace(enc, "[REDACTED:live-secret]")
-    for keywords, rx, label in _CONTENT_RULES:
-        if any(k in decoded for k in keywords):
-            for m in rx.finditer(decoded):
-                val = m.group(0)
-                t = t.replace(val, "[REDACTED:%s]" % label)
-                enc = quote_plus(val)
-                if enc != val:
-                    t = t.replace(enc, "[REDACTED:%s]" % label)
-    for rx, label in _POSITIONAL_RULES:
-        for m in rx.finditer(decoded):
-            val = m.group(1)
-            if not val or _redacted(val, rx):
-                continue
-            t = t.replace(val, "[REDACTED:%s]" % label)
-            enc = quote_plus(val)
-            if enc != val:
-                t = t.replace(enc, "[REDACTED:%s]" % label)
-    return t
-
-
-def has_secret(t):
-    """True when a class-1 live secret, a class-2 shape, or a class-3 positional
-    credential value appears in `t` - the same detection the credential prepass runs,
-    over the same imported rules. A placeholder carries none of these shapes and the
-    class-3 loop skips a value that is exactly one, so an already-redacted line reads clean."""
-    for secret in secrets:
-        if secret and secret in t:
-            return True
-    for keywords, rx, _label in _CONTENT_RULES:
-        if any(k in t for k in keywords) and rx.search(t):
-            return True
-    for rx, _label in _POSITIONAL_RULES:
-        for m in rx.finditer(t):
-            val = m.group(1)
-            if val and not _redacted(val, rx):
-                return True
-    return False
-
-
-def redact_literal(t):
-    """Pass 2: the ordinary literal-matching redaction, over whatever pass 1 left
-    (secrets/shapes never behind encoding, the common case)."""
-    for secret in secrets:
-        t = t.replace(secret, "[REDACTED:live-secret]")
-        enc = quote_plus(secret)
-        if enc != secret:
-            t = t.replace(enc, "[REDACTED:live-secret]")
-    for keywords, rx, label in _CONTENT_RULES:
-        if any(k in t for k in keywords):
-            t = rx.sub("[REDACTED:%s]" % label, t)
-    for rx, label in _POSITIONAL_RULES:
-        def repl(m, _label=label):
-            val = m.group(1)
-            if not val or _redacted(val, rx):
-                return m.group(0)
-            whole = m.group(0)
-            s, e = m.start(1) - m.start(0), m.end(1) - m.start(0)
-            return whole[:s] + ("[REDACTED:%s]" % _label) + whole[e:]
-        t = rx.sub(repl, t)
-    return t
-
-
-try:
-    with open(src, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-except OSError:
-    text = ""
-
-decoded = unquote_plus(text)
-if decoded != text:
-    text = redact_decoded_matches(text, decoded)
-text = redact_literal(text)
-
-# Pass 3: non-canonical-encoding backstop (cynative#152). Passes 1-2 know only a
-# secret's literal and quote_plus() canonical form, so a secret in a NON-canonical
-# reversible encoding (lowercase %2f, an over-encoded %61%62, %20 for a space) survives
-# them. Mirror the credential prepass line by line, over whatever passes 1-2 left: if a
-# line's percent-decoded view still reveals a secret/shape the redaction could not
-# scrub from the line itself, drop the whole line - the only safe move when the
-# encoding cannot be enumerated. A line already clean after passes 1-2 decodes to no
-# secret, so this never over-redacts a benign percent-encoded line (a path, a query).
-lines = text.split("\n")
-for i, line in enumerate(lines):
-    dec = unquote_plus(line)
-    if dec != line and has_secret(dec):
-        lines[i] = "[REDACTED-LINE]"
-text = "\n".join(lines)
-
-with open(dst, "w", encoding="utf-8") as f:
-    f.write(text)
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+if _check_text(text, _read_live_secrets(sys.argv[3] or None)):
+    text = "[REDACTED:artifact]\n"
+Path(sys.argv[2]).write_text(text, encoding="utf-8")
 PYEOF
 }
 
@@ -326,8 +205,7 @@ PYEOF
 # ARTIFACTS_DIR is empty (the local default; CI sets CONNECTOR_E2E_ARTIFACTS_DIR,
 # cynative#153). Writes <ARTIFACTS_DIR>/<SUITE>/<phase>.{out,err} for every *.out/
 # *.err file WORKDIR holds (read/canary/secretscan, whichever phases ran before the
-# failure), each scrubbed by _e2e_scrub_file over the class-1 exact live-secret
-# values from SECRET_FILE and the class-2/class-3 secret-shape families, plus
+# failure). Withhold a copy on any fixture, token or field match. Include
 # meta.txt naming only the suite and the collected filenames - never secret bytes.
 #
 # Deliberately does NOT copy *.audit.log. Tool ARGUMENTS are sanitized only for
@@ -364,24 +242,10 @@ e2e_collect_artifacts() {
 	return 0
 }
 
-# e2e_write_live_secrets DEST VAR... - build the out-of-band class-1 live-secret file
-# the credential prepass reads via --live-secrets. Writes each SET and NON-EMPTY named
-# env var's value, base64-encoded onto ONE line, to DEST at mode 0600; the values never
-# touch argv or a diagnostic. The encoding keeps the WHOLE value as a single exact-value
-# class-1 needle: a multi-line credential (a JSON key blob, a PEM) written raw would be
-# split into per-line needles - "{", "}", URLs, project ids - that false-positive against
-# any audit legitimately containing them, whereas the encoded whole value only matches an
-# actual verbatim leak of the credential. _read_live_secrets base64-decodes each line back
-# to the exact value. DEST must be its OWN mktemp path OUTSIDE the retained workdir, and its
-# removal must be composed into the suite's existing cleanup() (rm -f "$secret_file"),
-# never a competing `trap ... EXIT INT TERM` - which in POSIX sh would REPLACE the
-# suite's signal handlers and break the EXIT-cleanup + INT/TERM-exit-130/143 discipline.
-# The file MAY be empty: ambient-credential runs (AWS profiles/instance roles, GCP ADC,
-# Bedrock/Vertex chains) enumerate no env secret and are covered by the class-2/class-3
-# SHAPE families, so an empty file is valid and must not fail. The var value is read
-# through eval on the caller-supplied name (POSIX sh has no other portable indirection),
-# the same seam e2e_require_env uses; the names are compile-time literals in the suites.
-e2e_write_live_secrets() {
+# Record each configured value as one base64 line in a private file.
+# Ambient profiles do not expose credentials. Register the fixture's planted
+# value independently so the same assertion works with those profiles too.
+e2e_write_live_secrets() (
 	_dest=$1
 	shift
 	# Fail closed if base64 is missing. POSIX sh has no pipefail, so a missing base64
@@ -391,13 +255,20 @@ e2e_write_live_secrets() {
 		printf 'FAIL: base64 not found - refusing to run without class-1 live-secret detection\n' >&2
 		return 1
 	}
-	: > "$_dest"
-	chmod 600 "$_dest"
-	for _var in "$@"; do
+	umask 077
+	: > "$_dest" || return 1
+	chmod 600 "$_dest" || return 1
+	for _var in "$@" CYNATIVE_E2E_FIXTURE_SECRET; do
+		case $_var in ''|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;; esac
 		eval "_val=\${$_var:-}"
 		[ -n "$_val" ] || continue
 		# Base64-encode the whole value onto one line (tr collapses base64's own line
 		# wrapping) so a multi-line value stays a single class-1 needle. See the header.
-		{ printf '%s' "$_val" | base64 | tr -d '\n'; printf '\n'; } >> "$_dest"
+		_encoded=$(printf '%s' "$_val" | base64) || return 1
+		printf '%s' "$_encoded" | tr -d '\n' >> "$_dest" || return 1
+		printf '\n' >> "$_dest"
 	done
-}
+	if [ ! -s "$_dest" ]; then
+		printf '%s' 'cynative-redaction-probe' | base64 > "$_dest" || return 1
+	fi
+)

@@ -17,7 +17,9 @@ type rule struct {
 }
 
 const (
-	pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
+	// Header values are opaque. In particular a Comment can quote an END line.
+	pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?i:Comment):[^\r\n]*|.)*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
+	base64Gap  = `(?:[ \t\r\n]|\\+[rnt])+`
 	base64Char = `(?:[A-Za-z0-9+/=]|\\+/)`
 )
 
@@ -29,12 +31,13 @@ var tokens = []rule{
 		repl:     placeholder("pem-private-key"),
 	},
 	// Base64 PEM can appear under any key. YAML can fold newlines to spaces,
-	// and logs can retain literal escapes for whitespace and slashes. Require
-	// 32 base64 characters per continuation to leave short labels like "users:".
+	// and logs can retain literal whitespace escapes. Consume short final
+	// quanta too, while keeping short lines such as "OK" and "name: value".
 	{
 		keywords: []string{"LS0tLS1CRUdJTi"},
 		re: regexp.MustCompile(
-			`LS0tLS1CRUdJTi` + base64Char + `+(?:(?:[ \t\r\n]|\\+[rnt])+` + base64Char + `{32,})*`,
+			`LS0tLS1CRUdJTi` + base64Char + `+(?:` + base64Gap + base64Char + `{8,})*` +
+				`(?:` + base64Gap + base64Char + `{3}(?:=|` + base64Char + `\z))?`,
 		),
 		repl: placeholder("base64-pem"),
 	},
@@ -123,7 +126,7 @@ var (
 )
 
 func credential(name string) bool {
-	_, header := IsCredentialHeader(strings.TrimSpace(name))
+	_, header := IsCredentialHeader(name)
 	return header || keyPattern.MatchString(name) && !cursor.MatchString(name)
 }
 
@@ -157,7 +160,7 @@ func CredentialHeaders() []string {
 // IsCredentialHeader returns name's canonical form if it is a credential header, folding case and
 // '_' to '-' as Rack-style backends do.
 func IsCredentialHeader(name string) (string, bool) {
-	name = strings.ReplaceAll(name, "_", "-")
+	name = strings.ReplaceAll(strings.TrimSpace(name), "_", "-")
 	for _, h := range credentialHeaderNames {
 		if strings.EqualFold(name, h) {
 			return h, true

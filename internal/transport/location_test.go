@@ -249,9 +249,6 @@ func TestCLI_LocationWire(t *testing.T) {
 	t.Parallel()
 	const start = "HTTP/1.1 302 Found\r\n"
 	const badField = "Location //example.org/?unknown=fixture-wire"
-	const badMIME = `malformed MIME header: missing colon: "` + badField + `"`
-	const sendError = `http request failed: Get "` + locationIssuer +
-		`": net/http: HTTP/1.x transport connection broken: ` + badMIME
 	const chunked = start + "Transfer-Encoding: chunked\r\nTrailer: Location, X-Report\r\n\r\n1\r\nx\r\n0\r\n"
 	const trailer = chunked + "Location : /trailer?unknown=fixture-wire\r\nX-Report: survived\r\n\r\n"
 	for name, tc := range map[string]struct {
@@ -264,10 +261,10 @@ func TestCLI_LocationWire(t *testing.T) {
 			"[invalid Location]", "[invalid Location]", false,
 		},
 		"trailer":         {trailer, "X-Report: survived", `"body":"x"`, false},
-		"malformed field": {start + badField + "\r\n\r\n", sendError, sendError, true},
+		"malformed field": {start + badField + "\r\n\r\n", fixedLocationFailure, fixedLocationFailure, true},
 		"malformed trailer": {
 			chunked + badField + "\r\n\r\n",
-			"transport: read response body: " + badMIME, "transport: read response body: " + badMIME, true,
+			fixedLocationFailure, fixedLocationFailure, true,
 		},
 	} {
 		for _, scoped := range []bool{false, true} {
@@ -288,17 +285,17 @@ func TestCLI_LocationWire(t *testing.T) {
 				args := requestArgsForLocation(t, target, 0)
 				for form, want := range wants {
 					out, err := executeLocation(ctx, c, args, p, form == 1)
-					assertCLILocationWire(t, tc.fails, follow, out, want, err)
+					assertCLILocationWire(t, tc.fails, out, want, err)
 				}
 			})
 		}
 	}
 }
 
-func assertCLILocationWire(t *testing.T, fails, follow bool, out, want string, err error) {
+func assertCLILocationWire(t *testing.T, fails bool, out, want string, err error) {
 	t.Helper()
 	if fails {
-		if err == nil || err.Error() != want || (follow && errors.Unwrap(err) != nil) {
+		if err == nil || err.Error() != want || errors.Unwrap(err) != nil {
 			t.Fatalf("error = %v, want %q", err, want)
 		}
 		return
@@ -851,4 +848,43 @@ func testLocationLaterAudit(t *testing.T) {
 		}
 	}
 	assertLocationAbsent(t, reply+log, "unique-audit-fixture", "unique-fragment-fixture")
+}
+
+func TestCLIStructuredDropsLocationTrailers(t *testing.T) {
+	t.Parallel()
+	const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Location, X-Report\r\n\r\n" +
+		"1\r\nx\r\n0\r\nLocation: /private?opaque=fixture\r\nX-Report: public\r\n\r\n"
+	var resp *http.Response
+	c := newCLILocationClient(func(req *http.Request) (*http.Response, error) {
+		var err error
+		resp, err = rawLocationWire(wire)(req)
+		return resp, err
+	})
+	out, err := c.ExecuteStructured(
+		t.Context(),
+		requestArgsForLocation(t, locationIssuer, 0),
+		[]auth.Provider{&locationProvider{}},
+	)
+	if err != nil || out.Body != "x" || resp.Trailer.Get("X-Report") != "public" ||
+		resp.Trailer.Values("Location") != nil {
+		t.Fatalf("result = %+v, response = %+v, err = %v", out, resp, err)
+	}
+}
+
+func TestResponseHeaderWhitespace(t *testing.T) {
+	t.Parallel()
+	const wire = "HTTP/1.1 200 OK\r\nSet-Cookie : sid=fixture\r\nX-Region: west\r\n\r\n"
+	for _, c := range []*transport.Client{
+		newLocationClient(redact.NewMCP(auth.IsSignedRedirectHost), rawLocationWire(wire)),
+		newCLILocationClient(rawLocationWire(wire)),
+	} {
+		out, err := c.ExecuteStructured(
+			t.Context(),
+			requestArgsForLocation(t, locationIssuer, 0),
+			[]auth.Provider{&locationProvider{}},
+		)
+		if err != nil || out.Headers["X-Region"][0] != "west" || out.Headers["Set-Cookie "][0] != "[REDACTED:header]" {
+			t.Fatalf("structured response = %+v, err = %v", out, err)
+		}
+	}
 }
