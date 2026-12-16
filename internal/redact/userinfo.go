@@ -90,7 +90,7 @@ func userinfoMatch(raw, view string, starts []int, i, j, at int) bool {
 		return false
 	}
 	if starts == nil {
-		return i == 0 || strings.IndexByte(boundary+"=\x60", view[i-1]) >= 0 || schemeSuffix.MatchString(prefix)
+		return i == 0 || strings.IndexByte(boundary+"[=\x60", view[i-1]) >= 0 || schemeSuffix.MatchString(prefix)
 	}
 	password := strings.Contains(view[j:j+at], ":")
 	if !password && !strings.Contains(raw[starts[i]:starts[j]], "%") {

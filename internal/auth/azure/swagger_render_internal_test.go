@@ -463,7 +463,10 @@ func TestRenderOperation_ResponseExtensions(t *testing.T) {
 		{`"x-ms-pageable":{"nextLinkName":null}`, "unspecified", "", "", ""},
 		{`"x-ms-pageable":{"nextLinkName":7}`, "unspecified", "", "", "x-ms-pageable extension is malformed"},
 		{`"x-ms-pageable":[]`, "unspecified", "", "", "x-ms-pageable extension is malformed"},
-		{`"x-ms-long-running-operation":true`, "unspecified", "", "", "Azure-AsyncOperation"},
+		{
+			`"x-ms-long-running-operation":true`, "unspecified", "", "",
+			"Azure-AsyncOperation if present. Otherwise, use Location if supplied.",
+		},
 	} {
 		ref := renderOne(t, "2024-01-01", `"paths":`+op(thingsKey, "get", c.extra, pSub, pVersion), "GET",
 			thingsKey, false)

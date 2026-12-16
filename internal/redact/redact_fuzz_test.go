@@ -16,6 +16,13 @@ import (
 func FuzzRedact(f *testing.F) {
 	f.Add(`{"code":"f({headers:{Authorization:'fixture'}})","url":"https://u:fi xture@h.test"}`)
 	f.Add(`{"code":"f({headers:{Accept:'text/plain'}})","url":"http://h.test:8080/public"}`)
+	f.Add(`{"code":"f({headers:{Accept:'text/plain'}});console.log('cookie')"}`)
+	f.Add(`{"code":"f({headers:[{key:'Private_Token',value:'fixture'}]})"}`)
+	f.Add(`{"code":"f({headers:{/* } */Cookie:'fixture'}})"}`)
+	f.Add(`{"code":"f({headers:{A:'}',Cookie:'fixture'}})"}`)
+	f.Add("proxies=[//u:p@h/x]")
+	f.Add("proxy=(//u:p@h/x)")
+	f.Add("https://h.test/items?cursor=%5B%2F%2Fb%3Ac%40d%5D")
 	f.Add(`{"headerſ":[{"Key":"Set-Cookie ","value":"x"},{"name":"Accept","value":"text/plain"}]}`)
 	f.Add("https%3A%2F%2Fu%3Aab%252Fcd%40host%2Fx")
 	f.Add("https%3A%2F%2Fh.test%3A443%2Fa%40b.test")
@@ -116,6 +123,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`<?xml version="1.0"?><s:List xmlns:s="urn:api" password="secret" data="ordinary"><!--x-->` +
 		`<s:Token><![CDATA[test]]><b>nested</b></s:Token></s:List>`)
 	f.Add(`curl -H "Authorization: Bearer pre"CANARY --header=X-Test: Basic fixture`)
+	f.Add(`{api-host: west, password: example}`)
+	f.Add(`cfg: {example: "curl -H 'Accept: text/plain'", password: example}`)
 	f.Add(`["curl","-H","X-Test: Token fixture","--header","Accept: text/plain"]`)
 	f.Add(
 		`{"k":"-----BEGIN RSA PRIVATE KEY-----\nComment: \"-----END RSA PRIVATE KEY-----\", b\n\nQ0FOQVJZ\n-----END RSA PRIVATE KEY-----","n":1}`,

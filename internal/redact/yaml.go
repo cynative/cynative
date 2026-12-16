@@ -31,12 +31,19 @@ func yamlCandidate(text string) bool {
 			return true
 		}
 	}
-	if !strings.Contains(text, ":") || !strings.Contains(text, "\n") && authHeader.MatchString(text) {
+	sep := mapping.FindStringIndex(text)
+	if sep == nil {
 		return false
 	}
+	// In a curl command the header option precedes the first colon.
+	// A command inside a YAML value must not hide its sibling fields.
+	if !strings.Contains(text, "\n") {
+		if arg := authHeader.FindStringIndex(text); arg != nil && arg[0] < sep[0] {
+			return false
+		}
+	}
 	// Preserve the exact separators and JSON payloads of HTTP header dumps.
-	return mapping.MatchString(text) &&
-		(!headerBlock.MatchString(text) || suspectYAML.MatchString(text))
+	return !headerBlock.MatchString(text) || suspectYAML.MatchString(text)
 }
 
 type yamlScan struct {

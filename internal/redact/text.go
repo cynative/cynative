@@ -16,19 +16,33 @@ var (
 	// belongs to a multiline credential. Only a fence sets group one.
 	codeBlock = regexp.MustCompile("(?ms:^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$)|" +
 		pemPattern + "|" + xmlField.String() + "|" + quotedPair.String())
-	scriptHeaders = regexp.MustCompile(`(?i)\bheaders["']?\s*:\s*[\[{]`)
-	blockLabel    = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
+	blockLabel = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
 )
 
-// A script can use unquoted JavaScript keys. Withhold the script if a
-// header literal mentions a credential instead of interpreting JavaScript.
+// Limit the check to a flat header map or list. A quoted brace or bracket
+// cannot close the literal. For ambiguous syntax retain the whole-script check.
+const scriptString = `"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`
+
+var scriptHeaders = regexp.MustCompile(`(?i)\bheaders["']?\s*:\s*(\{(?:` + scriptString +
+	`|[^{}'"/\x60])*\}|\[(?:` + scriptString + `|[^\[\]'"/\x60])*\]|[\[{])`)
+
 func hasScriptCredentials(code string) bool {
-	if scriptHeaders.MatchString(code) {
-		folded := strings.ToLower(strings.ReplaceAll(code, "_", "-"))
-		for _, h := range credentialHeaderNames {
-			if strings.Contains(folded, strings.ToLower(h)) {
-				return true
-			}
+	for _, match := range scriptHeaders.FindAllStringSubmatch(code, -1) {
+		if len(match[1]) == 1 {
+			return mentionsCredentialHeader(code)
+		}
+		if mentionsCredentialHeader(match[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsCredentialHeader(text string) bool {
+	folded := strings.ToLower(strings.ReplaceAll(text, "_", "-"))
+	for _, h := range credentialHeaderNames {
+		if strings.Contains(folded, strings.ToLower(h)) {
+			return true
 		}
 	}
 	return false

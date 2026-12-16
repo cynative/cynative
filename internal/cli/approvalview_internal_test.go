@@ -78,6 +78,17 @@ func TestApprovalPrompt_CodeExecution(t *testing.T) {
 		},
 		{name: "question lookalike", script: "Execute? [y]es once", block: "│ Execute? [y]es once\n"},
 		{
+			name:   "public header and unrelated cookie label",
+			script: "const options={headers:{Accept:'application/json'}};\nconsole.log('cookie', options);",
+			block:  "│ const options={headers:{Accept:'application/json'}};\n│ console.log('cookie', options);\n",
+		},
+		{
+			name:   "credential header in second list entry",
+			script: `f({headers:[{key:'Accept',value:'*/*'},{value:'fixture-opaque-token',key:'Private_Token'}]})`,
+			block:  "│ [REDACTED:unparsed]\n",
+			note:   true,
+		},
+		{
 			name:   "signed url in call",
 			script: "console.log('" + fixtureSignedURL + "');f()",
 			block:  "│ console.log('" + fixtureCutURL + "\n",

@@ -1217,15 +1217,17 @@ _CONTENT_RULES = (
                 r"svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})"), "llm-api-key"),
 )
 
-# Match simple scalar fields and signing parameters. Sentinel credentials
-# in nested structures are checked by value, regardless of their field name.
-_FIELD = (r"[\w.-]*(?:password|passwd|passphrase|secret|(?:api|private|access)[-_]?key|"
-          r"(?:access|refresh|auth|id|session)[-_]?token|[-_]token)|token")
+# Only check the first word of a line assignment. The full text, including
+# anything after a mask or variable reference, is always checked by value.
+_FIELD = (r"([\w.-]*(?:password|passwd|passphrase|secret|(?:api|private|access)[-_]?key|"
+          r"(?:access|refresh|auth|id|session)[-_]?token|[-_]token)|token)")
+_LINE_FIELD = re.compile(r"^[ \t]*(?:export[ \t]+|-[ \t]+)?" + _FIELD + r"[ \t]*[:=][ \t]*([^\s;]+)", re.I | re.M)
 _SCALARS = (
-    re.compile(r'"(?:' + _FIELD + r')"\s*:\s*"([^"]+)', re.I),
-    re.compile(r"^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:" + _FIELD + r")[ \t]*[:=][ \t]*([^\s][^\r\n]*)", re.I | re.M),
-    re.compile(r"<(?:" + _FIELD + r")>([^<]+)</", re.I),
-    re.compile(r"(?:X-Amz-Security-Token|Signature|sig)=([^&\x22'\s]+)", re.I),
+    _LINE_FIELD,
+    re.compile(r'"' + _FIELD + r'"\s*:\s*"([^"]+)', re.I),
+    re.compile(r"<" + _FIELD + r">([^<]+)</", re.I),
+    # JSONL can end a masked signature with a serialized line break or quote.
+    re.compile(r"""(X-Amz-Security-Token|Signature|sig)=((?:[^&"'\s\\]|\\(?![nrt"]))+)""", re.I),
 )
 
 
@@ -1269,8 +1271,9 @@ def _cred_expand(value):
         yield from _cred_expand(inner)
     elif isinstance(value, dict):
         for key, item in value.items():
-            # Keep a member name quoted so a flag-shaped key is never an assignment.
-            yield json.dumps(key, ensure_ascii=False)
+            # Keep each decoded string with its key. Re-encoding the entire
+            # subtree at every level would repeatedly scan nested documents.
+            yield json.dumps({key: item} if isinstance(item, str) else key, ensure_ascii=False)
             yield from _cred_expand(item)
     elif isinstance(value, list):
         for item in value:
@@ -1296,8 +1299,13 @@ def _check_text(blob, secrets):
                 return label
         for rx in _SCALARS:
             for m in rx.finditer(text):
-                val = m.group(1).strip()
-                if not re.fullmatch(r"\[REDACTED:[\w-]+\]", val) and val != "'[REDACTED:credential-field]'":
+                key, val = m.groups()
+                val = val.strip()
+                if key == "id-token" and val in ("read", "write", "none"):
+                    continue
+                if rx is _LINE_FIELD and re.fullmatch(r"""["']?\$\{\{.*|"?\$(?:\{\w+\}|\w+)"?""", val):
+                    continue
+                if not re.fullmatch(r"""(["']?)\[REDACTED:[\w-]+\]\1""", val):
                     return "credential field"
     return None
 
@@ -2670,6 +2678,28 @@ def _shared_selftest():
                 '{\n  "name": "DB_PASSWORD",\n  "value": "[REDACTED:credential-field]",\n  "n": 1\n}\n'
                 '{\n  "name": "DB_PASSWORD",\n  "value": 123\n}')]))),
             ("cred_marker_tail", 4, lambda: _guard(lambda: cp(['{"password":"[REDACTED:jwt]tail"}']))),
+            ("cred_masked_words", 0, lambda: _guard(lambda: cp([_body_line(
+                'export PASSWORD=[REDACTED:credential-field]; echo ok\n--password=[REDACTED:credential-field] keep'
+            )], p_secrets))),
+            ("cred_public_references", 0, lambda: _guard(lambda: cp([_body_line(
+                'permissions:\n  id-token: write\nenv:\n  API_TOKEN: "${{ secrets.CI }}"\nPASSWORD=$VAR # keep'
+            )], p_secrets))),
+            ("cred_literal_dollar", 4, lambda: _guard(lambda: cp(['{"password":"$literal"}']))),
+            ("cred_decoded_key", 4, lambda: _guard(lambda: cp([_body_line(
+                r'{"pass\u0077ord":"opaque-neutral-value"}'
+            )], p_secrets))),
+            ("cred_decoded_mask", 0, lambda: _guard(lambda: cp([_body_line(
+                r'{"pass\u0077ord":"[REDACTED:credential-field]"}'
+            )], p_secrets))),
+            ("cred_signature_newline", 0, lambda: _guard(lambda: cp([
+                json.dumps({"result": "sig=[REDACTED:signed-url-signature]\npublic"})
+            ]))),
+            ("cred_signature_tail", 4, lambda: _guard(lambda: cp([
+                json.dumps({"result": "sig=[REDACTED:signed-url-signature]tail\npublic"})
+            ]))),
+            ("cred_after_mask", 4, lambda: _guard(lambda: cp([_body_line(
+                'export PASSWORD="[REDACTED:credential-field]"; echo ' + live_secret
+            )], p_secrets))),
             ("cred_json_string", 4, lambda: _guard(lambda: cp([_body_line(
                 '{"public":"s3cr\\u0033t-ambient-value-xyz0"}')], p_secrets))),
             ("cred_partial_exact", 4, lambda: _guard(lambda: cp(['{"result":"' + live_secret], p_secrets))),

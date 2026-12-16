@@ -85,6 +85,17 @@ func TestJSONEscapesStayWhole(t *testing.T) {
 func TestCurlHeaderWords(t *testing.T) {
 	t.Parallel()
 	r := redact.New()
+	for _, field := range []string{`api-host: west`, `example: "curl -H 'Accept: text/plain'"`} {
+		in := field + `, password: example`
+		for _, doc := range []string{"{" + in + "}", "cfg: {" + in + "}"} {
+			assertMCPRedaction(
+				t,
+				r.Redact,
+				doc,
+				strings.Replace(doc, "password: example", "password: '[REDACTED:credential-field]'", 1),
+			)
+		}
+	}
 	const keep = " -H 'Accept: application/json' --region west"
 	for _, flag := range []string{"-H ", "-H", "--header ", "--header="} {
 		for _, arg := range []string{

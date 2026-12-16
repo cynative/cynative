@@ -17,7 +17,7 @@ const (
 var (
 	// Shell fragments attached to a quoted value are part of the same
 	// argument. Also cover unquoted examples with spaces after the colon.
-	authHeader = regexp.MustCompile(`(?i)(-H[ \t]*|--header(?:[ \t]+|=))` +
+	authHeader = regexp.MustCompile(`(?i)((?:^|\s)(?:-H[ \t]*|--header(?:[ \t]+|=)))` +
 		`((?:[\w-]+[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?)?` + shellWord + `)`)
 	authScheme    = regexp.MustCompile(`(?i)^(?:Bearer|Basic|Token|Bot)\b`)
 	shellName     = regexp.MustCompile(`^(?:.*/)?(?:sh|bash|ash|zsh|ksh|dash)$`)

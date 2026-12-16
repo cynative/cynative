@@ -26,6 +26,12 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		"tab inside":        {"https://u:p\tq@h.test/x", masked},
 		"any scheme":        {"git+ssh://opaque-user@h.test/x", "git+ssh://redacted-userinfo@h.test/x"},
 		"scheme relative":   {"//u:p@h/x", "//redacted-userinfo@h/x"},
+		"list":              {"proxies=[//u:p@h/x]", "proxies=[//redacted-userinfo@h/x]"},
+		"parentheses":       {"proxy=(//u:p@h/x)", "proxy=(//redacted-userinfo@h/x)"},
+		"encoded list cursor": {
+			"https://h.test/items?cursor=%5B%2F%2Fb%3Ac%40d%5D",
+			"https://h.test/items?cursor=%5B%2F%2Fb%3Ac%40d%5D",
+		},
 		"one slash":         {"https:/u:p@h", "https:/redacted-userinfo@h"},
 		"scheme after path": {"a/b HTtPs:/u:p@h", "a/b HTtPs:/redacted-userinfo@h"},
 		"scheme suffix":     {"git+https:/a@b", "git+https:/a@b"},
