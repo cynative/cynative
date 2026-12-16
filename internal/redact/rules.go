@@ -9,15 +9,20 @@ import (
 // placeholder renders a type-labeled redaction marker.
 func placeholder(label string) string { return "[REDACTED:" + label + "]" }
 
-// A keyword check avoids running each expression over every string leaf.
 type rule struct {
-	keywords []string
-	re       *regexp.Regexp
-	repl     string
+	prefix string
+	re     *regexp.Regexp
+	repl   string
+}
+
+func token(label, pattern string) rule {
+	re := regexp.MustCompile(pattern)
+	prefix, _ := re.LiteralPrefix()
+	return rule{prefix: prefix, re: re, repl: placeholder(label)}
 }
 
 const (
-	// Header values are opaque. In particular a Comment can quote an END line.
+	// A PEM comment can quote an END line.
 	pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?i:Comment):[^\r\n]*|.)*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
 	base64Gap  = `(?:[ \t\r\n]|\\+[rnt])+`
 	base64Char = `(?:[A-Za-z0-9+/=]|\\+/)`
@@ -25,86 +30,33 @@ const (
 
 //nolint:gochecknoglobals // Immutable compiled token rules.
 var tokens = []rule{
+	token("pem-private-key", pemPattern),
+	// Folded lines and literal whitespace escapes can separate base64 chunks.
+	// Include short final quanta without consuming ordinary lines like "OK".
+	token("base64-pem", `LS0tLS1CRUdJTi`+base64Char+`+(?:`+base64Gap+base64Char+`{8,})*`+
+		`(?:`+base64Gap+base64Char+`{3}(?:=|`+base64Char+`\z))?`),
+	// Include JWTs truncated before the signature.
+	token("jwt", `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?`),
+	token("github-token", `(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{82,})`),
+	token("gitlab-token", `gl(?:pat|dt|rt|cbt|ptt|agent|oas)-[A-Za-z0-9_-]{20,}`),
+	token("bedrock-api-key", `ABSK[A-Za-z0-9+/=_-]{32,}`),
+	token("slack-token", `(?:xox[baprse]-|xapp-)[A-Za-z0-9-]{10,}`),
+	token("google-api-key", `AIza[A-Za-z0-9_-]{35}`),
+	token("google-oauth-token", `ya29\.[A-Za-z0-9_-]{20,}`),
+	token("aws-access-key-id", `(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}`),
+	// The boundary keeps words like "risk-" intact, but hides sk- from LiteralPrefix.
 	{
-		keywords: []string{"PRIVATE KEY"},
-		re:       regexp.MustCompile(pemPattern),
-		repl:     placeholder("pem-private-key"),
+		prefix: "sk-",
+		re:     regexp.MustCompile(`\bsk-(?:(?:ant-|proj-|svcacct-)[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})`),
+		repl:   placeholder("llm-api-key"),
 	},
-	// Base64 PEM can appear under any key. YAML can fold newlines to spaces,
-	// and logs can retain literal whitespace escapes. Consume short final
-	// quanta too, while keeping short lines such as "OK" and "name: value".
-	{
-		keywords: []string{"LS0tLS1CRUdJTi"},
-		re: regexp.MustCompile(
-			`LS0tLS1CRUdJTi` + base64Char + `+(?:` + base64Gap + base64Char + `{8,})*` +
-				`(?:` + base64Gap + base64Char + `{3}(?:=|` + base64Char + `\z))?`,
-		),
-		repl: placeholder("base64-pem"),
-	},
-	// JWT: signature segment optional so a payload-truncated token is still redacted.
-	{
-		keywords: []string{"eyJ"},
-		re:       regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?`),
-		repl:     placeholder("jwt"),
-	},
-	{
-		keywords: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"},
-		re:       regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{82,})`),
-		repl:     placeholder("github-token"),
-	},
-	{
-		keywords: []string{"glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glagent-", "gloas-"},
-		re:       regexp.MustCompile(`gl(?:pat|dt|rt|cbt|ptt|agent|oas)-[A-Za-z0-9_-]{20,}`),
-		repl:     placeholder("gitlab-token"),
-	},
-	{
-		keywords: []string{"ABSK"},
-		re:       regexp.MustCompile(`ABSK[A-Za-z0-9+/=_-]{32,}`),
-		repl:     placeholder("bedrock-api-key"),
-	},
-	{
-		keywords: []string{"xox", "xapp-"},
-		re:       regexp.MustCompile(`(?:xox[baprse]-|xapp-)[A-Za-z0-9-]{10,}`),
-		repl:     placeholder("slack-token"),
-	},
-	{
-		keywords: []string{"AIza"},
-		re:       regexp.MustCompile(`AIza[A-Za-z0-9_-]{35}`),
-		repl:     placeholder("google-api-key"),
-	},
-	{
-		keywords: []string{"ya29."},
-		re:       regexp.MustCompile(`ya29\.[A-Za-z0-9_-]{20,}`),
-		repl:     placeholder("google-oauth-token"),
-	},
-	{
-		keywords: []string{"AKIA", "ASIA", "AROA", "AIDA"},
-		re:       regexp.MustCompile(`(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}`),
-		repl:     placeholder("aws-access-key-id"),
-	},
-	// OpenAI / Anthropic API keys echoed in provider error prose (a bare
-	// token, not a credential-named field). High precision: \b-anchored so
-	// "risk-" is never matched; the distinctive sk-ant-/sk-proj-/sk-svcacct-
-	// prefixes allow -/_ in the body, while a bare sk- requires 20+ alphanumerics.
-	{
-		keywords: []string{"sk-"},
-		re: regexp.MustCompile(
-			`\bsk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})`,
-		),
-		repl: placeholder("llm-api-key"),
-	},
-}
-
-// gated reports whether the rule has a matching keyword or needs no prefilter.
-func gated(s string, keywords []string) bool {
-	return len(keywords) == 0 || slices.ContainsFunc(keywords, func(k string) bool { return strings.Contains(s, k) })
 }
 
 // A token can occur outside string leaves, for example in an XML element
 // name or a YAML anchor. Check the rendering once without editing its syntax.
 func hasToken(text string) bool {
 	return slices.ContainsFunc(tokens, func(r rule) bool {
-		return gated(text, r.keywords) && r.re.MatchString(text)
+		return strings.Contains(text, r.prefix) && r.re.MatchString(text)
 	})
 }
 

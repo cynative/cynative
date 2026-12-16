@@ -111,7 +111,8 @@ func format(contentType string) string {
 
 func (s *scan) unit(text, kind string, depth int, cut bool) string {
 	trim := strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
-	if cut && kind != "" {
+	jsonStart := trim != "" && strings.ContainsAny(trim[:1], `[{"`)
+	if cut && (kind != "" || jsonStart || strings.HasPrefix(trim, "<")) {
 		return unparsed
 	}
 	switch kind {
@@ -125,19 +126,11 @@ func (s *scan) unit(text, kind string, depth int, cut bool) string {
 	if trim == "" || s.failed {
 		return text
 	}
-	if strings.ContainsAny(trim[:1], `[{"`) {
-		if cut {
-			return unparsed
-		}
-		if json.Valid([]byte(text)) {
-			s.structured = s.structured || depth == maxNesting
-			return s.jsonDocument(text, depth)
-		}
+	if jsonStart && json.Valid([]byte(text)) {
+		s.structured = s.structured || depth == maxNesting
+		return s.jsonDocument(text, depth)
 	}
 	if trim[0] == '<' {
-		if cut {
-			return unparsed
-		}
 		return s.xml(text, depth, false)
 	}
 	if strings.HasPrefix(trim, "HTTP/") {
@@ -183,4 +176,25 @@ func (r *Redactor) RedactHeader(h http.Header) {
 			}
 		}
 	}
+}
+
+// edits replaces disjoint spans in order and preserves every byte between them.
+type edits struct {
+	source string
+	kept   int
+	buf    strings.Builder
+}
+
+func (e *edits) replace(start, end int, replacement string) {
+	e.buf.WriteString(e.source[e.kept:start])
+	e.buf.WriteString(replacement)
+	e.kept = end
+}
+
+func (e *edits) result() string {
+	if e.kept == 0 {
+		return e.source
+	}
+	e.buf.WriteString(e.source[e.kept:])
+	return e.buf.String()
 }

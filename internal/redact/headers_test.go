@@ -106,7 +106,7 @@ func TestRedact_HeaderEntries(t *testing.T) {
 	t.Parallel()
 
 	const m = `[REDACTED:header]`
-	cases := []struct{ name, in, want string }{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			"Unicode folding and whitespace",
 			`{"headerſ":[{"Key":"Set-Cookie ","value":"sid=fixture"}]}`,
@@ -220,23 +220,5 @@ func TestRedact_HeaderEntries(t *testing.T) {
 			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
 			`{"key":"Authorization","value":"[REDACTED:credential-field]","items":["opaque-b"]}`,
 		},
-	}
-	r := redact.New()
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			want := tc.want
-			if want == "" {
-				want = tc.in
-			}
-			got := r.Redact(tc.in)
-			if got != want {
-				t.Fatalf("Redact(%s)\n got %s\nwant %s", tc.in, got, want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %s to %s", got, again)
-			}
-		})
-	}
+	})
 }

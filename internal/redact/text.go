@@ -250,15 +250,16 @@ func (r *Redactor) tokens(text string) string {
 	}
 	if r.signed != nil && strings.ContainsAny(text, "?#%\\") {
 		if r.wholeURL || strings.ContainsAny(strings.TrimSpace(text), "\t\r\n") && !strings.Contains(text, " ") {
-			if cut, root := signedURLCut(text, r.signed); cut >= 0 {
-				text = text[:cut] + root + signedLocationMarker
-			}
+			text, _ = r.wholeSignedURL(text)
 		}
-		text = redactSignedLocation(text, r.signed)
+		text = r.redactSignedLocation(text)
 	}
-	for _, ru := range tokens {
-		if gated(text, ru.keywords) {
-			text = ru.re.ReplaceAllString(text, ru.repl)
+	// ReplaceAll copies even on a miss. Confirm common one- and two-letter
+	// prefixes first, but avoid matching long values such as PEM twice.
+	const minPrefix = 3
+	for _, rule := range tokens {
+		if strings.Contains(text, rule.prefix) && (len(rule.prefix) >= minPrefix || rule.re.MatchString(text)) {
+			text = rule.re.ReplaceAllLiteralString(text, rule.repl)
 		}
 	}
 	return text

@@ -198,7 +198,7 @@ func TestRedact_SignedUnicodeNames(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{"ｃodeload.github.com", "codeload。github.com", "codeload．github.com", "code\u00adload.github.com", "%EF%BD%83odeload.github.com"} {
 		url := "https://" + host + "/archive"
-		for _, redactText := range []func(string) string{redact.NewMCP(auth.IsSignedRedirectHost).Redact, redact.NewAuditText(auth.IsSignedRedirectHost)} {
+		for _, redactText := range []func(string) string{redact.NewMCP(auth.IsSignedRedirectHost).Redact, redact.NewSignedText(auth.IsSignedRedirectHost).Redact} {
 			if got := redactText(url + "?ticket=private"); got != url+" [redacted Location data]" {
 				t.Errorf("signed host %q became %q", host, got)
 			}
@@ -263,7 +263,7 @@ func TestRedact_UnicodeSignedURLs(t *testing.T) {
 	} {
 		for _, filter := range []func(string) string{
 			redact.NewMCP(auth.IsSignedRedirectHost).Redact,
-			redact.NewAuditText(auth.IsSignedRedirectHost),
+			redact.NewSignedText(auth.IsSignedRedirectHost).Redact,
 		} {
 			if got := filter(tc.input); got != tc.want || filter(got) != got {
 				t.Errorf("filter(%q) = %q, want %q and stable", tc.input, got, tc.want)

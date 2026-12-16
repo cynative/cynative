@@ -819,6 +819,6 @@ func isExitCommand(input string) bool {
 func auditRedactors() []audit.Option {
 	return []audit.Option{
 		audit.WithArgumentRedactor(redact.NewMCP(auth.IsSignedRedirectHost).Redact),
-		audit.WithTextRedactor(redact.NewAuditText(auth.IsSignedRedirectHost)),
+		audit.WithTextRedactor(redact.NewSignedText(auth.IsSignedRedirectHost).Redact),
 	}
 }

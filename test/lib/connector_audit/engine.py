@@ -1198,24 +1198,20 @@ def run_canary(records, spec, canary, target):
 # fixture values in every representation, even in a partial physical line.
 # Keep high-confidence token and scalar checks for unknown values. Never
 # reconstruct nested payloads, shell words or YAML spans in a second parser.
-_CONTENT_RULES = (
-    (("PRIVATE KEY",), re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "pem-private-key"),
-    (("LS0tLS1CRUdJTi",), re.compile("LS0tLS1CRUdJTi"), "base64-pem"),
-    (("eyJ",), re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"), "jwt"),
-    (("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-     re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{82,})"), "github-token"),
-    (("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glagent-", "gloas-"),
-     re.compile(r"gl(?:pat|dt|rt|cbt|ptt|agent|oas)-[A-Za-z0-9_-]{20,}"), "gitlab-token"),
-    (("ABSK",), re.compile(r"ABSK[A-Za-z0-9+/=_-]{32,}"), "bedrock-api-key"),
-    (("xox", "xapp-"), re.compile(r"(?:xox[baprse]-|xapp-)[A-Za-z0-9-]{10,}"), "slack-token"),
-    (("AIza",), re.compile(r"AIza[A-Za-z0-9_-]{35}"), "google-api-key"),
-    (("ya29.",), re.compile(r"ya29\.[A-Za-z0-9_-]{20,}"), "google-oauth-token"),
-    (("AKIA", "ASIA", "AROA", "AIDA"), re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}"),
-     "aws-access-key-id"),
-    (("sk-",),
-     re.compile(r"\bsk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|"
-                r"svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})"), "llm-api-key"),
-)
+_CONTENT_RULES = {
+    "pem-private-key": re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    "base64-pem": re.compile("LS0tLS1CRUdJTi"),
+    "jwt": re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"),
+    "github-token": re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{82,})"),
+    "gitlab-token": re.compile(r"gl(?:pat|dt|rt|cbt|ptt|agent|oas)-[A-Za-z0-9_-]{20,}"),
+    "bedrock-api-key": re.compile(r"ABSK[A-Za-z0-9+/=_-]{32,}"),
+    "slack-token": re.compile(r"(?:xox[baprse]-|xapp-)[A-Za-z0-9-]{10,}"),
+    "google-api-key": re.compile(r"AIza[A-Za-z0-9_-]{35}"),
+    "google-oauth-token": re.compile(r"ya29\.[A-Za-z0-9_-]{20,}"),
+    "aws-access-key-id": re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}"),
+    "llm-api-key": re.compile(r"\bsk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|"
+                              r"svcacct-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})"),
+}
 
 # Only check the first word of a line assignment. The full text, including
 # anything after a mask or variable reference, is always checked by value.
@@ -1295,8 +1291,8 @@ def _check_text(blob, secrets):
     for text in dict.fromkeys((blob, unquote(blob), unquote_plus(blob))):
         if any(secret in text for secret in secrets):
             return "known fixture value"
-        for keywords, rx, label in _CONTENT_RULES:
-            if any(k in text for k in keywords) and rx.search(text):
+        for label, rx in _CONTENT_RULES.items():
+            if rx.search(text):
                 return label
         for rx in _SCALARS:
             for m in rx.finditer(text):

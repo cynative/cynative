@@ -129,11 +129,8 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		"backtick ends authority": {"`https://h`@x", "`https://h`@x"},
 	}
 	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, redact.New().Redact, values[0], values[1])
-			assertMCPRedaction(t, redact.NewMCP(auth.IsSignedRedirectHost).Redact, values[0], values[1])
-		})
+		tc := redactionCase{name, values[0], values[1]}
+		tc.check(t, redact.New().Redact, redact.NewMCP(auth.IsSignedRedirectHost).Redact)
 	}
 }
 
@@ -162,7 +159,7 @@ func TestRedact_URLUserinfoSignedHost(t *testing.T) {
 	for name, values := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
+			assertRedaction(t, r.Redact, values[0], values[1])
 			got := strings.TrimSuffix(strings.TrimPrefix(r.Redact(values[0]), `{"url":"`), `"}`)
 			u, err := url.Parse(got)
 			if err != nil || strings.Contains(got, "fixture-opaque") || u.Host == "" {
@@ -176,8 +173,11 @@ func TestMCP_SignedJSONURL(t *testing.T) {
 	t.Parallel()
 
 	const hidden = " [redacted Location data]"
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
+		"bare authority with port and a space in the query": {
+			`{"url":"codeload.github.com:443?download=one two","status":302}`,
+			`{"url":"codeload.github.com:443/` + hidden + `","status":302}`,
+		},
 		"space in path": {
 			`{"url":"https://codeload.github.com/a b?token=fixture-opaque","n":[1e999,"x"]}`,
 			`{"url":"https://codeload.github.com/a b` + hidden + `","n":[1e999,"x"]}`,
@@ -205,15 +205,5 @@ func TestMCP_SignedJSONURL(t *testing.T) {
 			`{"url":"https://codeload.github.com/a b?token`,
 			withheldUnit,
 		},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			want := values[1]
-			if want == "" {
-				want = values[0]
-			}
-			assertMCPRedaction(t, r.Redact, values[0], want)
-		})
-	}
+	})
 }

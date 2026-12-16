@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -16,77 +17,76 @@ const (
 	opaqueCommand = `["sh","-c","[REDACTED:opaque-shell-command]"]`
 )
 
+type redactionCase struct {
+	name, in, want string // An empty want means the input should be preserved.
+}
+
+func checkRedactions(t *testing.T, filter func(string) string, cases []redactionCase) {
+	t.Helper()
+	for _, tc := range cases {
+		tc.check(t, filter)
+	}
+}
+
+func (tc redactionCase) check(t *testing.T, filters ...func(string) string) {
+	t.Helper()
+	t.Run(tc.name, func(t *testing.T) {
+		t.Parallel()
+		for _, filter := range filters {
+			assertRedaction(t, filter, tc.in, cmp.Or(tc.want, tc.in))
+		}
+	})
+}
+
+func assertRedaction(t *testing.T, filter func(string) string, in, want string) {
+	t.Helper()
+	once := filter(in)
+	if twice := filter(once); once != want || twice != want {
+		t.Fatalf("Redact(%q) = %q then %q, want %q", in, once, twice, want)
+	}
+	if once != withheldUnit && json.Valid([]byte(in)) && !json.Valid([]byte(once)) {
+		t.Fatalf("Redact(%q) produced invalid JSON %q", in, once)
+	}
+}
+
 func TestRedact_TokenAndStructuralRules(t *testing.T) {
 	t.Parallel()
 
-	r := redact.New()
-
-	cases := []struct {
-		name   string
-		in     string
-		secret string // substring that must NOT survive
-		label  string // placeholder that MUST appear
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			"github pat in assignment",
 			"token=ghp_" + strings.Repeat("a", 36) + " end",
-			"ghp_" + strings.Repeat("a", 36),
-			"[REDACTED:credential-field]",
+			"token=[REDACTED:credential-field]",
 		},
-		{
-			"github pat classic",
-			"prefix ghp_" + strings.Repeat("a", 36) + " end",
-			"ghp_" + strings.Repeat("a", 36),
-			"[REDACTED:github-token]",
-		},
-		{
-			"github fine grained",
-			"k=github_pat_" + strings.Repeat("A", 82) + "!",
-			"github_pat_" + strings.Repeat("A", 82),
-			"[REDACTED:github-token]",
-		},
-		{
-			"github fine grained long",
-			"k=github_pat_" + strings.Repeat("A", 90) + "!",
-			"github_pat_" + strings.Repeat("A", 90),
-			"[REDACTED:github-token]",
-		},
-		{"gitlab", "glpat-" + strings.Repeat("x", 20), "glpat-" + strings.Repeat("x", 20), "[REDACTED:gitlab-token]"},
-		{"slack bot", "xoxb-" + strings.Repeat("1", 12), "xoxb-" + strings.Repeat("1", 12), "[REDACTED:slack-token]"},
-		{
-			"slack app",
-			"xapp-1-" + strings.Repeat("A", 20),
-			"xapp-1-" + strings.Repeat("A", 20),
-			"[REDACTED:slack-token]",
-		},
-		{
-			"google api key",
-			"AIza" + strings.Repeat("a", 35),
-			"AIza" + strings.Repeat("a", 35),
-			"[REDACTED:google-api-key]",
-		},
-		{
-			"google oauth",
-			"ya29." + strings.Repeat("z", 30),
-			"ya29." + strings.Repeat("z", 30),
-			"[REDACTED:google-oauth-token]",
-		},
-		{"aws akid", "id AKIAIOSFODNN7EXAMPLE here", "AKIAIOSFODNN7EXAMPLE", "[REDACTED:aws-access-key-id]"},
-		{"jwt", "Bearer eyJhbGci.eyJzdWIi.sig123_-", "eyJhbGci.eyJzdWIi.sig123_-", "[REDACTED:jwt]"},
-	}
+		{"github pat classic", "prefix ghp_" + strings.Repeat("a", 36) + " end", "prefix [REDACTED:github-token] end"},
+		{"github fine grained", "k=github_pat_" + strings.Repeat("A", 82) + "!", "k=[REDACTED:github-token]!"},
+		{"github fine grained long", "k=github_pat_" + strings.Repeat("A", 90) + "!", "k=[REDACTED:github-token]!"},
+		{"gitlab", "glpat-" + strings.Repeat("x", 20), "[REDACTED:gitlab-token]"},
+		{"slack bot", "xoxb-" + strings.Repeat("1", 12), "[REDACTED:slack-token]"},
+		{"slack app", "xapp-1-" + strings.Repeat("A", 20), "[REDACTED:slack-token]"},
+		{"google api key", "AIza" + strings.Repeat("a", 35), "[REDACTED:google-api-key]"},
+		{"google oauth", "ya29." + strings.Repeat("z", 30), "[REDACTED:google-oauth-token]"},
+		{"aws akid", "id AKIAIOSFODNN7EXAMPLE here", "id [REDACTED:aws-access-key-id] here"},
+		{"jwt", "Bearer eyJhbGci.eyJzdWIi.sig123_-", "Bearer [REDACTED:jwt]"},
+	})
+}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if strings.Contains(got, tc.secret) {
-				t.Errorf("secret survived: %q in %q", tc.secret, got)
-			}
-			if !strings.Contains(got, tc.label) {
-				t.Errorf("missing placeholder %q in %q", tc.label, got)
-			}
-		})
+// Alternatives in one rule can share as little as one letter.
+func TestRedact_TokenPrefixAlternatives(t *testing.T) {
+	t.Parallel()
+	r := redact.New()
+	for _, tc := range []struct {
+		prefixes []string
+		size     int
+		want     string
+	}{
+		{[]string{"gho_", "ghu_", "ghs_", "ghr_"}, 36, "[REDACTED:github-token]"},
+		{[]string{"xoxp-", "xoxa-", "xoxr-", "xoxs-", "xoxe-"}, 10, "[REDACTED:slack-token]"},
+		{[]string{"ASIA", "AROA", "AIDA"}, 16, "[REDACTED:aws-access-key-id]"},
+	} {
+		for _, prefix := range tc.prefixes {
+			redactionCase{prefix, prefix + strings.Repeat("Z", tc.size), tc.want}.check(t, r.Redact)
+		}
 	}
 }
 
@@ -126,13 +126,7 @@ func TestRedact_PEMOpenEndedTruncated(t *testing.T) {
 func TestRedact_PEMEndsAtStringQuote(t *testing.T) {
 	t.Parallel()
 
-	r := redact.New()
-
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "END marker in a later string",
 			in:   `{"a":"-----BEGIN PRIVATE KEY-----","b":{"c":"-----END PRIVATE KEY-----"},"r":"{\"password\":\"hunter2\"}"}`,
@@ -229,33 +223,15 @@ func TestRedact_PEMEndsAtStringQuote(t *testing.T) {
 			in:   "echo \"-----BEGIN EC PRIVATE KEY-----\" > k\necho \"MHcC\" >> k\necho \"-----END EC PRIVATE KEY-----\" >> k",
 			want: "echo \"[REDACTED:pem-private-key]\" >> k",
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 	t.Parallel()
 
-	r := redact.New()
 	field := "[REDACTED:credential-field]"
 
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "closing tag in a later string",
 			in:   `{"a":"<password>","b":{"c":"</password>"},"r":"{\"password\":\"hunter2\"}"}`,
@@ -346,20 +322,7 @@ func TestRedact_XMLEndsAtStringQuote(t *testing.T) {
 			in:   `got {"a":"<password>","b":"</password>","c":1}`,
 			want: `got {"a":"[REDACTED:unparsed]","b":"</password>","c":1}`,
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 func TestRedact_XMLBelowNestingBound(t *testing.T) {
@@ -482,142 +445,88 @@ func wrapJSON(t *testing.T, s string) string {
 
 func TestRedact_CredentialFieldAndSignedURL(t *testing.T) {
 	t.Parallel()
-
-	r := redact.New()
-
-	cases := []struct {
-		name   string
-		in     string
-		secret string
-		label  string
-		keep   string // a substring that MUST remain (key/param preserved)
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
-			name:   "json access_token",
-			in:     `{"access_token":"abc123secretvalue","expires_in":3600}`,
-			secret: "abc123secretvalue",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"access_token":`,
+			name: "json access_token",
+			in:   `{"access_token":"abc123secretvalue","expires_in":3600}`,
+			want: `{"access_token":"[REDACTED:credential-field]","expires_in":3600}`,
 		},
 		{
-			name:   "json bare token (gitlab trigger)",
-			in:     `{"id":10,"description":"x","token":"6d056f63e50fe6f8c5f8f4aa10edb7"}`,
-			secret: "6d056f63e50fe6f8c5f8f4aa10edb7",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"token":`,
+			name: "json bare token (gitlab trigger)",
+			in:   `{"id":10,"description":"x","token":"6d056f63e50fe6f8c5f8f4aa10edb7"}`,
+			want: `{"id":10,"description":"x","token":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "json gitlab runners_token",
-			in:     `{"id":7,"name":"grp","runners_token":"GR1348941abcdefghijklmno"}`,
-			secret: "GR1348941abcdefghijklmno",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"runners_token":`,
+			name: "json gitlab runners_token",
+			in:   `{"id":7,"name":"grp","runners_token":"GR1348941abcdefghijklmno"}`,
+			want: `{"id":7,"name":"grp","runners_token":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "json gitlab multi-component incoming_email_token",
-			in:     `{"id":7,"incoming_email_token":"glimt-abcdefghijklmnop"}`,
-			secret: "glimt-abcdefghijklmnop",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"incoming_email_token":`,
+			name: "json gitlab multi-component incoming_email_token",
+			in:   `{"id":7,"incoming_email_token":"glimt-abcdefghijklmnop"}`,
+			want: `{"id":7,"incoming_email_token":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "json SecretAccessKey mixed case",
-			in:     `{"SecretAccessKey":"wJalrXUtnFEMI/K7MDENG","SessionToken":"FQoGZ"}`,
-			secret: "wJalrXUtnFEMI/K7MDENG",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"SecretAccessKey":`,
+			name: "json SecretAccessKey mixed case",
+			in:   `{"SecretAccessKey":"wJalrXUtnFEMI/K7MDENG","SessionToken":"FQoGZ"}`,
+			want: `{"SecretAccessKey":"[REDACTED:credential-field]","SessionToken":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "xml secret element",
-			in:     "<SecretAccessKey>wJalrXUtnFEMI</SecretAccessKey>",
-			secret: "wJalrXUtnFEMI",
-			label:  "[REDACTED:credential-field]",
-			keep:   "<SecretAccessKey>",
+			name: "xml secret element",
+			in:   "<SecretAccessKey>wJalrXUtnFEMI</SecretAccessKey>",
+			want: "<SecretAccessKey>[REDACTED:credential-field]</SecretAccessKey>",
 		},
 		{
-			name:   "signed url signature",
-			in:     "https://x/o?X-Amz-Signature=deadbeefcafe&X-Amz-Date=20260613",
-			secret: "deadbeefcafe",
-			label:  "[REDACTED:signed-url-signature]",
-			keep:   "X-Amz-Date=20260613",
+			name: "signed url signature",
+			in:   "https://x/o?X-Amz-Signature=deadbeefcafe&X-Amz-Date=20260613",
+			want: "https://x/o?X-Amz-Signature=[REDACTED:signed-url-signature]&X-Amz-Date=20260613",
 		},
 		{
-			name:   "json value with escaped quote",
-			in:     "{\"password\":\"a\\\"bSECRETTAIL\"}",
-			secret: "SECRETTAIL",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"password":`,
+			name: "json value with escaped quote",
+			in:   "{\"password\":\"a\\\"bSECRETTAIL\"}",
+			want: `{"password":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "json truncated value no closing quote",
-			in:     `{"a":"x","password":"S3cr3tValueCutHere`,
-			secret: "S3cr3tValueCutHere",
-			label:  withheldUnit,
+			name: "json truncated value no closing quote",
+			in:   `{"a":"x","password":"S3cr3tValueCutHere`,
+			want: withheldUnit,
 		},
 		{
-			name:   "xml truncated value no closing tag",
-			in:     "<SecretAccessKey>wJalrXUtnFEMIcuthere",
-			secret: "wJalrXUtnFEMIcuthere",
-			label:  withheldUnit,
+			name: "xml truncated value no closing tag",
+			in:   "<SecretAccessKey>wJalrXUtnFEMIcuthere",
+			want: withheldUnit,
 		},
 		{
-			name:   "json truncated after backslash",
-			in:     `{"password":"secretval\`,
-			secret: "secretval",
-			label:  withheldUnit,
+			name: "json truncated after backslash",
+			in:   `{"password":"secretval\`,
+			want: withheldUnit,
 		},
 		{
-			name:   "xml truncated at closing tag start",
-			in:     "<SecretAccessKey>wJalrXval<",
-			secret: "wJalrXval",
-			label:  withheldUnit,
+			name: "xml truncated at closing tag start",
+			in:   "<SecretAccessKey>wJalrXval<",
+			want: withheldUnit,
 		},
 		{
-			name:   "json camelCase accessToken",
-			in:     `{"accessToken":"camelSecretValue","x":1}`,
-			secret: "camelSecretValue",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"accessToken":`,
+			name: "json camelCase accessToken",
+			in:   `{"accessToken":"camelSecretValue","x":1}`,
+			want: `{"accessToken":"[REDACTED:credential-field]","x":1}`,
 		},
 		{
-			name:   "json camelCase clientSecret",
-			in:     `{"clientSecret":"anotherSecret"}`,
-			secret: "anotherSecret",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"clientSecret":`,
+			name: "json camelCase clientSecret",
+			in:   `{"clientSecret":"anotherSecret"}`,
+			want: `{"clientSecret":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "json camelCase privateKey",
-			in:     `{"privateKey":"keymaterialhere"}`,
-			secret: "keymaterialhere",
-			label:  "[REDACTED:credential-field]",
-			keep:   `"privateKey":`,
+			name: "json camelCase privateKey",
+			in:   `{"privateKey":"keymaterialhere"}`,
+			want: `{"privateKey":"[REDACTED:credential-field]"}`,
 		},
 		{
-			name:   "presigned url session token",
-			in:     "https://b.s3/o?X-Amz-Security-Token=FQoGZXIvYXdzEY&X-Amz-Date=20260613",
-			secret: "FQoGZXIvYXdzEY",
-			label:  "[REDACTED:aws-session-token]",
-			keep:   "X-Amz-Date=20260613",
+			name: "presigned url session token",
+			in:   "https://b.s3/o?X-Amz-Security-Token=FQoGZXIvYXdzEY&X-Amz-Date=20260613",
+			want: "https://b.s3/o?X-Amz-Security-Token=[REDACTED:aws-session-token]&X-Amz-Date=20260613",
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if strings.Contains(got, tc.secret) {
-				t.Errorf("secret survived: %q in %q", tc.secret, got)
-			}
-			if !strings.Contains(got, tc.label) {
-				t.Errorf("missing placeholder %q in %q", tc.label, got)
-			}
-			if !strings.Contains(got, tc.keep) {
-				t.Errorf("key/param not preserved %q in %q", tc.keep, got)
-			}
-		})
-	}
+	})
 }
 
 func TestRedact_Idempotent(t *testing.T) {
@@ -698,47 +607,28 @@ func TestRedactHeader_GitLabCredentialHeaders(t *testing.T) {
 
 func TestRedact_ProviderAPIKey(t *testing.T) {
 	t.Parallel()
-
-	r := redact.New()
-	tests := []struct {
-		name string
-		in   string
-		leak string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "anthropic in prose",
 			in:   "auth failed for sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-			leak: "sk-ant-api03-ABCDEF",
+			want: "auth failed for [REDACTED:llm-api-key]",
 		},
 		{
 			name: "openai legacy",
 			in:   "Incorrect API key: sk-ABCDEFGHIJ0123456789abcd provided",
-			leak: "sk-ABCDEFGHIJ0123456789",
+			want: "Incorrect API key: '[REDACTED:llm-api-key] provided'",
 		},
 		{
 			name: "openai project",
 			in:   "key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX rejected",
-			leak: "sk-proj-ABCDEFGHIJ",
+			want: "key [REDACTED:llm-api-key] rejected",
 		},
 		{
 			name: "openai service account",
 			in:   "auth failed for sk-svcacct-ABCDEFGHIJKLMNOPQRSTUVWX",
-			leak: "sk-svcacct-ABCDEFGHIJ",
+			want: "auth failed for [REDACTED:llm-api-key]",
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			out := r.Redact(tt.in)
-			if strings.Contains(out, tt.leak) {
-				t.Errorf("secret leaked: %q", out)
-			}
-			if !strings.Contains(out, "[REDACTED:llm-api-key]") {
-				t.Errorf("want [REDACTED:llm-api-key], got %q", out)
-			}
-		})
-	}
+	})
 }
 
 func TestRedact_DoesNotMatchHyphenatedProse(t *testing.T) {

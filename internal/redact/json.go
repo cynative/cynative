@@ -1,7 +1,6 @@
 package redact
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -80,29 +79,8 @@ func (s *scan) jsonDocument(text string, depth int) string {
 	return out.result()
 }
 
-// edits replaces disjoint complete tokens in source order.
-type edits struct {
-	source string
-	kept   int
-	buf    strings.Builder
-}
-
-func (e *edits) replace(start, end int, replacement string) {
-	e.buf.WriteString(e.source[e.kept:start])
-	e.buf.WriteString(replacement)
-	e.kept = end
-}
-
-func (e *edits) result() string {
-	if e.kept == 0 {
-		return e.source
-	}
-	e.buf.WriteString(e.source[e.kept:])
-	return e.buf.String()
-}
-
 func encodeString(v string) string {
-	var b bytes.Buffer
+	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	// A string written to an in-memory buffer always encodes.
@@ -123,8 +101,8 @@ func (s *scan) jsonString(raw, v string, depth int) string {
 	// Escaped whitespace can split a single signed URL into multiple prose
 	// fragments. Resolve the whole decoded URL before placing any markers.
 	if s.signed != nil && (strings.Contains(raw, `\u0020`) || strings.ContainsAny(v, "\t\r\n")) {
-		if cut, root := signedURLCut(v, s.signed); cut >= 0 {
-			return s.leaf(v[:cut]+root+signedLocationMarker, depth)
+		if clean, ok := s.wholeSignedURL(v); ok {
+			return s.leaf(clean, depth)
 		}
 	}
 	clean := s.leaf(v, depth)
@@ -269,14 +247,11 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 // foldKey maps s to one spelling per [strings.EqualFold] class: each rune becomes the least rune of
 // its [unicode.SimpleFold] orbit, and each invalid byte becomes U+FFFD, as EqualFold decodes it.
 func foldKey(s string) string {
-	var b strings.Builder
-	for _, r := range s {
+	return strings.Map(func(r rune) rune {
 		least := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
 			least = min(least, f)
 		}
-		b.WriteRune(least)
-	}
-
-	return b.String()
+		return least
+	}, s)
 }

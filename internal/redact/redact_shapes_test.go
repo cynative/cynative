@@ -16,12 +16,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 
 	const field = "[REDACTED:credential-field]"
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "json prefixed password key",
 			in:   `{"DB_PASSWORD":"hunter2"}`,
@@ -220,21 +215,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 			in:   `["--passphrase","hunter`,
 			want: withheldUnit,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 // TestRedact_ConfigurationShapeNegatives pins what the #307 rules must leave

@@ -17,12 +17,7 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 
 	const field = "[REDACTED:credential-field]"
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "body that is a string holding json",
 			in:   `"{\"DB_PASSWORD\":\"hunter2\"}"`,
@@ -213,21 +208,7 @@ func TestRedact_JSONEncodedStrings(t *testing.T) {
 			in:   ``,
 			want: ``,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Fatalf("Redact(%q)\n got  %q\n want %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %q to %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 // The redactor opens four levels of embedded JSON. The fifth document
@@ -274,12 +255,7 @@ func TestRedact_SigningParamStopsAtEscapedQuote(t *testing.T) {
 		bs    = "\x5c"
 	)
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "array element ending in an escaped quote",
 			in:   `["sig=x\"tail","{\"DB_PASSWORD\":\"hunter2\"}"]`,
@@ -320,19 +296,5 @@ func TestRedact_SigningParamStopsAtEscapedQuote(t *testing.T) {
 			in:   `X-Amz-Signature=ab+cd/ef=` + "\n",
 			want: `X-Amz-Signature=` + sig + "\n",
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Fatalf("Redact(%q)\n got  %q\n want %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %q to %q", got, again)
-			}
-		})
-	}
+	})
 }

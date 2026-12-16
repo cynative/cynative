@@ -45,9 +45,7 @@ func userinfo(s string) string {
 }
 
 func maskUserinfo(raw, s string, starts []int) string {
-	var out strings.Builder
-
-	kept := 0
+	out := edits{source: raw}
 	for i := 0; i < len(s); {
 		if s[i] != '/' && s[i] != '\\' {
 			i++
@@ -62,22 +60,11 @@ func maskUserinfo(raw, s string, starts []int) string {
 		}
 		at := strings.LastIndexByte(s[j:end], '@')
 		if at >= 0 && userinfoMatch(raw, s, starts, i, j, at) {
-			start, stop := j, j+at+1
-			if starts != nil {
-				start, stop = starts[start], starts[stop]
-			}
-			out.WriteString(raw[kept:start])
-			out.WriteString(userinfoMarker)
-			kept = stop
+			out.replace(sourceOffset(starts, j), sourceOffset(starts, j+at+1), userinfoMarker)
 		}
 		i = end
 	}
-	if kept == 0 {
-		return raw
-	}
-	out.WriteString(raw[kept:])
-
-	return out.String()
+	return out.result()
 }
 
 // Bound the scheme search at the preceding slash. Decoding a cursor can

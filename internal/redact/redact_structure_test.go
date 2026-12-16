@@ -25,12 +25,7 @@ func TestRedact_StructuredCredentialShapes(t *testing.T) {
 	for range 6 {
 		deep = "sh -c '" + strings.ReplaceAll(deep, "'", `'\''`) + "'"
 	}
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "yaml pair with a comment on the name line",
 			in:   "- name: DB_PASSWORD # db password\n  value: hunter2\n",
@@ -831,21 +826,7 @@ func TestRedact_StructuredCredentialShapes(t *testing.T) {
 			in:   `["--generate-secret","--password","--x"]`,
 			want: `["--generate-secret","` + field + `","` + field + `"]`,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 // TestRedact_StructuredShapeNegatives pins references, disjoint mappings,

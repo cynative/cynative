@@ -18,12 +18,7 @@ func TestRedact_JSONAfterText(t *testing.T) {
 
 	const field = "[REDACTED:credential-field]"
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "object after a word",
 			in:   `got {"DB_PASSW\u004fRD":"hunter2"}`,
@@ -79,21 +74,7 @@ func TestRedact_JSONAfterText(t *testing.T) {
 			in:   `func f() { if x { return "{" } }`,
 			want: `func f() { if x { return "{" } }`,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Fatalf("Redact(%q)\n got  %q\n want %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %q to %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 // Repeated quotes used to rescan the tail at every position. The budget

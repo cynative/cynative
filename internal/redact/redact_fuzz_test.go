@@ -257,42 +257,36 @@ func FuzzRedact(f *testing.F) {
 		`{"u":"https://code\tload.github.com?x=1 y","v":"x@codeload.github.com#f g","w":"https://codeload%2egithub.com/a?q t"}`,
 	)
 	f.Add("codeload.github.com:443/a?x y")
+	f.Add("codeload.github.com:/x y?token=demo")
+	f.Add("codeload.github.com.:/x y?token=demo")
+	f.Add("example.test:/x y?nextPageToken=more")
+	f.Add(`{"url":"codeload.github.com:443?download=one two","status":302}`)
 	f.Add(`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1"}]}`)
 	f.Add(`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`)
 	f.Add(`{"x":"\u004AKIAABCDEFGHIJKLMNOP \\\\u002eyJa.eyJb \\u0zeyJc.eyJd"} \u0000eyJe.eyJf`)
 
-	r := redact.New()
-	mcp := redact.NewMCP(auth.IsSignedRedirectHost)
-	audit := redact.NewAuditText(auth.IsSignedRedirectHost)
+	filters := map[string]func(string) string{
+		"default": redact.New().Redact,
+		"mcp":     redact.NewMCP(auth.IsSignedRedirectHost).Redact,
+		"audit":   redact.NewSignedText(auth.IsSignedRedirectHost).Redact,
+	}
 	f.Fuzz(func(t *testing.T, s string) {
-		got := r.Redact(s)
-		valid := json.Valid([]byte(s))
-		if valid && got != withheldUnit && !json.Valid([]byte(got)) {
-			t.Fatalf("broke JSON: %q", got)
-		}
-		if again := r.Redact(got); again != got {
-			t.Fatalf("Redact is not idempotent: first=%q second=%q", got, again)
-		}
-		// A fired rule must leave a labeled placeholder, never the raw secret
-		// shape we seeded. Only assert on inputs we know contain a classic PAT.
 		const pat = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		if strings.Contains(s, pat) && strings.Contains(got, pat) {
-			t.Fatalf("classic GitHub PAT survived redaction: %q", got)
-		}
-		if strings.Contains(s, pat) && !strings.Contains(got, "[REDACTED:") {
-			t.Fatalf("classic GitHub PAT matched but left no placeholder: %q", got)
-		}
-
-		got = mcp.Redact(s)
-		if valid && got != withheldUnit && !json.Valid([]byte(got)) {
-			t.Fatalf("MCP broke JSON: %q", got)
-		}
-		if again := mcp.Redact(got); again != got {
-			t.Fatalf("MCP Redact is not idempotent: first=%q second=%q", got, again)
-		}
-		got = audit(s)
-		if again := audit(got); again != got || valid && got != withheldUnit && !json.Valid([]byte(got)) {
-			t.Fatalf("invalid or unstable audit text: first=%q second=%q", got, again)
+		valid := json.Valid([]byte(s))
+		for name, filter := range filters {
+			got := filter(s)
+			if valid && got != withheldUnit && !json.Valid([]byte(got)) {
+				t.Fatalf("%s broke JSON: %q", name, got)
+			}
+			if again := filter(got); again != got {
+				t.Fatalf("%s changed on the second pass: first=%q second=%q", name, got, again)
+			}
+			if strings.Contains(s, pat) && strings.Contains(got, pat) {
+				t.Fatalf("%s left a classic GitHub PAT: %q", name, got)
+			}
+			if name == "default" && strings.Contains(s, pat) && !strings.Contains(got, "[REDACTED:") {
+				t.Fatalf("classic GitHub PAT matched but left no placeholder: %q", got)
+			}
 		}
 	})
 }

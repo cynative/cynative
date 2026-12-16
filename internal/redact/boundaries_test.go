@@ -16,8 +16,8 @@ func TestWrappedUserinfo(t *testing.T) {
 	for _, r := range []*redact.Redactor{redact.New(), redact.NewSignedText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost)} {
 		for _, delim := range []string{"%252F", "%253F", "%2523", "%2520", "%255C", "%2522"} {
 			in := start + "u%3Aab" + delim + "cd%40host%2Fx"
-			assertMCPRedaction(t, r.Redact, "x="+in, "x="+clean)
-			assertMCPRedaction(t, r.Redact, `{"url":"`+in+`"}`, `{"url":"`+clean+`"}`)
+			assertRedaction(t, r.Redact, "x="+in, "x="+clean)
+			assertRedaction(t, r.Redact, `{"url":"`+in+`"}`, `{"url":"`+clean+`"}`)
 		}
 		for _, tt := range []struct{ in, want string }{
 			{"https%3A//u%3Apass%40host/x", "https%3A//redacted-userinfo@host/x"},
@@ -31,7 +31,7 @@ func TestWrappedUserinfo(t *testing.T) {
 			{"https%253A%252F%252Fu%253Apass%2540host%252Fx", withheldUnit},
 			{"https://h.test/path//a@b.test", "https://h.test/path//a@b.test"},
 		} {
-			assertMCPRedaction(t, r.Redact, tt.in, tt.want)
+			assertRedaction(t, r.Redact, tt.in, tt.want)
 		}
 	}
 }
@@ -41,7 +41,7 @@ func TestSignedLinkBoundaries(t *testing.T) {
 	const hidden = " [redacted Location data]"
 	const path = "https://codeload.github.com/r"
 	const wrapped = "https%3A%2F%2Fcodeload.github.com%2Fo"
-	for _, filter := range []func(string) string{redact.NewAuditText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost).Redact} {
+	for _, filter := range []func(string) string{redact.NewSignedText(auth.IsSignedRedirectHost).Redact, redact.NewMCP(auth.IsSignedRedirectHost).Redact} {
 		for _, tt := range []struct{ in, want string }{
 			{`stray " {"url":"https:\/\/code\u006coad.github.com\/r\u003fzzq=CANARY","page":2}`, `stray " {"url":"` + path + hidden + `","page":2}`},
 			{`"{"url":"https://codeload\u002egithub.com/r?zzq=CANARY"}`, `"{"url":"` + path + hidden + `"}`},
@@ -56,17 +56,17 @@ func TestSignedLinkBoundaries(t *testing.T) {
 			{path + "?zzq=CANARY\u2028archive", path + hidden},
 			{"https://example.com/items?page=codeload.github.com", "https://example.com/items?page=codeload.github.com"},
 		} {
-			assertMCPRedaction(t, filter, tt.in, tt.want)
+			assertRedaction(t, filter, tt.in, tt.want)
 		}
 		for _, gap := range []string{"\t", "\r", "\n", "\r\n"} {
 			for _, val := range []string{"pre" + gap + "CANARY", "pre" + gap + `\CANARY`} {
-				assertMCPRedaction(t, filter, "?sig="+val, "?sig=[REDACTED:signed-url-signature]")
+				assertRedaction(t, filter, "?sig="+val, "?sig=[REDACTED:signed-url-signature]")
 			}
-			assertMCPRedaction(t, filter, "?si"+gap+"g=CANARY", "?sig=[REDACTED:signed-url-signature]")
+			assertRedaction(t, filter, "?si"+gap+"g=CANARY", "?sig=[REDACTED:signed-url-signature]")
 			host := strings.Replace(path, "codeload", "code"+gap+"load", 1)
-			assertMCPRedaction(t, filter, host+"?zzq=CANARY", host+hidden)
-			assertMCPRedaction(t, filter, path+gap+"?zzq=CANARY", path+gap+hidden)
-			assertMCPRedaction(t, filter, path+"?zzq=a"+gap+"CANARY", path+hidden)
+			assertRedaction(t, filter, host+"?zzq=CANARY", host+hidden)
+			assertRedaction(t, filter, path+gap+"?zzq=CANARY", path+gap+hidden)
+			assertRedaction(t, filter, path+"?zzq=a"+gap+"CANARY", path+hidden)
 		}
 	}
 }
@@ -78,7 +78,7 @@ func TestJSONEscapesStayWhole(t *testing.T) {
 		`{"x":"\\u0eyJfoo.eyJbar","p":1}`:        `{"x":"\\u0[REDACTED:jwt]","p":1}`,
 		`{"password":"[REDACTED:jwt]tail"}`:      `{"password":"[REDACTED:credential-field]"}`,
 	} {
-		assertMCPRedaction(t, redact.New().Redact, in, want)
+		assertRedaction(t, redact.New().Redact, in, want)
 	}
 }
 
@@ -96,8 +96,8 @@ func TestQuotedCurlOptions(t *testing.T) {
 			{`'-HAccept: text/plain'`, `'-HAccept: text/plain'`},
 		} {
 			input, want := "curl "+tt.in+keep, "curl "+tt.want+keep
-			assertMCPRedaction(t, r.Redact, input, want)
-			assertMCPRedaction(t, r.Redact, jsonString(input), jsonString(want))
+			assertRedaction(t, r.Redact, input, want)
+			assertRedaction(t, r.Redact, jsonString(input), jsonString(want))
 		}
 	}
 }
@@ -108,7 +108,7 @@ func TestCurlHeaderWords(t *testing.T) {
 	for _, field := range []string{`api-host: west`, `example: "curl -H 'Accept: text/plain'"`} {
 		in := field + `, password: example`
 		for _, doc := range []string{"{" + in + "}", "cfg: {" + in + "}"} {
-			assertMCPRedaction(
+			assertRedaction(
 				t,
 				r.Redact,
 				doc,
@@ -126,24 +126,24 @@ func TestCurlHeaderWords(t *testing.T) {
 		} {
 			input := "curl " + flag + arg + keep
 			want := "curl " + flag + "[REDACTED:header]" + keep
-			assertMCPRedaction(t, r.Redact, input, want)
-			assertMCPRedaction(t, r.Redact, jsonString(input), jsonString(want))
+			assertRedaction(t, r.Redact, input, want)
+			assertRedaction(t, r.Redact, jsonString(input), jsonString(want))
 		}
 	}
-	assertMCPRedaction(t, r.Redact, `["curl","-H","X-Token: Bot CANARY","--header","Accept: text/plain"]`,
+	assertRedaction(t, r.Redact, `["curl","-H","X-Token: Bot CANARY","--header","Accept: text/plain"]`,
 		`["curl","-H","[REDACTED:header]","--header","Accept: text/plain"]`)
 }
 
 func TestYAMLHeaderLikeKeys(t *testing.T) {
 	t.Parallel()
 	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
-		assertMCPRedaction(t, r.Redact, `curl '-HAuthorization: Basic private-canary' --region west`,
+		assertRedaction(t, r.Redact, `curl '-HAuthorization: Basic private-canary' --region west`,
 			`curl -H[REDACTED:header] --region west`)
-		assertMCPRedaction(t, r.Redact, `curl -H 'X.Example: Basic private' --region west`,
+		assertRedaction(t, r.Redact, `curl -H 'X.Example: Basic private' --region west`,
 			`curl -H [REDACTED:header] --region west`)
-		assertMCPRedaction(t, r.Redact, `{ "-HAccept: x": 1, password: sibling-canary }`,
+		assertRedaction(t, r.Redact, `{ "-HAccept: x": 1, password: sibling-canary }`,
 			`{"-HAccept: x": 1, password: '[REDACTED:credential-field]'}`)
-		assertMCPRedaction(t, r.Redact, `"-HAccept: x": {password: sibling-canary}`,
+		assertRedaction(t, r.Redact, `"-HAccept: x": {password: sibling-canary}`,
 			`"-HAccept: x": {password: '[REDACTED:credential-field]'}`)
 	}
 }
@@ -170,8 +170,8 @@ func TestYAMLFieldBoundaries(t *testing.T) {
 				"value: |\n  - name: DB_PASSWORD\n    value: " + mask + "\n",
 			},
 		} {
-			assertMCPRedaction(t, r.Redact, tc.in, tc.want)
-			assertMCPRedaction(t, declared, tc.in, tc.want)
+			assertRedaction(t, r.Redact, tc.in, tc.want)
+			assertRedaction(t, declared, tc.in, tc.want)
 		}
 	}
 }
@@ -192,13 +192,13 @@ func TestPEMBoundaries(t *testing.T) {
 		{b64 + `\n` + b64[:28] + `\t\nQ0FOQVJZCg==`, hidden},
 		{b64 + "Cg==\nOK\nname: value\n", hidden + "\nOK\nname: value\n"},
 	} {
-		assertMCPRedaction(t, r.Redact, tc.in, tc.want)
+		assertRedaction(t, r.Redact, tc.in, tc.want)
 		doc := func(value string) string {
 			return `{"k":` + jsonString(value) + `,"n":1}`
 		}
-		assertMCPRedaction(t, r.Redact, doc(tc.in), doc(tc.want))
+		assertRedaction(t, r.Redact, doc(tc.in), doc(tc.want))
 	}
-	assertMCPRedaction(t, r.Redact, `{"k":"-----BEGIN PRIVATE KEY-----"Q0FOQVJZ-----END PRIVATE KEY-----`, withheldUnit)
+	assertRedaction(t, r.Redact, `{"k":"-----BEGIN PRIVATE KEY-----"Q0FOQVJZ-----END PRIVATE KEY-----`, withheldUnit)
 }
 
 func BenchmarkQuotedPEM(b *testing.B) {

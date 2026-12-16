@@ -11,34 +11,11 @@ import (
 // JSON escapes these rows depend on.
 const backslash = string(rune(92))
 
-type signedTextRow struct {
-	name, in, want string
-}
-
-func runSignedTextRows(t *testing.T, rows []signedTextRow) {
-	t.Helper()
-
-	text := redact.NewAuditText(auth.IsSignedRedirectHost)
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-
-			want := row.want
-			if want == "" {
-				want = row.in
-			}
-			if got := text(row.in); got != want {
-				t.Errorf("got  %q\nwant %q", got, want)
-			}
-		})
-	}
-}
-
 func TestSignedText_AuditRows(t *testing.T) {
 	t.Parallel()
 
 	const hidden = " [redacted Location data]"
-	runSignedTextRows(t, []signedTextRow{
+	checkRedactions(t, redact.NewSignedText(auth.IsSignedRedirectHost).Redact, []redactionCase{
 		{
 			name: "structured JSON",
 			in:   `{"status":302,"headers":{"Location":["https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque"]}}`,
@@ -97,7 +74,7 @@ func TestSignedText_OverlappingRules(t *testing.T) {
 	escapedKey := `"` + backslash + `u0070assword"`
 	escapedDot := backslash + "u002"
 	escapedHost := "https://" + backslash + "u0063odeload.github.com"
-	runSignedTextRows(t, []signedTextRow{
+	checkRedactions(t, redact.NewSignedText(auth.IsSignedRedirectHost).Redact, []redactionCase{
 		{
 			name: "JWT-like text begins inside an escape",
 			in:   `{"message":"` + escapedDot + `eyJfoo.eyJbar ` + escapedHost + `/o/r?token=fixture-opaque"}`,
@@ -126,7 +103,7 @@ func TestSignedText_OverlappingRules(t *testing.T) {
 func TestSignedText_Whitespace(t *testing.T) {
 	t.Parallel()
 
-	runSignedTextRows(t, []signedTextRow{
+	checkRedactions(t, redact.NewSignedText(auth.IsSignedRedirectHost).Redact, []redactionCase{
 		{name: "space in path", in: "https://codeload.github.com/release candidate?token=fixture-opaque"},
 		{
 			name: "space in query",

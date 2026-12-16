@@ -122,11 +122,7 @@ func TestRedact_Base64PEMEscapedNewlines(t *testing.T) {
 	first := "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCgABAgMEBQYHCAkKCwwNDg8QERIT"
 	second := "FBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJD"
 	third := "REVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJz"
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	cases := []redactionCase{
 		{
 			name: "literal escape outside JSON",
 			in:   `LS0tLS1CRUdJTiBQ\n` + strings.Repeat("QUJD", 16),
@@ -189,11 +185,6 @@ func TestRedact_Base64PEMEscapedNewlines(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			assertMCPRedaction(t, redact.New().Redact, tc.in, tc.want)
-			assertMCPRedaction(t, redact.NewMCP(auth.IsSignedRedirectHost).Redact, tc.in, tc.want)
-		})
+		tc.check(t, redact.New().Redact, redact.NewMCP(auth.IsSignedRedirectHost).Redact)
 	}
 }
