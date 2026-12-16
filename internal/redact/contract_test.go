@@ -506,3 +506,39 @@ func TestRedact_MarkdownCredentialBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestRedact_MarkdownWrappedCredentials(t *testing.T) {
+	t.Parallel()
+
+	const example = "\n```text\nplanted-value\n```\n"
+	const public = "\n\n## Region\n```yaml\nregion: west\n```\n"
+	for _, wrapped := range []string{
+		"note <password>" + example + "</password>",
+		"note <password>\n```json\n{\"x\":\"planted-value\"}\n```\n</password>",
+		"note \"password\": \"" + example + "\"",
+		"note <password>planted-first" + example + "planted-last</password>",
+		"note <token>" + example + example + "</token>",
+		"-----BEGIN PRIVATE KEY-----" + example + "-----END PRIVATE KEY-----",
+	} {
+		for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+			got := r.Redact(wrapped + public)
+			if strings.Contains(got, "planted-") || !strings.HasSuffix(got, public) || r.Redact(got) != got {
+				t.Errorf("wrapped credential = %q", got)
+			}
+		}
+	}
+}
+
+func TestRedact_MarkdownKeepsTypedSiblings(t *testing.T) {
+	t.Parallel()
+
+	const workflow = "```yaml\npermissions:\n  \"id-token\": \"write\"\n" +
+		"env:\n  \"DB_PASSWORD\": \"${{ secrets.DATABASE }}\"\n```\n"
+	const guide = "note <password>\n```text\nplanted-value\n```\n</password>\n\n"
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		got := r.Redact(guide + workflow)
+		if strings.Contains(got, "planted-") || !strings.HasSuffix(got, workflow) {
+			t.Errorf("guide = %q", got)
+		}
+	}
+}

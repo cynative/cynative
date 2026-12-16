@@ -12,31 +12,43 @@ import (
 // A Markdown guide can contain several valid examples while being neither
 // valid YAML nor XML itself. Process each fenced block as a separate input.
 var (
-	codeBlock  = regexp.MustCompile("(?ms)^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$")
+	// The leftmost match decides whether a fence begins an example or
+	// belongs to a multiline credential. Only a fence sets group one.
+	codeBlock = regexp.MustCompile("(?ms:^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$)|" +
+		pemPattern + "|" + xmlField.String() + "|" + quotedPair.String())
 	blockLabel = regexp.MustCompile(`(?m)^[ \t-]*["']?([\w.-]+)["']?[ \t]*[:=]\s*\z`)
 )
 
 func (s *scan) fallback(text string, depth int, risky bool) string {
+	var blocks [][]int
 	if depth > 0 && strings.Contains(text, "```") {
-		var out strings.Builder
-		kept := 0
-		for _, block := range codeBlock.FindAllStringSubmatchIndex(text, -1) {
-			prefix, body := text[kept:block[0]], text[block[2]:block[3]]
-			// A label immediately before a fence owns the entire block.
+		blocks = codeBlock.FindAllStringSubmatchIndex(text, -1)
+	}
+	var out strings.Builder
+	kept := 0
+	for _, block := range blocks {
+		prefix, span := text[kept:block[0]], text[block[0]:block[1]]
+		if block[2] < 0 && !strings.Contains(span, "\n```") {
+			continue
+		}
+		out.WriteString(s.unit(prefix, "", depth-1, false))
+		if block[2] < 0 {
+			out.WriteString(s.inline(span))
+		} else {
+			body := text[block[2]:block[3]]
 			if label := blockLabel.FindStringSubmatch(prefix); label != nil &&
 				(yamlCredential(label[1]) || strings.EqualFold(label[1], "value")) {
 				body = fieldMask + "\n"
 			}
-			out.WriteString(s.unit(prefix, "", depth-1, false))
 			out.WriteString(text[block[0]:block[2]])
 			out.WriteString(s.unit(body, "", depth-1, false))
 			out.WriteString(text[block[3]:block[1]])
-			kept = block[1]
 		}
-		if kept > 0 {
-			out.WriteString(s.unit(text[kept:], "", depth-1, false))
-			return out.String()
-		}
+		kept = block[1]
+	}
+	if kept > 0 {
+		out.WriteString(s.unit(text[kept:], "", depth-1, false))
+		return out.String()
 	}
 	if risky {
 		return unparsed

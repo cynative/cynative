@@ -16,14 +16,14 @@ type rule struct {
 	repl     string
 }
 
+const pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
+
 //nolint:gochecknoglobals // Immutable compiled token rules.
 var tokens = []rule{
 	{
 		keywords: []string{"PRIVATE KEY"},
-		re: regexp.MustCompile(
-			`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`,
-		),
-		repl: placeholder("pem-private-key"),
+		re:       regexp.MustCompile(pemPattern),
+		repl:     placeholder("pem-private-key"),
 	},
 	// Base64-encoded PEM block (kubeconfig client-key-data, k8s secret data, …):
 	// "LS0tLS1CRUdJTi" is the base64 of the "-----BEGIN " marker, a stable,
@@ -170,12 +170,7 @@ func IsCredentialHeader(name string) (string, bool) {
 // Only labels emitted by the detector are safe to preserve. A marker-like
 // prefix is not evidence that the rest of the field has been scrubbed.
 func knownMask(v string) bool {
-	for _, ru := range tokens {
-		if v == ru.repl {
-			return true
-		}
-	}
-	return v == fieldMask || v == headerMask
+	return v == fieldMask || v == headerMask || slices.ContainsFunc(tokens, func(r rule) bool { return v == r.repl })
 }
 
 // CredentialParams lists query names that can supply connector credentials.
@@ -188,10 +183,5 @@ func CredentialParams() []string {
 // nested parameter such as private_token[] or access_token[name].
 func IsCredentialParam(key string) bool {
 	base, _, _ := strings.Cut(key, "[")
-	for _, name := range CredentialParams() {
-		if strings.EqualFold(base, name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(CredentialParams(), func(name string) bool { return strings.EqualFold(base, name) })
 }
