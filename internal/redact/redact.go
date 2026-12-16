@@ -149,6 +149,11 @@ func (s *scan) unit(text, kind string, depth int, cut bool) string {
 // leaf recurses only into possible documents. Ordinary strings and cursors
 // pay for the token rules alone, even at the nesting limit.
 func (s *scan) leaf(v string, depth int) string {
+	// A standalone option can contain punctuation that would split a shell word.
+	name, _, joined := strings.Cut(v, "=")
+	if joined && credentialFlag(name, joined) && !strings.ContainsAny(v, "\r\n") {
+		return name + "=" + fieldMask
+	}
 	if knownMask(v) || !strings.ContainsAny(v, `[{<"`) && !yamlCandidate(v) {
 		return s.flat(v)
 	}

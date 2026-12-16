@@ -379,7 +379,8 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 		case "":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"value":[{"value":"private-json","name":"DB_PASSWORD"},`+
-				`{"name":"DB_HOST","value":"db.local"}],"nextPageToken":%q}`, cursor)
+				`{"name":"DB_HOST","value":"db.local"}],"options":"--password=private-opt\u0026tail",`+
+				`"nextPageToken":%q}`, cursor)
 		case "workflow":
 			w.Header().Set("Content-Type", "application/vnd.github.raw+json")
 			_, _ = w.Write([]byte("permissions:\n  id-token: write\nenv:\n  API_TOKEN: ${{ secrets.TEST }}\n" +
@@ -402,11 +403,12 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 		const list = xml.parse(second.body).List;
 		const safe = r => r.status === 200 && !r.truncated && !JSON.stringify(r).includes("private-");
 		console.log(safe(first), page.value[1].value, safe(second), list.IsTruncated === "false", list.Item);
+		console.log(page.options === "--password=[REDACTED:credential-field]");
 		const file = await get("?page=workflow");
 		console.log(safe(file), file.body.includes("id-token: write"), file.body.includes("secrets.TEST"));
 	`, srv.URL)
 	out, _ := runScript(t, []schema.InvokableTool{tl}, script)
-	if out != "true db.local true true second\ntrue true true\n" {
+	if out != "true db.local true true second\ntrue\ntrue true true\n" {
 		t.Fatalf("unexpected values in script: %q", out)
 	}
 }

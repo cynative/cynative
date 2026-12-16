@@ -119,10 +119,6 @@ func (e *edits) stringToken(v *value, clean string) {
 // The original spelling can have a match beginning inside a Unicode
 // escape. Withhold an ambiguous string rather than cutting a token in half.
 func (s *scan) jsonString(raw, v string, depth int) string {
-	name, _, _ := strings.Cut(v, "=")
-	if flag.MatchString(name) && !strings.ContainsAny(v, " \t\r\n{\"[<") {
-		return s.inline(v)
-	}
 	clean := s.leaf(v, depth)
 	if strings.Contains(raw, `\`) && clean == v && s.tokens(raw) != raw {
 		return unparsed
@@ -223,7 +219,7 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 		}
 		w := v.text
 		name, _, joined := strings.Cut(w, "=")
-		sensitive := flag.MatchString(name)
+		sensitive := credentialFlag(name, joined)
 		switch {
 		case mask == headerMask, mask == ambiguous:
 			out.stringToken(v, headerMask)
@@ -238,7 +234,7 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 		default:
 			s.walk(out, v, depth, "")
 		}
-		take = sensitive && !joined && !strings.HasPrefix(name, "--no-")
+		take = sensitive && !joined
 		shell = shell || shellName.MatchString(w)
 		command = command || shell && commandOption.MatchString(w)
 	}

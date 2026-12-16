@@ -112,6 +112,11 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 			want: `{"command":["/app","--api-key","` + field + `","--port","8080"]}`,
 		},
 		{
+			name: "credential flag in a string value",
+			in:   `{"name":"DB_HOST","value":"--api-key=public"}`,
+			want: `{"name":"DB_HOST","value":"--api-key=[REDACTED:credential-field]"}`,
+		},
+		{
 			name: "flags joined and separate",
 			in:   `{"args":["--token","hunter2","--password=hunter2","--db-passwd=x"]}`,
 			want: `{"args":["--token","` + field + `","--password=` + field + `","--db-passwd=` + field + `"]}`,
@@ -235,7 +240,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 // TestRedact_ConfigurationShapeNegatives pins what the #307 rules must leave
 // alone: pagination cursors (a prefixed "token" key would break paging), a
 // non-credential name/value pair, flags that do not name a credential, and a
-// flag-shaped string that is not an array element.
+// bare flag that must never consume a neighboring JSON field.
 func TestRedact_ConfigurationShapeNegatives(t *testing.T) {
 	t.Parallel()
 
@@ -256,7 +261,8 @@ func TestRedact_ConfigurationShapeNegatives(t *testing.T) {
 		`{"command":["sleep","3600"]}`,
 		`{"text":"--token","public":"data"}`,
 		`{"pageToken":"--page-token=CgwI"}`,
-		`{"name":"DB_HOST","value":"--api-key=public"}`,
+		`["--page-token=cursor","--next-token","page","--no-password","west"]`,
+		`["sh","-c","app --page-token cursor --no-password west"]`,
 	}
 	for _, in := range negatives {
 		if got := r.Redact(in); got != in {

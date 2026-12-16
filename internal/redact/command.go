@@ -15,6 +15,13 @@ var (
 	flatWord      = regexp.MustCompile(`^` + shellWord)
 )
 
+// A bare --no-* switch consumes no value. An explicitly attached
+// credential still needs masking. Keep pagination options usable.
+func credentialFlag(name string, joined bool) bool {
+	return flag.MatchString(name) && (joined || !strings.HasPrefix(name, "--no-")) &&
+		!cursor.MatchString(strings.TrimPrefix(name, "--"))
+}
+
 // Match flags independently. A flag can itself be the preceding flag's
 // value, so consuming a pair must not hide the next value.
 func flatFlags(text string) string {
@@ -24,7 +31,7 @@ func flatFlags(text string) string {
 	out := edits{source: text}
 	for _, m := range flatFlag.FindAllStringSubmatchIndex(text, -1) {
 		if m[0] > 0 && !strings.ContainsAny(text[m[0]-1:m[0]], " \r\n\t\"'") ||
-			strings.HasPrefix(text[m[2]:m[3]], "--no-") || m[1] < out.kept {
+			!credentialFlag(text[m[2]:m[3]], text[m[1]-1] == '=') || m[1] < out.kept {
 			continue
 		}
 		start := m[1]
@@ -68,13 +75,13 @@ func (s *scan) command(text string, depth int) string {
 			name, _, joined := strings.Cut(raw, "=")
 			name = unquoteFlag.ReplaceAllString(name, "")
 			nested = nested || shellName.MatchString(name)
-			sensitive := flag.MatchString(name)
+			sensitive := credentialFlag(name, joined)
 			if take {
 				out.replace(start, end, fieldMask)
 			} else if sensitive && joined {
 				out.replace(start, end, name+"="+fieldMask)
 			}
-			take = sensitive && !joined && !strings.HasPrefix(name, "--no-")
+			take = sensitive && !joined
 		}
 		return false
 	})

@@ -133,7 +133,7 @@ func (y *yamlScan) walk(n *yaml.Node, level, depth int, mask bool, key string) {
 		for _, child := range n.Content {
 			word := child.Value
 			y.walk(child, level+1, depth, mask || take, "")
-			take = flag.MatchString(word) && !strings.HasPrefix(word, "--no-")
+			take = credentialFlag(word, false)
 		}
 	}
 }

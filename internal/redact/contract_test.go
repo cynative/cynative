@@ -352,3 +352,21 @@ func TestRedact_QuotedFieldInLogParsedAsYAML(t *testing.T) {
 		}
 	}
 }
+
+// A single joined option in a configuration value is one argument. Its
+// punctuation is data, even when it would end a word in a shell command.
+func TestRedactBody_JoinedOption(t *testing.T) {
+	t.Parallel()
+
+	const input = `{"options":"--password=private-1\u0026tail","auth":"--api-key=private-2;tail",` +
+		`"more":"--client-secret=private-3\u0020tail","args":["--no-token=private-4","west"],` +
+		`"region":"west","nextPageToken":"--page-token=cursor","option":"--no-password"}`
+	const want = `{"options":"--password=[REDACTED:credential-field]","auth":"--api-key=[REDACTED:credential-field]",` +
+		`"more":"--client-secret=[REDACTED:credential-field]","args":["--no-token=[REDACTED:credential-field]","west"],` +
+		`"region":"west","nextPageToken":"--page-token=cursor","option":"--no-password"}`
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		if got := r.RedactBody(input, "application/json", false); got.Text != want || got.Withheld {
+			t.Errorf("joined option = %s", got.Text)
+		}
+	}
+}
