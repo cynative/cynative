@@ -131,6 +131,10 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`{api-host: west, password: example}`)
 	f.Add(`{ "-HAccept: x": 1, password: sibling-canary }`)
 	f.Add(`"-HAccept: x": {password: sibling-canary}`)
+	f.Add(`{ -HAuthorization: private-canary }`)
+	f.Add(`{--header=Cookie: private, -HAccept: text/plain, password: sibling}`)
+	f.Add(`args: {-H X-Test: Basic private, region: west}`)
+	f.Add(`curl -H 'X.Example: Basic private' --region west`)
 	f.Add(`cfg: {example: "curl -H 'Accept: text/plain'", password: example}`)
 	f.Add(`["curl","-H","X-Test: Token fixture","--header","Accept: text/plain"]`)
 	f.Add(

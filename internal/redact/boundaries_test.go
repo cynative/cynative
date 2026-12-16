@@ -139,10 +139,40 @@ func TestYAMLHeaderLikeKeys(t *testing.T) {
 	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
 		assertMCPRedaction(t, r.Redact, `curl '-HAuthorization: Basic private-canary' --region west`,
 			`curl -H[REDACTED:header] --region west`)
+		assertMCPRedaction(t, r.Redact, `curl -H 'X.Example: Basic private' --region west`,
+			`curl -H [REDACTED:header] --region west`)
 		assertMCPRedaction(t, r.Redact, `{ "-HAccept: x": 1, password: sibling-canary }`,
 			`{"-HAccept: x": 1, password: '[REDACTED:credential-field]'}`)
 		assertMCPRedaction(t, r.Redact, `"-HAccept: x": {password: sibling-canary}`,
 			`"-HAccept: x": {password: '[REDACTED:credential-field]'}`)
+	}
+}
+
+func TestYAMLFieldBoundaries(t *testing.T) {
+	t.Parallel()
+	const mask = "'[REDACTED:credential-field]'"
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		declared := func(text string) string { return r.RedactBody(text, "application/yaml", false).Text }
+		for _, tc := range []struct{ in, want string }{
+			{"{ -HAuthorization: private-canary }", "{-HAuthorization: " + mask + "}"},
+			{
+				"{--header=Cookie: private, -HAccept: text/plain, password: sibling}",
+				"{--header=Cookie: " + mask + ", -HAccept: text/plain, password: " + mask + "}",
+			},
+			{"args: {-H X-Test: Basic private, region: west}", "args: {-H X-Test: " + mask + ", region: west}"},
+			{"args: {-H X.Example: Bot private, region: west}", "args: {-H X.Example: " + mask + ", region: west}"},
+			{"example: |\n  [\"unfinished\nx: {password: private}\n", "example: |\n  [\"unfinished\nx: {password: " + mask + "}\n"},
+			{"x: '\n  {public: \"\n'\ny: {password: private}\nz: '\"}'\n", "x: ' {public: \" '\ny: {password: " + mask + "}\nz: '\"}'\n"},
+			{"name: |\n  \"password\": private\n", "name: |\n  \"password\": " + mask + "\n"},
+			{"value: |\n  \"password\": private\n", "value: |\n  \"password\": " + mask + "\n"},
+			{
+				"value: |\n  - name: DB_PASSWORD\n    value: |\n      private\n",
+				"value: |\n  - name: DB_PASSWORD\n    value: " + mask + "\n",
+			},
+		} {
+			assertMCPRedaction(t, r.Redact, tc.in, tc.want)
+			assertMCPRedaction(t, declared, tc.in, tc.want)
+		}
 	}
 }
 

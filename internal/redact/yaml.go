@@ -17,6 +17,8 @@ var (
 		`(?m)(?:^[ \t-]*[?&!]|[|{'"&]|:\s*$|\bvalue\s*:|^\s*[^:\n]*:\s*\[[^\n]+\]\s*\n[ \t]+[^:\n]+$)`,
 	)
 	headerBlock = regexp.MustCompile(`^(?:[a-zA-Z0-9_-]+:[ \t]+[^\r\n]*\r\n)+(?:\r\n)?$`)
+	// YAML can split a curl argument into a mapping key and its value.
+	curlField   = regexp.MustCompile(`(?i)(?:^|\s)["']?(?:` + headerOption + `)([^\s:]+)$`)
 	mapping     = regexp.MustCompile(`:[ \t\r\n]`)
 	foldedPair  = regexp.MustCompile(`(?i)\b(?:name|key):\s*["']?(?:` + keyEnd + `)["']?\s+value:`)
 	suspectYAML = regexp.MustCompile(
@@ -164,8 +166,11 @@ func (y *yamlScan) fields(fields []*yaml.Node, level, depth int, parentMask bool
 	for i := 0; i < len(fields); i += 2 {
 		key, v := fields[i], fields[i+1]
 		original := key.Value
-		mask := yamlCredential(key.Value) || named && strings.EqualFold(key.Value, "value")
-		mask = mask && !workflowMetadata(parent, key.Value, v.Value)
+		mask := yamlCredential(original) || named && strings.EqualFold(original, "value")
+		if header := curlField.FindStringSubmatch(original); header != nil {
+			mask = mask || credentialHeaderValue(header[1], v.Value)
+		}
+		mask = mask && !workflowMetadata(parent, original, v.Value)
 		y.walk(key, level, depth, false, "")
 		if prev, ok := seen[key.Value]; ok && prev != original {
 			y.blocked = true

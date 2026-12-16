@@ -12,13 +12,14 @@ import (
 const (
 	workflowExpr = `\$\{\{(?:(?:[^'}\r\n]|'[^'\r\n]*')*\}\}|[^\r\n]*)`
 	shellWord    = `(?:` + workflowExpr + `|[^$ \t\r\n;|&'"\\]+|\$|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
+	headerOption = `-H[ \t]*|--header(?:[ \t]+|=)|["'](?:-H|--header)["'][ \t]+`
 	joinedHeader = `(-H|--header=)`
 )
 
 var (
 	// Shell fragments attached to a quoted value are part of the same
 	// argument. Also cover unquoted examples with spaces after the colon.
-	authHeader = regexp.MustCompile(`(?i)(^|\s)(?:(-H[ \t]*|--header(?:[ \t]+|=)|["'](?:-H|--header)["'][ \t]+)` +
+	authHeader = regexp.MustCompile(`(?i)(^|\s)(?:(` + headerOption + `)` +
 		`((?:[\w-]+[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?)?` + shellWord + `)|` +
 		`(?:'` + joinedHeader + `[^']*'|"` + joinedHeader + `(?:[^"\\]|\\.)*")(?:` + shellWord + `)?)`)
 	authScheme    = regexp.MustCompile(`(?i)^(?:Bearer|Basic|Token|Bot)\b`)
@@ -47,9 +48,13 @@ func maskCurlHeader(word string) string {
 }
 
 func credentialArgument(word string) bool {
-	name, value, ok := strings.Cut(unquoteFlag.ReplaceAllString(word, ""), ":")
-	_, header := IsCredentialHeader(name)
-	return ok && (header || authScheme.MatchString(strings.TrimSpace(value)))
+	name, value, ok := strings.Cut(word, ":")
+	return ok && credentialHeaderValue(name, value)
+}
+
+func credentialHeaderValue(name, value string) bool {
+	_, header := IsCredentialHeader(unquoteFlag.ReplaceAllString(name, ""))
+	return header || authScheme.MatchString(strings.TrimSpace(unquoteFlag.ReplaceAllString(value, "")))
 }
 
 // A bare --no-* switch consumes no value. An explicitly attached
