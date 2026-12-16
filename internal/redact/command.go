@@ -12,13 +12,15 @@ import (
 const (
 	workflowExpr = `\$\{\{(?:(?:[^'}\r\n]|'[^'\r\n]*')*\}\}|[^\r\n]*)`
 	shellWord    = `(?:` + workflowExpr + `|[^$ \t\r\n;|&'"\\]+|\$|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+`
+	joinedHeader = `(-H|--header=)`
 )
 
 var (
 	// Shell fragments attached to a quoted value are part of the same
 	// argument. Also cover unquoted examples with spaces after the colon.
-	authHeader = regexp.MustCompile(`(?i)((?:^|\s)(?:-H[ \t]*|--header(?:[ \t]+|=)))` +
-		`((?:[\w-]+[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?)?` + shellWord + `)`)
+	authHeader = regexp.MustCompile(`(?i)(^|\s)(?:(-H[ \t]*|--header(?:[ \t]+|=)|["'](?:-H|--header)["'][ \t]+)` +
+		`((?:[\w-]+[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?)?` + shellWord + `)|` +
+		`(?:'` + joinedHeader + `[^']*'|"` + joinedHeader + `(?:[^"\\]|\\.)*")(?:` + shellWord + `)?)`)
 	authScheme    = regexp.MustCompile(`(?i)^(?:Bearer|Basic|Token|Bot)\b`)
 	shellName     = regexp.MustCompile(`^(?:.*/)?(?:sh|bash|ash|zsh|ksh|dash)$`)
 	commandOption = regexp.MustCompile(`^-[a-zA-Z]*c[a-zA-Z]*$`)
@@ -28,6 +30,21 @@ var (
 	quotedArg     = regexp.MustCompile(`^(?:[^"\\\r\n]|\\.)*`)
 	variable      = regexp.MustCompile(`^\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})$`)
 )
+
+func maskCurlHeader(word string) string {
+	m := authHeader.FindStringSubmatch(word)
+	prefix, flag, value := m[1], m[2], m[3]
+	if flag == "" {
+		// The opening quote encloses both option and value. Keep only
+		// the switch from the single- or double-quoted alternative.
+		flag = m[4] + m[5]
+		value = word[len(prefix)+1+len(flag):]
+	}
+	if credentialArgument(value) {
+		return prefix + flag + headerMask
+	}
+	return word
+}
 
 func credentialArgument(word string) bool {
 	name, value, ok := strings.Cut(unquoteFlag.ReplaceAllString(word, ""), ":")

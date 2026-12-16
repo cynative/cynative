@@ -32,6 +32,14 @@ func TestRedact_URLUserinfo(t *testing.T) {
 			"https://h.test/items?cursor=%5B%2F%2Fb%3Ac%40d%5D",
 			"https://h.test/items?cursor=%5B%2F%2Fb%3Ac%40d%5D",
 		},
+		"literal list cursor": {
+			"https://h.test/items?cursor=[//b:c@d/x]",
+			"https://h.test/items?cursor=[//redacted-userinfo@d/x]",
+		},
+		"proxy list in query": {
+			"https://h.test/x?proxies=[//u:p@h/x]",
+			"https://h.test/x?proxies=[//redacted-userinfo@h/x]",
+		},
 		"one slash":         {"https:/u:p@h", "https:/redacted-userinfo@h"},
 		"scheme after path": {"a/b HTtPs:/u:p@h", "a/b HTtPs:/redacted-userinfo@h"},
 		"scheme suffix":     {"git+https:/a@b", "git+https:/a@b"},

@@ -36,7 +36,10 @@ encoders that leave slashes literal. An inner `%252F` or `%2523` is data
 in that wrapper. A port followed by an encoded path and an address can be
 indistinguishable from a password containing a delimiter. The filter
 withholds ambiguous wrapped authorities and malformed HTTP credentials in
-a JSON `url` field. It cannot infer arbitrary encoders or split strings.
+a JSON `url` field. It also masks a literal bracketed address such as
+`[//user:password@host/path]` inside a query, even if the field is named
+`cursor`. An encoded bracket inside an opaque cursor does not start an
+address. The filter cannot infer arbitrary encoders or split strings.
 
 A registered signed host loses its following query or fragment, including
 an opaque value with an unfamiliar key. A nested escape scan for older

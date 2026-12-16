@@ -1222,6 +1222,7 @@ _CONTENT_RULES = (
 _FIELD = (r"([\w.-]*(?:password|passwd|passphrase|secret|(?:api|private|access)[-_]?key|"
           r"(?:access|refresh|auth|id|session)[-_]?token|[-_]token)|token)")
 _LINE_FIELD = re.compile(r"^[ \t]*(?:export[ \t]+|-[ \t]+)?" + _FIELD + r"[ \t]*[:=][ \t]*([^\s;]+)", re.I | re.M)
+_PERMISSION = re.compile(r"""(["']?)(?:read|write|none)\1(?:[ \t]+#.*)?[ \t]*\r?$""", re.M)
 _SCALARS = (
     _LINE_FIELD,
     re.compile(r'"' + _FIELD + r'"\s*:\s*"([^"]+)', re.I),
@@ -1301,7 +1302,8 @@ def _check_text(blob, secrets):
             for m in rx.finditer(text):
                 key, val = m.groups()
                 val = val.strip()
-                if key == "id-token" and val in ("read", "write", "none"):
+                if key == "id-token" and (_PERMISSION.match(text, m.start(2)) if rx is _LINE_FIELD
+                                          else _PERMISSION.fullmatch(val)):
                     continue
                 if rx is _LINE_FIELD and re.fullmatch(r"""["']?\$\{\{.*|"?\$(?:\{\w+\}|\w+)"?""", val):
                     continue
@@ -2685,6 +2687,12 @@ def _shared_selftest():
                 'permissions:\n  id-token: write\nenv:\n  API_TOKEN: "${{ secrets.CI }}"\nPASSWORD=$VAR # keep'
             )], p_secrets))),
             ("cred_literal_dollar", 4, lambda: _guard(lambda: cp(['{"password":"$literal"}']))),
+            ("cred_permission_quotes", 0, lambda: _guard(lambda: cp([_body_line(
+                "permissions:\n  id-token: " + quote + level + quote + "\n"
+            ) for level in ("read", "write", "none") for quote in ("", "'", '"')]))),
+            ("cred_permission_unknown", 4, lambda: _guard(lambda: cp([_body_line('id-token: "other"')]))),
+            ("cred_permission_tail", 4, lambda: _guard(lambda: cp([_body_line('id-token: "write"tail')]))),
+            ("cred_permission_extra_word", 4, lambda: _guard(lambda: cp([_body_line('id-token: write tail')]))),
             ("cred_decoded_key", 4, lambda: _guard(lambda: cp([_body_line(
                 r'{"pass\u0077ord":"opaque-neutral-value"}'
             )], p_secrets))),

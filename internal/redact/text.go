@@ -292,13 +292,7 @@ func (r *Redactor) inline(text string) string {
 		if strings.ContainsAny(text, `"'`) {
 			text = quotedPair.ReplaceAllString(text, "$1$2$3$4$5"+fieldMask)
 		}
-		text = authHeader.ReplaceAllStringFunc(text, func(v string) string {
-			m := authHeader.FindStringSubmatch(v)
-			if credentialArgument(m[2]) {
-				return m[1] + headerMask
-			}
-			return v
-		})
+		text = authHeader.ReplaceAllStringFunc(text, maskCurlHeader)
 	}
 	return maskLines(text)
 }

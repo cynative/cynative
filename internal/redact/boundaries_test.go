@@ -82,6 +82,26 @@ func TestJSONEscapesStayWhole(t *testing.T) {
 	}
 }
 
+func TestQuotedCurlOptions(t *testing.T) {
+	t.Parallel()
+	const keep = " -H 'Accept: application/json' --region west"
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		for _, tt := range []struct{ in, want string }{
+			{`'-HAuthorization: Basic private-canary'`, `-H[REDACTED:header]`},
+			{`"-HAuthorization: Basic private canary"tail`, `-H[REDACTED:header]`},
+			{`'--header=X-Test: Bearer pre'"tail"`, `--header=[REDACTED:header]`},
+			{`"--header=Cookie: private canary"`, `--header=[REDACTED:header]`},
+			{`'-H' 'Authorization: Basic private'`, `'-H' [REDACTED:header]`},
+			{`"--header" "Cookie: private"tail`, `"--header" [REDACTED:header]`},
+			{`'-HAccept: text/plain'`, `'-HAccept: text/plain'`},
+		} {
+			input, want := "curl "+tt.in+keep, "curl "+tt.want+keep
+			assertMCPRedaction(t, r.Redact, input, want)
+			assertMCPRedaction(t, r.Redact, jsonString(input), jsonString(want))
+		}
+	}
+}
+
 func TestCurlHeaderWords(t *testing.T) {
 	t.Parallel()
 	r := redact.New()
