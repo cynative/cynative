@@ -140,7 +140,14 @@ func (s *scan) unit(text, kind string, depth int, cut bool) string {
 		}
 		return s.xml(text, depth, false)
 	}
-	if yamlCandidate(text) && !strings.HasPrefix(trim, "HTTP/") {
+	if strings.HasPrefix(trim, "HTTP/") {
+		// Apply the same document policy to a body after the formatter
+		// adds the status line and headers. Keep the wire separators.
+		const boundary = "\r\n\r\n"
+		if h, b, ok := strings.Cut(text, boundary); ok && depth > 0 {
+			return s.text(h, depth) + boundary + s.unit(b, "", depth-1, cut)
+		}
+	} else if yamlCandidate(text) {
 		return s.yaml(text, depth, false, cut)
 	}
 	return s.text(text, depth)

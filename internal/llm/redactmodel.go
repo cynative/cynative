@@ -6,6 +6,7 @@ import (
 
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
 // RedactingChatModel wraps a schema.ChatModel and redacts all message content
@@ -78,11 +79,11 @@ func (m *RedactingChatModel) redactMessage(msg *schema.Message) *schema.Message 
 	for i, blk := range msg.Content {
 		switch b := blk.(type) {
 		case schema.TextBlock:
-			blocks[i] = schema.TextBlock{Text: m.redactor.Redact(b.Text)}
+			blocks[i] = schema.TextBlock{Text: toolcall.RedactMessage(b.Text, m.redactor.Redact)}
 		case schema.ToolResultBlock:
 			blocks[i] = schema.ToolResultBlock{
 				ToolCallID: b.ToolCallID,
-				Content:    m.redactor.Redact(b.Content),
+				Content:    toolcall.RedactMessage(b.Content, m.redactor.Redact),
 			}
 		case schema.ReasoningBlock:
 			// Backend replay state goes back to the backend that issued it, unchanged:

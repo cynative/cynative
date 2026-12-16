@@ -370,3 +370,50 @@ func TestRedactBody_JoinedOption(t *testing.T) {
 		}
 	}
 }
+
+// A response can pass through the audit and model redactors after the
+// formatter has added the HTTP status line and headers.
+func TestRedact_HTTPDumpKeepsWorkflow(t *testing.T) {
+	t.Parallel()
+
+	const headers = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.github.raw+json\r\n"
+	const workflow = "permissions:\n  id-token: write\nenv:\n  API_TOKEN: ${{ secrets.CI }}\n"
+	const data = "  DB_PASSWORD: private-value\n"
+	for _, r := range []*redact.Redactor{redact.New(), redact.NewMCP(auth.IsSignedRedirectHost)} {
+		got := r.Redact(headers + "Set-Cookie: private-cookie\r\n\r\n" + workflow + data)
+		want := headers + "Set-Cookie: [REDACTED:header]\r\n\r\n" + workflow + "  DB_PASSWORD: '[REDACTED:credential-field]'\n"
+		if got != want || r.Redact(got) != got {
+			t.Errorf("dump = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestRedact_MarkdownKeepsGuide(t *testing.T) {
+	t.Parallel()
+
+	const doc = "# Getting started\n\n```bash\nexport X_API_KEY=private-1\n```\n\n" +
+		"Use `Bearer <token>` in the example.\n\n## YAML\n\n```yaml\nconfig:\n  api_key: private-2\n  region: west\n" +
+		"env:\n  - value: private-3\n    name: DB_PASSWORD\n```\n\nRead <https://example.com>.\n"
+	for _, prefix := range []string{"", "<p>Guide</p>\n\n"} {
+		r := redact.New()
+		got := r.Redact(prefix + doc)
+		if !strings.HasPrefix(got, prefix+"# Getting started") || !strings.Contains(got, "region: west") ||
+			!strings.Contains(got, "`Bearer <token>`") ||
+			strings.Contains(got, "private-") ||
+			!strings.HasSuffix(got, "Read <https://example.com>.\n") ||
+			r.Redact(got) != got {
+			t.Errorf("guide = %q", got)
+		}
+	}
+}
+
+func TestRedact_AssignmentBeginningWithEquals(t *testing.T) {
+	t.Parallel()
+
+	const input = "DB_PASSWORD==private\nAPI_TOKEN===private\nexport DB_PASSWORD==private\npassword == public"
+	const want = "DB_PASSWORD=[REDACTED:credential-field]\nAPI_TOKEN=[REDACTED:credential-field]\n" +
+		"export DB_PASSWORD=[REDACTED:credential-field]\npassword == public"
+	if got := redact.New().Redact(input); got != want {
+		t.Errorf("assignments = %q, want %q", got, want)
+	}
+}

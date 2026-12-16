@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -614,10 +616,23 @@ func (c *Client) formatResponse(
 	return dump, nil
 }
 
-func dumpResponse(resp *http.Response, body string) string {
+func dumpResponse(original *http.Response, body string) string {
+	// The body is already decoded. Reapplying chunk framing would insert
+	// sizes into the document the model and audit redactors read.
+	resp := *original
+	resp.TransferEncoding = nil
+	if len(resp.Trailer) > 0 {
+		resp.Header = make(http.Header, len(original.Header)+len(resp.Trailer))
+		maps.Copy(resp.Header, original.Header)
+		for name, values := range resp.Trailer {
+			key := "Trailer-" + name
+			resp.Header[key] = slices.Concat(resp.Header[key], values)
+		}
+		resp.Trailer = nil
+	}
 	resp.Body = io.NopCloser(strings.NewReader(body))
 	resp.ContentLength = int64(len(body))
 	// DumpResponse can only fail reading the body, now an in-memory reader.
-	dump, _ := httputil.DumpResponse(resp, true)
+	dump, _ := httputil.DumpResponse(&resp, true)
 	return string(dump)
 }

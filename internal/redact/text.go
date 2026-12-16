@@ -9,6 +9,32 @@ import (
 	"strings"
 )
 
+// A Markdown guide can contain several valid examples while being neither
+// valid YAML nor XML itself. Process each fenced block as a separate input.
+var codeBlock = regexp.MustCompile("(?ms)^```[a-zA-Z0-9_+.-]*[ \\t]*\\r?\\n(.*?)^```[ \\t]*\\r?$")
+
+func (s *scan) fallback(text string, depth int, risky bool) string {
+	if depth > 0 && strings.Contains(text, "```") {
+		var out strings.Builder
+		kept := 0
+		for _, block := range codeBlock.FindAllStringSubmatchIndex(text, -1) {
+			out.WriteString(s.unit(text[kept:block[0]], "", depth-1, false))
+			out.WriteString(text[block[0]:block[2]])
+			out.WriteString(s.unit(text[block[2]:block[3]], "", depth-1, false))
+			out.WriteString(text[block[3]:block[1]])
+			kept = block[1]
+		}
+		if kept > 0 {
+			out.WriteString(s.unit(text[kept:], "", depth-1, false))
+			return out.String()
+		}
+	}
+	if risky {
+		return unparsed
+	}
+	return s.text(text, depth)
+}
+
 // text protects a complete embedded value as a unit. A token rule in
 // surrounding prose cannot consume the closing quote of a JSON member.
 func (s *scan) text(text string, depth int) string {
@@ -142,7 +168,9 @@ var (
 			`(?:(")(?:[^"\\]|\\.)*|(')(?:[^'\\]|\\.)*` +
 			`|(\\")(?:[^"\\]|\\{4}|\\{3}"|\\[^"])*|(\\')(?:[^'\\]|\\{4}|\\{3}'|\\[^'])*)`,
 	)
-	xmlField = regexp.MustCompile(`(?i)(<(?:` + keyEnd + `)>)(?:[^<]*(</[\w:.-]+>)|[^<\s][^<]*\z)`)
+	// A trailing backtick closes a Markdown example such as `Bearer <token>`.
+	// Closed XML elements are masked regardless of the first character.
+	xmlField = regexp.MustCompile(`(?i)(<(?:` + keyEnd + `)>)(?:[^<]*(</[\w:.-]+>)|[^<\s\x60][^<]*\z)`)
 )
 
 func (r *Redactor) tokens(text string) string {
@@ -210,7 +238,10 @@ func maskLines(text string) string {
 	if strings.ContainsAny(text, "=:") {
 		text = lineField.ReplaceAllStringFunc(text, func(line string) string {
 			m := lineField.FindStringSubmatch(line)
-			if knownMask(m[2]) || m[2] == placeholder("aws-session-token") || strings.HasPrefix(m[2], "=") ||
+			// KEY==value assigns a value starting with '='. Only the
+			// spaced comparison KEY == value is unambiguous here.
+			comparison := strings.HasSuffix(m[1], " =") && strings.HasPrefix(m[2], "= ")
+			if knownMask(m[2]) || m[2] == placeholder("aws-session-token") || comparison ||
 				strings.HasPrefix(strings.TrimSpace(m[1]), "--") {
 				return line
 			}

@@ -10,6 +10,7 @@ import (
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/toolcall"
 	"github.com/cynative/cynative/internal/transport"
 )
 
@@ -140,5 +141,36 @@ func TestResponse_ClipsExpandedProse(t *testing.T) {
 		!result.Facts().Truncated ||
 		result.Facts().ResponseBytes != limit {
 		t.Fatalf("response = %+v (%v), audit = %+v", resp, err, result.Facts())
+	}
+}
+
+func TestResponse_ChunkedWorkflowReachesModel(t *testing.T) {
+	t.Parallel()
+
+	const body = "permissions:\n  id-token: write\nenv:\n  TOKEN: ${{ secrets.CI }}\n  DB_PASSWORD: private-value\n" +
+		"steps:\n  - run: echo a && echo b\n"
+	wire := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.github.raw+json\r\n"+
+		"Transfer-Encoding: chunked\r\nTrailer: X-Info, Set-Cookie\r\n\r\n%x\r\n%s\r\n0\r\n"+
+		"X-Info: west\r\nSet-Cookie: private-cookie\r\n\r\n", len(body), body)
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	c := newLocationClient(r, rawLocationWire(wire))
+	dump, _, err := c.Execute(
+		t.Context(),
+		requestArgsForLocation(t, locationIssuer, 2048),
+		[]auth.Provider{&locationProvider{}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, delivered, _ := strings.Cut(dump, "\r\n\r\n")
+	want := strings.ReplaceAll(body, "private-value", "'[REDACTED:credential-field]'")
+	if delivered != want || !strings.Contains(front, "Trailer-X-Info: west") ||
+		!strings.Contains(front, "Trailer-Set-Cookie: [REDACTED:header]") || strings.Contains(dump, "private-") ||
+		strings.Contains(front, "chunked") {
+		t.Fatalf("response = %q", dump)
+	}
+	fenced := toolcall.WrapUntrusted("http_request", dump)
+	if got := toolcall.RedactMessage(fenced, redact.New().Redact); got != fenced || r.Redact(dump) != dump {
+		t.Errorf("workflow changed at the model or MCP boundary, got %q", got)
 	}
 }

@@ -150,6 +150,8 @@ limit during redaction. Ordinary text can still return a clipped prefix.
   response. Check the format or request a smaller set of fields.
 
 Direct HTTP output reports the same reasons next to its truncation notice.
+It displays the decoded body without chunk sizes and labels sanitized
+trailers with a `Trailer-` prefix, for example `Trailer-X-Report`.
 A complete response can contain redaction markers in individual values.
 Preserve those markers when handling the result. See the
 [threat model](project/threat-model.md) for the limits of detection.

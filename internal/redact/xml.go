@@ -32,10 +32,10 @@ func (s *scan) xml(text string, depth int, declared bool) string {
 			return text
 		}
 		if err != nil || !s.visit(len(x.stack)) || !x.consume(tok) {
-			if declared || xmlCredential.MatchString(text) {
+			if declared {
 				return unparsed
 			}
-			return s.text(text, depth)
+			return s.fallback(text, depth, xmlCredential.MatchString(text))
 		}
 	}
 }

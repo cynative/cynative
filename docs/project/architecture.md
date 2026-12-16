@@ -47,6 +47,13 @@ argument before joining them and counts the original bytes against its
 capture limit. API reference answers and errors are sanitized before they
 leave the tool. The model and audit boundaries also filter their inputs.
 
+The direct HTTP formatter keeps the decoded body separate from the status
+line and headers. It displays sanitized trailers with a `Trailer-` prefix
+so HTTP chunk lengths stay out of the document. At the model boundary,
+`toolcall.RedactMessage` filters tool output and piped input inside their
+respective fences, then escapes the closing delimiters again. This keeps
+the model from losing a workflow to an XML parse of the host's wrapper.
+
 `internal/redact` chooses a parser from the media type or the content. GitHub
 raw files can contain source or YAML even when the media type ends in
 `raw+json`. JSON, XML and YAML use `encoding/json`, `encoding/xml` and
@@ -68,6 +75,10 @@ running a shell. An ambiguous command with a credential flag is replaced
 with `[REDACTED:opaque-shell-command]`. A changed rendering must be stable on
 one verification pass or the redactor withholds it. A final check for
 recognizable tokens also covers metadata such as XML names and YAML anchors.
+
+When a guide containing fenced examples fails to parse as a single YAML
+or XML document, the text fallback can inspect the examples separately.
+An explicitly declared document must still parse in its stated format.
 
 The [threat model](threat-model.md) describes the limits of these checks.
 The [original design](redaction-design.md) records the earlier proposal.

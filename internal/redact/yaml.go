@@ -59,11 +59,7 @@ func (s *scan) yaml(text string, depth int, declared, cut bool) string {
 			break
 		}
 		if err != nil {
-			if declared || foldedPair.MatchString(text) ||
-				suspectYAML.MatchString(text) && (cut || riskyYAML.MatchString(text)) {
-				return unparsed
-			}
-			return s.text(text, depth)
+			return s.yamlFallback(text, depth, declared, cut)
 		}
 		docs = append(docs, &doc)
 		y.walk(&doc, 0, depth, false, "")
@@ -79,6 +75,14 @@ func (s *scan) yaml(text string, depth int, declared, cut bool) string {
 		return text
 	}
 	return encodeYAML(text, docs)
+}
+
+func (s *scan) yamlFallback(text string, depth int, declared, cut bool) string {
+	suspect := suspectYAML.MatchString(text)
+	if declared || cut && suspect {
+		return unparsed
+	}
+	return s.fallback(text, depth, foldedPair.MatchString(text) || suspect && riskyYAML.MatchString(text))
 }
 
 func encodeYAML(text string, docs []*yaml.Node) string {
