@@ -27,6 +27,8 @@ func TestRedact_URLUserinfo(t *testing.T) {
 		"any scheme":        {"git+ssh://opaque-user@h.test/x", "git+ssh://redacted-userinfo@h.test/x"},
 		"scheme relative":   {"//u:p@h/x", "//redacted-userinfo@h/x"},
 		"one slash":         {"https:/u:p@h", "https:/redacted-userinfo@h"},
+		"scheme after path": {"a/b HTtPs:/u:p@h", "a/b HTtPs:/redacted-userinfo@h"},
+		"scheme suffix":     {"git+https:/a@b", "git+https:/a@b"},
 		"backslashes":       {backslashed("HTTPS:~~u:p@h"), backslashed("HTTPS:~~redacted-userinfo@h")},
 		"stops at space":    {"https://u@h p@q", "https://redacted-userinfo@h p@q"},
 		"two URLs":          {"ws://u@a and ftp://v@b", "ws://redacted-userinfo@a and ftp://redacted-userinfo@b"},
@@ -54,6 +56,18 @@ func TestRedact_URLUserinfo(t *testing.T) {
 			"https://h.test/items?cursor=%2F%2Fb%3Ac%40d",
 			"https://h.test/items?cursor=%2F%2Fb%3Ac%40d",
 		},
+		"colon before slashes in cursor": {
+			"https://h.test/items?cursor=%3A%2F%2Fb%3Ac%40d",
+			"https://h.test/items?cursor=%3A%2F%2Fb%3Ac%40d",
+		},
+		"colon before slashes in path": {
+			"https://h.test/items/%3A%2F%2Fb%3Ac%40d",
+			"https://h.test/items/%3A%2F%2Fb%3Ac%40d",
+		},
+		"encoded punctuation inside cursor": {
+			"https://h.test/items?cursor=%20%28%2F%2Fb%3Ac%40d",
+			"https://h.test/items?cursor=%20%28%2F%2Fb%3Ac%40d",
+		},
 		"colon in encoded path": {
 			"https://h.test/items/%2F%2Fb%3Ac%40d",
 			"https://h.test/items/%2F%2Fb%3Ac%40d",
@@ -62,9 +76,33 @@ func TestRedact_URLUserinfo(t *testing.T) {
 			"https://h.test/?next=https%3A%2F%2Fu%3Ap%40h.test%2Fx",
 			"https://h.test/?next=https%3A%2F%2Fredacted-userinfo@h.test%2Fx",
 		},
+		"encoded custom scheme in query": {
+			"https://h.test/?next=git%2Bssh%3A%2F%2Fu%40h.test%2Fx",
+			"https://h.test/?next=git%2Bssh%3A%2F%2Fredacted-userinfo@h.test%2Fx",
+		},
 		"encoded scheme relative in assignment": {
 			"proxy=%2F%2Fu%3Ap%40h.test",
 			"proxy=%2F%2Fredacted-userinfo@h.test",
+		},
+		"semicolon between assignments": {
+			"endpoint=https://h.test/;proxy=%2F%2Fu%3Ap%40e.test",
+			"endpoint=https://h.test/;proxy=%2F%2Fredacted-userinfo@e.test",
+		},
+		"escaped delimiters in assigned credentials": {
+			"endpoint=https://h.test/;proxy=https://u:p%2Fq%3Fr%23s@e.test/a",
+			"endpoint=https://h.test/;proxy=https://redacted-userinfo@e.test/a",
+		},
+		"semicolon in path": {
+			"https://h.test/items;proxy=%2F%2Fb%3Ac%40d",
+			"https://h.test/items;proxy=%2F%2Fb%3Ac%40d",
+		},
+		"semicolon in cursor": {
+			"https://h.test/?cursor=part;next=%2F%2Fb%3Ac%40d",
+			"https://h.test/?cursor=part;next=%2F%2Fb%3Ac%40d",
+		},
+		"encoded semicolon in assignment": {
+			"endpoint=https://h.test/?cursor=part%3Bnext=%2F%2Fb%3Ac%40d",
+			"endpoint=https://h.test/?cursor=part%3Bnext=%2F%2Fb%3Ac%40d",
 		},
 		"encoded path":            {"https://h.test/items/%2F%2Fb%40c", "https://h.test/items/%2F%2Fb%40c"},
 		"encoded URL":             {"https%3A%2F%2Fu%40h.test%2Fx", "https%3A%2F%2Fredacted-userinfo@h.test%2Fx"},

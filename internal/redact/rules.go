@@ -16,7 +16,10 @@ type rule struct {
 	repl     string
 }
 
-const pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
+const (
+	pemPattern = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`
+	base64Char = `(?:[A-Za-z0-9+/=]|\\+/)`
+)
 
 //nolint:gochecknoglobals // Immutable compiled token rules.
 var tokens = []rule{
@@ -25,17 +28,14 @@ var tokens = []rule{
 		re:       regexp.MustCompile(pemPattern),
 		repl:     placeholder("pem-private-key"),
 	},
-	// Base64-encoded PEM block (kubeconfig client-key-data, k8s secret data, …):
-	// "LS0tLS1CRUdJTi" is the base64 of the "-----BEGIN " marker, a stable,
-	// low-false-positive prefix, so a base64'd private key is caught whatever
-	// the surrounding key name, which the keyword-based field rules cannot see.
-	// The trailing group consumes newline-wrapped continuation lines so a base64
-	// block split at 64 columns is redacted whole, not just its first line.
+	// Base64 PEM can appear under any key. YAML can fold newlines to spaces,
+	// and logs can retain literal escapes for whitespace and slashes. Require
+	// 32 base64 characters per continuation to leave short labels like "users:".
 	{
 		keywords: []string{"LS0tLS1CRUdJTi"},
-		// YAML folds a plain scalar's line breaks to spaces. A long
-		// continuation is still key data in either representation.
-		re:   regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/=]+(?:[ \t\r\n]+[A-Za-z0-9+/=]{32,})*`),
+		re: regexp.MustCompile(
+			`LS0tLS1CRUdJTi` + base64Char + `+(?:(?:[ \t\r\n]|\\+[rnt])+` + base64Char + `{32,})*`,
+		),
 		repl: placeholder("base64-pem"),
 	},
 	// JWT: signature segment optional so a payload-truncated token is still redacted.
