@@ -154,6 +154,26 @@ func TestFailure_CountsEachMark(t *testing.T) {
 	}
 }
 
+func TestFailure_Propagate(t *testing.T) {
+	t.Parallel()
+
+	parent, total := audit.WithFailure(t.Context())
+	audit.MarkProgress(parent)
+	child, counts := audit.WithFailure(parent)
+	audit.MarkFailed(child)
+	audit.MarkFailed(child)
+	audit.MarkProgress(child)
+	counts.Propagate(parent)
+	if total.Count() != 2 || total.Progress() != 2 || counts.Progress() != 1 {
+		t.Errorf(
+			"parent failures/progress = %d/%d, child progress = %d",
+			total.Count(),
+			total.Progress(),
+			counts.Progress(),
+		)
+	}
+}
+
 func TestFailure_CountsProgress(t *testing.T) {
 	t.Parallel()
 

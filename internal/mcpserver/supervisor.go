@@ -169,12 +169,10 @@ func (s *Supervisor) OpenAudit(
 
 // Wait reports the final shutdown outcome if the injected exit function returns.
 func (s *Supervisor) Wait(ctx context.Context) error {
-	select {
-	case <-s.done:
-		return s.result
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := waitFor(ctx, s.done); err != nil {
+		return err
 	}
+	return s.result
 }
 
 func (s *Supervisor) startAuditOpen(
@@ -256,8 +254,8 @@ func (s *Supervisor) shutdown(server *Server, openDone <-chan struct{}) {
 	}
 	s.cfg.CancelRoot()
 
-	if !waitForStartup(s.ctx, s.cfg.StartupDone) || (server != nil && server.Wait(s.ctx) != nil) ||
-		s.cfg.Gate.Wait(s.ctx) != nil || !waitForStartup(s.ctx, openDone) {
+	if waitFor(s.ctx, s.cfg.StartupDone) != nil || (server != nil && server.Wait(s.ctx) != nil) ||
+		s.cfg.Gate.Wait(s.ctx) != nil || waitFor(s.ctx, openDone) != nil {
 		return
 	}
 	s.finishAudit()
@@ -288,10 +286,8 @@ func (s *Supervisor) gracefulStep(step func(context.Context) error) {
 	if step == nil || s.ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := s.graceContext(s.ctx, s.writerGrace)
 	defer cancel()
-	timer := s.cfg.Clock.AfterFunc(s.writerGrace, cancel)
-	defer timer.Stop()
 	if err := step(ctx); err != nil && !errors.Is(err, ctx.Err()) {
 		s.Stop(err)
 	}
@@ -343,22 +339,30 @@ func (s *Supervisor) flushDiagnostics(expired, incomplete bool, reason error) {
 	case expired:
 		d.enqueue(ShutdownExpired+"\n", true)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := s.graceContext(context.Background(), s.diagnosticFlush)
 	defer cancel()
-	timer := s.cfg.Clock.AfterFunc(s.diagnosticFlush, cancel)
-	defer timer.Stop()
 	_ = d.Flush(ctx)
 }
 
-func waitForStartup(ctx context.Context, done <-chan struct{}) bool {
+func (s *Supervisor) graceContext(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	timer := s.cfg.Clock.AfterFunc(bound, cancel)
+	return ctx, func() {
+		timer.Stop()
+		cancel()
+	}
+}
+
+// waitFor waits for a lifecycle step to finish. A nil channel means there is no work to drain.
+func waitFor(ctx context.Context, done <-chan struct{}) error {
 	if done == nil {
-		return true
+		return nil
 	}
 	select {
 	case <-done:
-		return true
+		return nil
 	case <-ctx.Done():
-		return false
+		return ctx.Err()
 	}
 }
 
@@ -367,7 +371,7 @@ func fixedStopReason(reason error) error {
 	case reason == nil, errors.Is(reason, io.EOF), errors.Is(reason, context.Canceled),
 		errors.Is(reason, workgate.ErrShutdown):
 		return nil
-	case errors.Is(reason, audit.ErrLog), errors.Is(reason, workgate.ErrAuditFailure):
+	case isAuditFailure(reason):
 		return audit.ErrLog
 	}
 

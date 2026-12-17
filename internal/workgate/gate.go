@@ -127,13 +127,21 @@ func (g *Gate) Begin(ctx context.Context) (func(), error) {
 		pending := g.settled
 		g.mu.Unlock()
 
-		select {
-		case <-pending:
-		case <-ctx.Done():
-		case <-g.root.Done():
-		case <-g.closed:
-		}
+		g.waitFor(ctx, pending)
 	}
+}
+
+// waitFor wakes on readiness or any stop signal. Begin always rechecks
+// admission under the gate lock before committing a unit.
+func (g *Gate) waitFor(ctx context.Context, ready <-chan struct{}) bool {
+	select {
+	case <-ready:
+		return true
+	case <-ctx.Done():
+	case <-g.root.Done():
+	case <-g.closed:
+	}
+	return false
 }
 
 // stopReason reads the closed reason ahead of either context's cancellation.
@@ -173,12 +181,8 @@ func (g *Gate) waitToken(ctx context.Context) bool {
 	timer := g.clock.AfterFunc(delay, func() { close(ready) })
 	defer timer.Stop()
 
-	select {
-	case <-ready:
+	if g.waitFor(ctx, ready) {
 		return true
-	case <-ctx.Done():
-	case <-g.root.Done():
-	case <-g.closed:
 	}
 
 	reservation.CancelAt(g.clock.Now())

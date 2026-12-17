@@ -23,14 +23,6 @@ var (
 	_ schema.StructuredRunner = (*httpRequestTool)(nil)
 )
 
-// Surface selects the tool schema and runtime behavior for a caller.
-type Surface uint8
-
-const (
-	SurfaceCLI Surface = iota
-	SurfaceMCP
-)
-
 const (
 	httpRequestLead        = "Make a generic HTTP request. Redirects are NOT followed: "
 	httpRequestDescription = httpRequestLead + "a 3xx response is returned as-is except for Location. " +
@@ -54,10 +46,10 @@ const statusFloor = 400
 // It forwards the model's raw JSON arguments to the transport Client unchanged
 // so the auth layer receives the exact bytes it expects.
 type httpRequestTool struct {
-	info      *schema.ToolInfo
+	toolContract
+
 	providers []auth.Provider
 	client    *transport.Client
-	surface   Surface
 }
 
 // NewHTTPRequestTool builds the http_request tool, capturing the auth providers
@@ -102,10 +94,9 @@ func NewHTTPRequestToolFor(
 		)
 	}
 	return &httpRequestTool{
-		info:      &schema.ToolInfo{Name: "http_request", Desc: desc, Params: params},
-		providers: providers,
-		client:    newHTTPClientFor(egress, surface, r),
-		surface:   surface,
+		toolContract: surface.contract("http_request", desc, params),
+		providers:    providers,
+		client:       newHTTPClientFor(egress, surface, r),
 	}
 }
 
@@ -162,11 +153,6 @@ func foldedConnector(name string) string {
 	return pattern.String()
 }
 
-// Info returns the tool's schema.
-func (t *httpRequestTool) Info() *schema.ToolInfo {
-	return t.info
-}
-
 // Run executes the HTTP request described by argumentsInJSON. Execution failures
 // are returned as the tool result (not a Go error) so the model can self-correct;
 // returning an error would abort the entire research run. The failure is also
@@ -181,15 +167,7 @@ func (t *httpRequestTool) Run(ctx context.Context, argumentsInJSON string) (stri
 
 		return fmt.Sprintf("Error executing tool: %v", err), nil
 	}
-	// A server rejection (4xx/5xx) is a non-OK outcome: surface it to the failure
-	// recorder so the agent's consecutive-failure counter sees it. A
-	// sub-4xx response is progress, so a mixed fan-out is not treated as stuck.
-	if status >= statusFloor {
-		audit.MarkFailed(ctx)
-	} else {
-		audit.MarkProgress(ctx)
-	}
-
+	recordHTTPStatus(ctx, status)
 	return out, nil
 }
 
@@ -211,11 +189,7 @@ func (t *httpRequestTool) StructuredRun(ctx context.Context, argumentsInJSON str
 
 		return "", err
 	}
-	if resp.Status >= statusFloor {
-		audit.MarkFailed(ctx)
-	} else {
-		audit.MarkProgress(ctx)
-	}
+	recordHTTPStatus(ctx, resp.Status)
 
 	// transport.Response is a fixed plain-data struct (ints, strings, bools, a
 	// string-keyed header map), so json.Marshal cannot fail on it.
@@ -224,16 +198,12 @@ func (t *httpRequestTool) StructuredRun(ctx context.Context, argumentsInJSON str
 	return string(b), nil
 }
 
-// validate keeps the text and structured entry points on the advertised MCP
-// contract without changing the original bytes handed to the transport.
-func (t *httpRequestTool) validate(ctx context.Context, args string) error {
-	if t.surface == SurfaceMCP {
-		if err := schema.ValidateArguments(args, t.info.Params); err != nil {
-			audit.MarkFailed(ctx)
-			audit.MarkReason(ctx, audit.ReasonRefused)
-
-			return err
-		}
+// Both entry points count a server rejection as a failure and credit progress
+// for successful calls in a mixed fan-out.
+func recordHTTPStatus(ctx context.Context, status int) {
+	if status >= statusFloor {
+		audit.MarkFailed(ctx)
+	} else {
+		audit.MarkProgress(ctx)
 	}
-	return nil
 }

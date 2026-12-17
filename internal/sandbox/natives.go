@@ -71,7 +71,7 @@ func (s *Sandbox) jmespathSearch(call sobek.FunctionCall) sobek.Value {
 		panic(s.hostError(errConversionReentry.Error()))
 	}
 
-	query := conversionSink{maxBytes: maxArgumentBytes}
+	query := conversionSink{maxBytes: MaxArgumentBytes}
 	if !query.writeString(expr, true) {
 		panic(s.hostError(errConversionLimit.Error()))
 	}

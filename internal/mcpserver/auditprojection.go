@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/transport"
 )
 
 const (
@@ -50,20 +51,14 @@ type projectedRequest struct {
 }
 
 type projectionInput struct {
+	transport.RawAuthBlocks
+
 	Connector string            `json:"connector"`
 	Provider  string            `json:"auth_provider"`
 	Method    string            `json:"method"`
 	URL       string            `json:"url"`
 	Body      string            `json:"body"`
 	Headers   []json.RawMessage `json:"headers"`
-
-	AWS        json.RawMessage `json:"aws_auth"`
-	GCP        json.RawMessage `json:"gcp_auth"`
-	Azure      json.RawMessage `json:"azure_auth"`
-	Kubernetes json.RawMessage `json:"kubernetes_auth"`
-	EKS        json.RawMessage `json:"eks_auth"`
-	GKE        json.RawMessage `json:"gke_auth"`
-	AKS        json.RawMessage `json:"aks_auth"`
 }
 
 type projectedResult struct {
@@ -97,7 +92,7 @@ func ProjectAudit(redactPath func(string) string) func(audit.Record) audit.Recor
 
 func projectArguments(tool string, raw json.RawMessage, redactPath func(string) string) json.RawMessage {
 	base := projectedArguments{Projection: projectionVersion}
-	in := new(projectionInput)
+	var in *projectionInput
 	if json.Unmarshal(raw, &in) != nil || in == nil {
 		base.Malformed = true
 		return encodeProjection(base)
@@ -112,10 +107,10 @@ func projectArguments(tool string, raw json.RawMessage, redactPath func(string) 
 			return encodeProjection(base)
 		}
 		connector.Connector = connectorCode(in.Provider)
-		connector.AuthBlocks = in.authBlocks()
+		connector.AuthBlocks = in.Keys()
 		return encodeProjection(projectRequest(tool, connector, in, u, redactPath))
 	case apiReference:
-		connector.AuthBlocks = in.authBlocks()
+		connector.AuthBlocks = in.Keys()
 		return encodeProjection(connector)
 	case audit.ToolLookupBootstrap:
 		return encodeProjection(connector)
@@ -128,27 +123,6 @@ func encodeProjection(v any) json.RawMessage {
 	// Projected structs contain only strings, numbers, booleans and string slices.
 	b, _ := json.Marshal(v)
 	return b
-}
-
-func (in *projectionInput) authBlocks() []string {
-	var keys []string
-	for _, block := range []struct {
-		key string
-		raw json.RawMessage
-	}{
-		{"aks_auth", in.AKS},
-		{"aws_auth", in.AWS},
-		{"azure_auth", in.Azure},
-		{"eks_auth", in.EKS},
-		{"gcp_auth", in.GCP},
-		{"gke_auth", in.GKE},
-		{"kubernetes_auth", in.Kubernetes},
-	} {
-		if block.raw != nil {
-			keys = append(keys, block.key)
-		}
-	}
-	return keys
 }
 
 func projectRequest(
@@ -202,9 +176,10 @@ func resultProjection(rec audit.Record) projectedResult {
 }
 
 func connectorCode(name string) string {
-	switch strings.ToLower(name) {
+	name = strings.ToLower(name)
+	switch name {
 	case "aws", "github", "gitlab", "gcp", "azure", "kubernetes", "eks", "gke", "aks":
-		return strings.ToLower(name)
+		return name
 	default:
 		return unrecognized
 	}

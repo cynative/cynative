@@ -31,7 +31,7 @@ func ReservedCount(s *Stdio) int {
 
 // CheckWireFrameForTest checks that both wire parsers rebuild only valid JSON.
 func CheckWireFrameForTest(frame []byte) bool {
-	in, err := decodeWireFrame(frame)
+	in, err := parseWireFrame(frame, false)
 	if err == nil {
 		for _, message := range in.messages {
 			if message.methodRaw != nil && !json.Valid(message.requestBytes()) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"iter"
 	"strconv"
 	"unicode/utf8"
 
@@ -42,10 +43,6 @@ type wireFields struct {
 	version, idRaw, methodRaw, params, result, rpcError json.RawMessage
 }
 
-func decodeWireFrame(frame []byte) (wireFrame, error) {
-	return parseWireFrame(frame, false)
-}
-
 func parseWireFrame(frame []byte, outbound bool) (wireFrame, error) {
 	frame = bytes.Trim(frame, " \t\r\n")
 	if !utf8.Valid(frame) || !json.Valid(frame) {
@@ -74,16 +71,17 @@ func parseWireFrame(frame []byte, outbound bool) (wireFrame, error) {
 
 func parseWireMessage(raw []byte, outbound bool) (wireMessage, error) {
 	var m wireMessage
-	duplicate := false
 	for key, value := range wireMembers(raw) {
 		field := m.field(key)
 		if field == nil {
 			continue
 		}
-		duplicate = duplicate || *field != nil
+		if *field != nil {
+			return wireMessage{}, errInvalidFrame
+		}
 		*field = value
 	}
-	if duplicate || wireString(m.version) != wireVersion || (m.methodRaw != nil && m.methodRaw[0] != '"') {
+	if wireString(m.version) != wireVersion || (m.methodRaw != nil && m.methodRaw[0] != '"') {
 		return wireMessage{}, errInvalidFrame
 	}
 	if m.idRaw != nil && (!outbound || !bytes.Equal(m.idRaw, []byte("null"))) {
@@ -123,7 +121,7 @@ func (m *wireFields) field(key string) *json.RawMessage {
 
 // wireMembers walks an already validated object and returns its exact values.
 // Other JSON types have no object members.
-func wireMembers(raw []byte) func(func(string, json.RawMessage) bool) {
+func wireMembers(raw []byte) iter.Seq2[string, json.RawMessage] {
 	return func(yield func(string, json.RawMessage) bool) {
 		if len(raw) == 0 || raw[0] != '{' {
 			return
@@ -217,7 +215,7 @@ func (m wireMessage) requestBytes() []byte {
 
 func (m wireMessage) replyBytes(redact func(string) string) ([]byte, error) {
 	if m.rpcError == nil {
-		return m.resultBytes(), nil
+		return m.responseBytes("result", m.result), nil
 	}
 	code, err := strconv.ParseInt(string(onlyWireMember(m.rpcError, "code")), wireDecimalBase, 64)
 	if err != nil {
@@ -227,7 +225,7 @@ func (m wireMessage) replyBytes(redact func(string) string) ([]byte, error) {
 	if code == mcp.CodeUnsupportedProtocolVersion {
 		supported = wireSupportedVersions(m.rpcError)
 	}
-	return m.errorBytes(fixedErrorBytes(code, supported, redact)), nil
+	return m.responseBytes("error", fixedErrorBytes(code, supported, redact)), nil
 }
 
 func wireSupportedVersions(raw []byte) json.RawMessage {
@@ -239,14 +237,9 @@ func wireSupportedVersions(raw []byte) json.RawMessage {
 	return supported
 }
 
-func (m wireMessage) resultBytes() []byte {
+func (m wireMessage) responseBytes(name string, payload []byte) []byte {
 	data := appendWireField([]byte(`{"jsonrpc":"2.0"`), "id", m.idRaw)
-	return append(appendWireField(data, "result", m.result), '}')
-}
-
-func (m wireMessage) errorBytes(rpc []byte) []byte {
-	data := appendWireField([]byte(`{"jsonrpc":"2.0"`), "id", m.idRaw)
-	return append(appendWireField(data, "error", rpc), '}')
+	return append(appendWireField(data, name, payload), '}')
 }
 
 func fixedErrorBytes(code int64, supported []byte, redact func(string) string) []byte {

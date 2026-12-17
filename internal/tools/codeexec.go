@@ -26,33 +26,24 @@ import (
 var _ schema.InvokableTool = (*codeExecutionTool)(nil)
 
 const (
-	codeExecutionName  = "code_execution"
-	codeMaxOutputBytes = scriptworker.MaxOutput
-	emptyObject        = "{}"
+	codeExecutionName = "code_execution"
+	emptyObject       = "{}"
 )
 
 const (
 	minCodeTimeoutSeconds     = 1
-	maxCodeTimeoutSeconds     = 600
 	defaultCodeTimeoutSeconds = 120
 )
 
-// codeRunner is the subset of *sandbox.Sandbox the tool drives.
+// codeRunner runs a script in the CLI sandbox or an isolated MCP worker.
 type codeRunner interface {
 	Run(ctx context.Context, code string, timeout time.Duration) (string, error)
 }
 
 // codeArgs is the code_execution tool's argument schema.
 type codeArgs struct {
-	Code           string `json:"code"                      jsonschema_description:"JavaScript to run on the sobek engine (see this tool's description for runtime, helpers, and response shapes). console.log(...) to return output; tool functions are async — await them. State persists across calls only via globalThis, and a call that does not run to completion resets it; let/const/var/function are scoped to one call."` //nolint:lll // struct tags are indivisible
+	Code           string `json:"code"                      jsonschema_description:"JavaScript to run on the sobek engine (see this tool's description for runtime, helpers, and response shapes). console.log(...) to return output; tool functions are async — await them."` //nolint:lll // struct tags are indivisible
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema_description:"Execution timeout in seconds (1-600, default 120)."`
-}
-
-// toolDesc captures what the description needs from each exposed inner tool.
-type toolDesc struct {
-	name   string
-	desc   string
-	params *jsonschema.Schema
 }
 
 // codeExecOptions holds the configurable seams for NewCodeExecutionTool.
@@ -67,9 +58,9 @@ type codeExecOption func(*codeExecOptions)
 // codeExecutionTool runs model-authored JavaScript that can call the other tools
 // programmatically.
 type codeExecutionTool struct {
-	info    *schema.ToolInfo
+	toolContract
+
 	sandbox codeRunner
-	surface Surface
 }
 
 // NewCodeExecutionTool builds the code_execution tool, exposing each inner tool
@@ -84,7 +75,7 @@ func NewCodeExecutionTool(
 	maxConcurrency int,
 	sink audit.Sink,
 ) (schema.InvokableTool, error) {
-	return newCodeExecutionToolWithOpts(inner, verbose, maxConcurrency, sink)
+	return NewCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, SurfaceCLI, nil)
 }
 
 // NewCodeExecutionToolFor builds code_execution for the selected surface.
@@ -98,18 +89,6 @@ func NewCodeExecutionToolFor(
 	r *redact.Redactor,
 ) (schema.InvokableTool, error) {
 	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, surface, r)
-}
-
-// newCodeExecutionToolWithOpts is the real constructor, accepting an explicit
-// audit sink and optional seam overrides via functional options.
-func newCodeExecutionToolWithOpts(
-	inner []schema.InvokableTool,
-	verbose io.Writer,
-	maxConcurrency int,
-	sink audit.Sink,
-	opts ...codeExecOption,
-) (schema.InvokableTool, error) {
-	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, SurfaceCLI, nil, opts...)
 }
 
 func newCodeExecutionToolFor(
@@ -129,7 +108,7 @@ func newCodeExecutionToolFor(
 			if surface == SurfaceMCP {
 				return scriptworker.New(funcs, mc, r.RedactUnit), nil
 			}
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
+			return sandbox.New(funcs, w, scriptworker.MaxOutput, mc, r.RedactUnit)
 		},
 		newID: uuid.NewString,
 	}
@@ -149,46 +128,32 @@ func newCodeExecutionToolFor(
 
 	preamble := codeExecPreamble
 	params := schema.ReflectParams[codeArgs]()
+	member, _ := params.Properties.Get("code")
 	if surface == SurfaceMCP {
-		preamble = mcpCodePreamble()
-		member, _ := params.Properties.Get("code")
-		member.Description, _, _ = strings.Cut(member.Description, " State persists")
+		preamble = mcpCodePreamble
 		// This negated class uses the same whitespace set in Go and JSON Schema clients.
 		member.Pattern = "[^\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+	} else {
+		member.Description += " State persists across calls only via globalThis, and a call that does not run " +
+			"to completion resets it; let/const/var/function are scoped to one call."
 	}
 
 	return &codeExecutionTool{
-		info: &schema.ToolInfo{
-			Name:   codeExecutionName,
-			Desc:   codeDescription(preamble, descs, json.Marshal),
-			Params: params,
-		},
-		sandbox: runner,
-		surface: surface,
+		toolContract: surface.contract(codeExecutionName, codeDescription(preamble, descs, json.Marshal), params),
+		sandbox:      runner,
 	}, nil
-}
-
-// Info returns the tool's schema.
-func (t *codeExecutionTool) Info() *schema.ToolInfo {
-	return t.info
 }
 
 // Run runs the script. Execution failures are returned as the tool result (not a
 // Go error) so the model can self-correct. A fatal audit-write error (from an
 // inner loggingToolFunc) is surfaced as a Go error to abort the run.
 func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (string, error) {
-	if t.surface == SurfaceMCP {
-		if err := schema.ValidateArguments(argumentsInJSON, t.info.Params); err != nil {
-			audit.MarkFailed(ctx)
-			audit.MarkReason(ctx, audit.ReasonRefused)
-
-			return "Error: " + err.Error(), nil //nolint:nilerr // report the fixed rejection as a tool result.
-		}
+	if err := t.validate(ctx, argumentsInJSON); err != nil {
+		return "Error: " + err.Error(), nil //nolint:nilerr // report the fixed rejection as a tool result.
 	}
 	var args codeArgs
 	if err := t.decodeCodeArgs(argumentsInJSON, &args); err != nil {
-		audit.MarkFailed(ctx)
-		audit.MarkReason(ctx, audit.ReasonRefused)
+		markRefused(ctx)
 
 		return fmt.Sprintf("Error: invalid code_execution arguments: %v", err), nil
 	}
@@ -263,9 +228,9 @@ func buildToolFuncs(
 	inner []schema.InvokableTool,
 	sink audit.Sink,
 	newID func() string,
-) (map[string]sandbox.ToolFunc, []toolDesc) {
+) (map[string]sandbox.ToolFunc, []*schema.ToolInfo) {
 	funcs := make(map[string]sandbox.ToolFunc, len(inner))
-	descs := make([]toolDesc, 0, len(inner))
+	descs := make([]*schema.ToolInfo, 0, len(inner))
 
 	for _, it := range inner {
 		info := it.Info()
@@ -275,7 +240,7 @@ func buildToolFuncs(
 		}
 
 		funcs[info.Name] = loggingToolFunc(it, info.Name, sink, newID)
-		descs = append(descs, toolDesc{name: info.Name, desc: info.Desc, params: info.Params})
+		descs = append(descs, info)
 	}
 
 	return funcs, descs
@@ -305,94 +270,45 @@ func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newI
 	}
 
 	return func(ctx context.Context, argsJSON string) (string, error) {
+		fatal, _ := audit.FatalFrom(ctx)
+		if err := fatal.Err(); err != nil {
+			return "", err // A sibling already latched a fatal audit failure.
+		}
+
 		scope, _ := audit.ScopeFrom(ctx)
-		fatal, hasFatal := audit.FatalFrom(ctx)
-		if hasFatal {
-			if ferr := fatal.Err(); ferr != nil {
-				return "", ferr // A sibling already latched a fatal audit failure; refuse to run.
-			}
-		}
-
-		callID := newID()
-		attempt := audit.Record{ //nolint:exhaustruct // attempt carries no decision/outcome/result.
-			SessionID: scope.SessionID, RunID: scope.RunID, CallID: callID, Depth: scope.Depth,
-			ParentCallID: scope.CallID, Origin: scope.Origin, Phase: audit.PhaseAttempt,
-			Via: audit.ViaCodeExecution, Tool: name,
-			Arguments: audit.RawArgs(argsJSON),
-		}
-		if err := sink.Log(attempt); err != nil {
-			if hasFatal {
-				fatal.Set(err)
-			}
-
-			return "", err // Attempt-write failed: do NOT run the inner action (fail-closed).
-		}
-
-		inner := runInnerCall(ctx, base, argsJSON)
-
-		result := attempt
-		result.Phase, result.Decision = audit.PhaseResult, innerResultDecision(ctx)
-		result.Outcome, result.Result, result.Route = inner.outcome, inner.result, inner.route
-		result.Facts = inner.facts
-		if err := sink.Log(result); err != nil {
-			if hasFatal {
-				fatal.Set(err)
-			}
-
+		rec := scope.ChildAttempt(newID(), audit.ViaCodeExecution, name, audit.RawArgs(argsJSON))
+		if err := fatal.LogChild(sink, rec); err != nil {
 			return "", err
 		}
 
-		return inner.out, inner.err
-	}
-}
-
-// innerOutcome is one audited inner sandbox call's result: its output, error, the
-// classified audit outcome/result strings, and the egress route the call took.
-type innerOutcome struct {
-	out     string
-	err     error
-	outcome string
-	result  string
-	route   string
-	facts   audit.ResultFacts
-}
-
-// runInnerCall executes one inner tool under its own failure recorder so a 4xx (a
-// failure with no Go error) shows up in this call's audit outcome rather than "ok", then
-// propagates that recorder's tallies to the outer code_execution recorder (a per-call
-// recorder, not a shared-counter delta, so concurrent siblings do not race) and
-// classifies the outcome. The call also gets its own route recorder, so the route
-// it reports is the one this request took rather than a sibling's.
-func runInnerCall(ctx context.Context, base sandbox.ToolFunc, argsJSON string) innerOutcome {
-	innerCtx, innerFail := audit.WithFailure(ctx)
-	innerCtx, innerRoute := audit.WithRoute(innerCtx)
-	innerCtx, result := audit.WithResult(innerCtx)
-	out, rerr := base(innerCtx, argsJSON)
-	facts := result.Facts()
-	for range innerFail.Count() {
-		audit.MarkFailed(ctx)
-	}
-	for range innerFail.Progress() {
-		audit.MarkProgress(ctx)
-	}
-
-	switch {
-	case rerr != nil:
-		facts.Reason = facts.ReasonCode(audit.OutcomeError, rerr)
-		return innerOutcome{
-			out:     out,
-			err:     rerr,
-			outcome: audit.OutcomeError,
-			result:  rerr.Error(),
-			route:   innerRoute.Value(),
-			facts:   facts,
+		out, err := runInnerCall(ctx, base, argsJSON, &rec)
+		if logErr := fatal.LogChild(sink, rec); logErr != nil {
+			return "", logErr
 		}
-	case innerFail.Failed():
-		// A rejected response (4xx/5xx) — the body is still the result.
-		return innerOutcome{out: out, outcome: audit.OutcomeError, result: out, route: innerRoute.Value(), facts: facts}
-	default:
-		return innerOutcome{out: out, outcome: audit.OutcomeOK, result: out, route: innerRoute.Value(), facts: facts}
+		return out, err
 	}
+}
+
+// runInnerCall fills the result phase from private recorders so concurrent
+// siblings cannot affect the outcome or route of this call.
+func runInnerCall(ctx context.Context, base sandbox.ToolFunc, args string, rec *audit.Record) (string, error) {
+	inner, failure := audit.WithFailure(ctx)
+	inner, route := audit.WithRoute(inner)
+	inner, result := audit.WithResult(inner)
+	out, err := base(inner, args)
+	failure.Propagate(ctx)
+
+	rec.Phase, rec.Decision = audit.PhaseResult, innerResultDecision(ctx)
+	rec.Route, rec.Facts, rec.Result = route.Value(), result.Facts(), out
+	rec.Outcome = audit.OutcomeOK
+	if err != nil || failure.Failed() {
+		rec.Outcome = audit.OutcomeError
+	}
+	if err != nil {
+		rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, err)
+		rec.Result = err.Error()
+	}
+	return out, err
 }
 
 // invokerToToolFunc adapts an InvokableTool to a sandbox.ToolFunc. When the tool
@@ -401,14 +317,9 @@ func runInnerCall(ctx context.Context, base sandbox.ToolFunc, argsJSON string) i
 // unchanged.
 func invokerToToolFunc(it schema.InvokableTool) sandbox.ToolFunc {
 	if sr, ok := it.(schema.StructuredRunner); ok {
-		return func(ctx context.Context, argsJSON string) (string, error) {
-			return sr.StructuredRun(ctx, argsJSON)
-		}
+		return sr.StructuredRun
 	}
-
-	return func(ctx context.Context, argsJSON string) (string, error) {
-		return it.Run(ctx, argsJSON)
-	}
+	return it.Run
 }
 
 // schemaJSON renders a parameter schema to a compact JSON string, or "{}".
@@ -427,7 +338,7 @@ func schemaJSON(p *jsonschema.Schema, marshal func(any) ([]byte, error)) string 
 
 // clampCodeTimeout bounds the requested timeout, falling back to the default.
 func clampCodeTimeout(seconds int) time.Duration {
-	if seconds < minCodeTimeoutSeconds || seconds > maxCodeTimeoutSeconds {
+	if seconds < minCodeTimeoutSeconds || seconds > scriptworker.MaxTimeoutSeconds {
 		seconds = defaultCodeTimeoutSeconds
 	}
 
@@ -435,7 +346,7 @@ func clampCodeTimeout(seconds int) time.Duration {
 }
 
 // codeDescription builds the tool description from the exposed functions.
-func codeDescription(preamble string, descs []toolDesc, marshal func(any) ([]byte, error)) string {
+func codeDescription(preamble string, descs []*schema.ToolInfo, marshal func(any) ([]byte, error)) string {
 	var b strings.Builder
 
 	b.WriteString(preamble)
@@ -444,40 +355,38 @@ func codeDescription(preamble string, descs []toolDesc, marshal func(any) ([]byt
 		fmt.Fprintf(
 			&b,
 			"\n- %s(args): %s\n  args JSON schema: %s\n",
-			d.name,
-			d.desc,
-			schemaJSON(d.params, marshal),
+			d.Name,
+			d.Desc,
+			schemaJSON(d.Params, marshal),
 		)
 	}
 
 	return b.String()
 }
 
-func mcpCodePreamble() string {
-	return strings.NewReplacer(
-		"the only way to execute code here",
-		"the way to execute code within Cynative",
-		cliCodeRedirect,
-		"Redirects are not followed. "+mcpLocationRule+"\n",
-		"returned. "+cliCodeLogging+" A tool result",
-		"returned; a tool result",
-		cliCodeState,
-		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n"+
-			"- "+mcpCredentialRule+" "+mcpUntrustedRule+"\n\n",
-	).Replace(codeExecPreamble)
-}
-
+// Compose both descriptions from the same runtime and helper reference.
+// Output, redirect and state rules differ between the CLI and MCP.
 const (
-	cliCodeRedirect = "Redirects are not followed; a 3xx resolves normally. " +
+	codeExecPreamble = "Run JavaScript in a sandbox — the only way to execute code here. " + codeUsage +
+		"Only what you console.log(...) is returned. Log whole values or parsed fields, never substrings cut from JSON text. " +
+		"A tool result that is JSON arrives as an object, otherwise a string.\n\n" +
+		codeRuntime +
+		"Redirects are not followed; a 3xx resolves normally. " +
 		"Follow headers.Location[0] with a new http_request if the target host is authorized. " +
 		"An eligible signed Location is a handle that http_request accepts as url, " +
-		"with the same auth_provider, later in the same turn while it is among the 64 newest.\n"
-	cliCodeLogging = "Log whole values or parsed fields, never substrings cut from JSON text."
-	cliCodeState   = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
-		"are scoped to a single call.\n\n"
+		"with the same auth_provider, later in the same turn while it is among the 64 newest.\n" +
+		codeHelpers +
+		"- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
+		"are scoped to a single call.\n\n" + codeFunctions
+	mcpCodePreamble = "Run JavaScript in a sandbox — the way to execute code within Cynative. " + codeUsage +
+		"Only what you console.log(...) is returned; a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
+		codeRuntime + "Redirects are not followed. " + mcpLocationRule + "\n" +
+		codeHelpers +
+		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n" +
+		"- " + mcpCredentialRule + " " + mcpUntrustedRule + "\n\n" + codeFunctions
 )
 
-const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execute code here. Use it to (1) compute and " +
+const codeUsage = "Use it to (1) compute and " +
 	"shape data: math, date/time calculations, parsing, transforming, filtering, aggregating, formatting; and " +
 	"(2) drive the host tools below programmatically — call them in a loop, filter and chain their results, and " +
 	"do many dependent calls in one script without a round-trip per call (feed list/describe results straight " +
@@ -485,9 +394,9 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"arithmetic); use this tool to compute or transform values you don't have (the current date/time, " +
 	"non-trivial or precision-sensitive math, parsing/reshaping data) and to orchestrate multi-step or " +
 	"multi-call work — but for a single host-tool request with no computation, call that tool directly instead " +
-	"of wrapping it in a script. Only what you console.log(...) is returned. " + cliCodeLogging +
-	" A tool result that is JSON arrives as an object, otherwise a string.\n\n" +
-	"Runtime: the sobek engine — ECMAScript 5.1 plus most of ES2015 (ES6); arrow functions, let/const, " +
+	"of wrapping it in a script. "
+
+const codeRuntime = "Runtime: the sobek engine — ECMAScript 5.1 plus most of ES2015 (ES6); arrow functions, let/const, " +
 	"template strings, async/await, Promises, and top-level await all work. It is NOT Node or a browser: no " +
 	"fetch, require, filesystem, timers, URLSearchParams, or Buffer — build query strings with " +
 	"encodeURIComponent and use the tool functions for all I/O.\n" +
@@ -497,15 +406,15 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
 	"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
 	"A withheld response can follow a completed write. Verify its outcome before retrying. " +
-	"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
-	cliCodeRedirect +
-	"- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +
+	"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. "
+
+const codeHelpers = "- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +
 	"{n:\"5\"}, coerce with Number(...)); attributes use the -name key, text #text. A repeated tag is an " +
 	"ARRAY but a single occurrence is an OBJECT — normalize, e.g. [].concat(parent.member ?? []).\n" +
 	"- jmespath.search(data, expr) → value or null (SYNC; throws on bad input). Same language as aws --query; " +
 	"e.g. jmespath.search(JSON.parse(resp.body), 'items[].name').\n" +
 	"- mapConcurrent(items, fn, limit) → Promise of results in input order (ASYNC; await it). Runs " +
 	"fn(item, index) with at most limit concurrent calls (omit limit for the host cap); stops launching after " +
-	"the first failure and rethrows. Prefer it for fanning out over many resources.\n" +
-	cliCodeState +
-	"Available functions (call as JS functions; each takes one arguments object and returns a Promise):\n"
+	"the first failure and rethrows. Prefer it for fanning out over many resources.\n"
+
+const codeFunctions = "Available functions (call as JS functions; each takes one arguments object and returns a Promise):\n"

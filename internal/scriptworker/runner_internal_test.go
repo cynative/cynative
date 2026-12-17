@@ -167,7 +167,7 @@ func TestRunner_RejectsWorkerInput(t *testing.T) {
 		encoded(t, frame{kind: resolve, id: 1}), encoded(t, frame{kind: call, id: 2, text: "registered\x00{}"}),
 		encoded(t, frame{kind: call, id: 1, text: "unregistered\x00{}"}),
 		encoded(t, frame{kind: call, id: 1, text: "registered\x00{"}),
-		encoded(t, frame{kind: call, id: 1, text: "registered\x00" + strings.Repeat(" ", maxArgumentBytes) + "{}"}),
+		encoded(t, frame{kind: call, id: 1, text: "registered\x00" + strings.Repeat(" ", sandbox.MaxArgumentBytes) + "{}"}),
 	} {
 		r.launch = func(context.Context) (*process, error) {
 			return &process{

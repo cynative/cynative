@@ -17,8 +17,9 @@ const (
 	maxConversionDepth = 32
 	maxSearchNodes     = 65536
 	maxSearchBytes     = 10 * 1024 * 1024
-	maxArgumentBytes   = 64 * 1024
-	objectFallback     = "[object Object]"
+	// MaxArgumentBytes caps tool arguments both in the VM and at the MCP worker boundary.
+	MaxArgumentBytes = 64 * 1024
+	objectFallback   = "[object Object]"
 )
 
 type conversionMode int
@@ -227,7 +228,7 @@ func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) 
 	}
 	status, err := s.converter(
 		sobek.Undefined(), value, s.vm.ToValue(mode == consoleConversion),
-		s.vm.ToValue(mode == argumentConversion), s.vm.ToValue(min(maxBytes, maxArgumentBytes)),
+		s.vm.ToValue(mode == argumentConversion), s.vm.ToValue(min(maxBytes, MaxArgumentBytes)),
 		s.vm.ToValue(sink.charge), s.vm.ToValue(sink.write), s.vm.ToValue(writeText), s.vm.ToValue(conversionKind),
 	)
 	if err != nil {

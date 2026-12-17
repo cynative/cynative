@@ -16,11 +16,12 @@ const (
 	// MaxOutput caps each sandbox output section before the final redaction.
 	MaxOutput = 32 << 10
 
+	// MaxTimeoutSeconds bounds both the requested timeout and the worker setup.
+	MaxTimeoutSeconds = 600
+
 	maxCalls = 64
-	maxTime  = 600 * time.Second
 	// Allow JSON escaping of the one MiB MCP frame during initialization.
-	maxSetupBytes    = 7 << 20
-	maxArgumentBytes = 64 << 10
+	maxSetupBytes = 7 << 20
 	// Two console sections, including markers, or one request plus its name.
 	maxWorkerBytes = 128 << 10
 	// A ten MiB body may expand sixfold when encoded in JSON.

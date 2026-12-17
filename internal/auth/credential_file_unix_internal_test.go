@@ -27,10 +27,10 @@ func TestMCP_RefusesBlockingCredentialFiles(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if f, err := openMCPAWSCA(name); !errors.Is(err, os.ErrInvalid) || f != nil {
+			if f, err := defaultAWSConfigSources().openCA(name); !errors.Is(err, os.ErrInvalid) || f != nil {
 				t.Error("accepted a non-regular CA path")
 			}
-			if _, err := readMCPADCFile(name); !errors.Is(err, os.ErrInvalid) {
+			if _, err := readRegularCredentialFile(name); !errors.Is(err, os.ErrInvalid) {
 				t.Error("accepted a non-regular ADC path")
 			}
 			if githubHostToken(name, "github.com") != "" {

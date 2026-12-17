@@ -136,6 +136,21 @@ func startupLocks(path string) (string, string) {
 	return "", ""
 }
 
+// backupPattern returns the parts surrounding the timestamp in a plain archive name.
+func (cfg FileConfig) backupPattern() (string, string) {
+	base := filepath.Base(cfg.Path)
+	ext := filepath.Ext(base)
+	return strings.TrimSuffix(base, ext) + "-", ext
+}
+
+func (cfg FileConfig) sizeLimit() int64 {
+	mb := int64(cfg.MaxSizeMB)
+	if mb <= 0 {
+		mb = defaultSizeMB
+	}
+	return min(mb, math.MaxInt64/bytesPerMB) * bytesPerMB
+}
+
 func (cfg FileConfig) check() error {
 	if cfg.Failed != nil && cfg.Failed() {
 		return errSettlement
@@ -234,17 +249,21 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 		return 0, fs.ErrClosed
 	}
 	var n int
-	var rotated backup
 	var job *archiveJob
 	err := w.withLock(func() error {
-		var writeErr error
-		n, rotated, writeErr = w.locked(p)
-		if writeErr != nil || !w.cfg.Compress || rotated.path == "" {
-			return writeErr
+		rotated, err := w.prepareAppend(int64(len(p)))
+		if err != nil {
+			return err
 		}
-		// Reserve before any peer can prune and reuse the archive name.
-		job, writeErr = w.files.reserve(rotated.path)
-		return writeErr
+		if err = w.cfg.check(); err != nil {
+			return err
+		}
+		n, err = w.files.append(w.cfg.Path, p)
+		if err == nil && w.cfg.Compress && rotated != "" {
+			// Reserve before any peer can prune and reuse the archive name.
+			job, err = w.files.reserve(rotated)
+		}
+		return err
 	})
 	if job == nil {
 		return n, err
@@ -381,9 +400,8 @@ func (w *fileWriter) checkConflict(other string) error {
 	if err != nil {
 		return err
 	}
-	base := filepath.Base(w.cfg.Path)
-	ext := filepath.Ext(base)
-	prefix := strings.ToUpper(strings.TrimSuffix(base, ext)) + "-"
+	prefix, ext := w.cfg.backupPattern()
+	prefix = strings.ToUpper(prefix)
 	otherSuffix := ".GZ.GZ"
 	if ext != "" {
 		otherSuffix = ""
@@ -438,41 +456,32 @@ func (w *fileWriter) lockStatus(deadline time.Time, waiting bool) error {
 	return w.cfg.check()
 }
 
-func (w *fileWriter) locked(p []byte) (int, backup, error) {
-	var rotated backup
+// prepareAppend runs under the path lock. Return the new archive path only
+// when the active file rotated, so the writer can reserve it for compression.
+func (w *fileWriter) prepareAppend(size int64) (string, error) {
 	state, err := w.files.probe(w.cfg.Path)
 	if err != nil {
-		return 0, rotated, fmt.Errorf("audit: probe: %w", err)
+		return "", fmt.Errorf("audit: probe: %w", err)
 	}
-	limit := int64(w.cfg.MaxSizeMB)
-	if limit <= 0 {
-		limit = defaultSizeMB
-	}
-	limit = min(limit, math.MaxInt64/bytesPerMB) * bytesPerMB
-	if int64(len(p)) > limit {
-		return 0, rotated, errOversize
+	limit := w.cfg.sizeLimit()
+	if size > limit {
+		return "", errOversize
 	}
 	now := w.now().UTC()
 	retention := retentionFromDays(w.cfg.RetentionDays)
-	// A nonempty file with no usable first timestamp would otherwise
-	// disable age rotation for every future writer. Preserve it once.
-	unknown := state.size > 0 && state.oldest.IsZero() && retention > 0
-	// Preserve a short append intact. Never join another writer's record
-	// to it, even if age-based retention is disabled.
-	rotate := state.unterminated || state.size > limit-int64(len(p)) || unknown ||
-		rotateDueByAge(state.oldest, now, retention)
-	if rotate || !w.started && retention > 0 {
-		rotated, err = w.maintain(now, retention, rotate)
-		if err != nil {
-			return 0, rotated, fmt.Errorf("audit: rotation: %w", err)
-		}
-		w.started = true
+	// Preserve a short append even if age retention is disabled. When enabled,
+	// preserve undated records once so they cannot prevent future age rotation.
+	undated := retention > 0 && state.size > 0 && state.oldest.IsZero()
+	rotate := state.unterminated || state.size > limit-size || undated || rotateDueByAge(state.oldest, now, retention)
+	if !rotate && (w.started || retention <= 0) {
+		return "", nil
 	}
-	if err = w.cfg.check(); err != nil {
-		return 0, rotated, err
+	rotated, err := w.maintain(now, retention, rotate)
+	if err != nil {
+		return "", fmt.Errorf("audit: rotation: %w", err)
 	}
-	n, err := w.files.append(w.cfg.Path, p)
-	return n, rotated, err
+	w.started = true
+	return rotated, nil
 }
 
 // A crash between gzip publication and removal of the plain archive can
@@ -483,11 +492,14 @@ type backup struct {
 	files []string
 }
 
+func (b backup) has(suffix string) bool {
+	return slices.Contains(b.files, b.path+suffix)
+}
+
 func (w *fileWriter) backups() ([]backup, error) {
-	dir, base := filepath.Split(w.cfg.Path)
-	ext := filepath.Ext(base)
-	prefix := strings.TrimSuffix(base, ext) + "-"
-	entries, err := w.files.list(filepath.Dir(w.cfg.Path))
+	dir := filepath.Dir(w.cfg.Path)
+	prefix, ext := w.cfg.backupPattern()
+	entries, err := w.files.list(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -520,32 +532,29 @@ func (w *fileWriter) backups() ([]backup, error) {
 	return backups, nil
 }
 
-func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate bool) (backup, error) {
-	var rotated backup
+func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate bool) (string, error) {
+	var rotated string
 	backups, err := w.backups()
 	if err != nil {
-		return rotated, err
+		return "", err
 	}
 	if rotate {
 		stamp := now.Truncate(time.Millisecond)
 		if len(backups) > 0 && !stamp.After(backups[0].at) {
 			stamp = backups[0].at.Truncate(time.Millisecond).Add(time.Millisecond)
 		}
-		dir, base := filepath.Split(w.cfg.Path)
-		ext := filepath.Ext(base)
-		prefix := strings.TrimSuffix(base, ext) + "-"
+		prefix, ext := w.cfg.backupPattern()
 		name := prefix + stamp.Format(backupLayout) + ext
 		if decoded, ok := backupTime(name, prefix, ext); !ok || !decoded.Equal(stamp) {
-			return rotated, errBackupTime
+			return "", errBackupTime
 		}
-		dst := filepath.Join(dir, name)
+		rotated = filepath.Join(filepath.Dir(w.cfg.Path), name)
 		if err = w.cfg.check(); err != nil {
-			return rotated, err
+			return "", err
 		}
-		if err = w.files.archive(w.cfg.Path, dst); err != nil {
-			return rotated, err
+		if err = w.files.archive(w.cfg.Path, rotated); err != nil {
+			return "", err
 		}
-		rotated = backup{path: dst, at: stamp}
 	}
 	return rotated, w.pruneBackups(backups, now, retention, rotate)
 }
@@ -556,7 +565,7 @@ func (w *fileWriter) pruneBackups(backups []backup, now time.Time, retention tim
 	// ownership. Neither prune it nor charge it against actual backups.
 	count := 0
 	for _, b := range backups {
-		if !slices.Contains(b.files, b.path) && !slices.Contains(b.files, b.path+".gz") {
+		if !b.has("") && !b.has(".gz") {
 			continue
 		}
 		count++
@@ -574,23 +583,15 @@ func (w *fileWriter) prune(b backup) error {
 	// Record the decision before the first unlink. The compressor can
 	// observe it even after the last name is removed and the clock rolls
 	// back. Never attest to retirement of an already incomplete pair.
-	if slices.Contains(b.files, b.path+jobSuffix) && slices.Contains(b.files, b.path) &&
-		slices.Contains(b.files, b.path+stagingSuffix) {
-		if err := w.cfg.check(); err != nil {
-			return err
-		}
-		note := b.path + jobSuffix
-		if err := w.files.retire(note); err != nil && !w.deletionConfirmed(note, err) {
+	if b.has("") && b.has(jobSuffix) && b.has(stagingSuffix) {
+		if err := w.pruneFile(b.path+jobSuffix, w.files.retire); err != nil {
 			return err
 		}
 	}
 	// ReadDir sorts by name. Remove the stage before either complete
 	// copy so an interrupted prune cannot strand only a partial file.
 	for _, path := range slices.Backward(b.files) {
-		if err := w.cfg.check(); err != nil {
-			return err
-		}
-		if err := w.files.remove(path); err != nil && !w.deletionConfirmed(path, err) {
+		if err := w.pruneFile(path, w.files.remove); err != nil {
 			return err
 		}
 	}
@@ -600,8 +601,15 @@ func (w *fileWriter) prune(b backup) error {
 // On Windows an earlier prune can leave names visible until a failed
 // compressor closes its handles outside the lock. That can happen before
 // the operation or before its status check. Verify each name separately.
-func (w *fileWriter) deletionConfirmed(path string, err error) bool {
-	return (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path)
+func (w *fileWriter) pruneFile(path string, action func(string) error) error {
+	if err := w.cfg.check(); err != nil {
+		return err
+	}
+	err := action(path)
+	if (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path) {
+		return nil
+	}
+	return err
 }
 
 // The retirement record, stage and completed copies form one generation. The

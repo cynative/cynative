@@ -39,6 +39,7 @@ func TestValidateArguments_MCPContract(t *testing.T) {
 		{"pattern accepted", `{"method":"GET","hint":" x "}`, true},
 		{"omitted", "", false},
 		{"invalid UTF-8", "{\"method\":\"GET\",\"hint\":\"\xff\"}", false},
+		{"escaped surrogate in text", "{\"method\":\"GET\",\"hint\":\"\\ud800\"}", true},
 		{"null", "null", false},
 		{"array", "[]", false},
 		{"trailing document", `{"method":"GET"}{}`, false},
@@ -58,6 +59,8 @@ func TestValidateArguments_MCPContract(t *testing.T) {
 		{"nested duplicate", `{"method":"GET","items":[{"key":"v","key":"w"}]}`, false},
 		{"integral decimal", `{"method":"GET","count":0.001e3}`, true},
 		{"negative exponent", `{"method":"GET","count":100e-2}`, true},
+		{"large exact integer", `{"method":"GET","count":1e10000}`, true},
+		{"precise noninteger", `{"method":"GET","count":9007199254740992.1}`, false},
 		{"noninteger", `{"method":"GET","count":0.5}`, false},
 		{"wrong boolean", `{"method":"GET","flag":"true"}`, false},
 		{"wrong nullable type", `{"method":"GET","hint":1}`, false},
@@ -76,6 +79,16 @@ func TestValidateArguments_MCPContract(t *testing.T) {
 
 func TestValidateArguments_SchemaBranches(t *testing.T) {
 	t.Parallel()
+
+	// Name collisions also matter inside opaque fields without a schema.
+	for _, raw := range []string{
+		`{"payload":[{"key":1,"\u006bey":2}]}`,
+		`{"payload":{"\ud800":1,"\ufffd":2}}`,
+	} {
+		if err := schema.ValidateArguments(raw, nil); !errors.Is(err, schema.ErrInvalidArguments) {
+			t.Errorf("accepted duplicate name in %s", raw)
+		}
+	}
 
 	unconstrained := `{"select":"x","value":"fixture"}`
 	constraints := &jsonschema.Schema{

@@ -58,10 +58,8 @@ func (d developerCredential) GetToken(
 	if reason := d.gate.Reason(); reason != nil {
 		return azcore.AccessToken{}, reason
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := workgate.LinkedContext(ctx, d.gate.Root(), 0)
 	defer cancel()
-	stop := context.AfterFunc(d.gate.Root(), cancel)
-	defer stop()
 	select {
 	case d.lock <- struct{}{}:
 		defer func() { <-d.lock }()
@@ -126,9 +124,7 @@ func (h developerHelper) GetToken(ctx context.Context, opts policy.TokenRequestO
 	}
 	ctx, cancel := context.WithTimeout(ctx, developerTimeout)
 	defer cancel()
-	data, err := h.run(ctx, credhelper.Command{
-		Path: path, Args: h.arguments(opts.Scopes[0]), UnavailableMessage: h.signedOutMessage(),
-	})
+	data, err := h.run(ctx, h.command(path, opts.Scopes[0]))
 	if errors.Is(err, credhelper.ErrUnavailable) {
 		return azcore.AccessToken{}, azidentity.NewCredentialUnavailableError(unavailableDeveloper)
 	}
@@ -140,19 +136,6 @@ func (h developerHelper) GetToken(ctx context.Context, opts policy.TokenRequestO
 		return azcore.AccessToken{}, credhelper.ErrFailed
 	}
 	return h.decode(data)
-}
-
-// A generic login suggestion may also accompany an MFA challenge or a
-// rejected token. Only the no-account diagnostics permit trying another source.
-func (h developerHelper) signedOutMessage() string {
-	switch h.name {
-	case azureCLI:
-		return "Please run 'az login' to setup account."
-	case developerCLI:
-		return "not logged in, run `azd auth login` to login"
-	default:
-		return noPowerShellAccount
-	}
 }
 
 func knownScope(scope string) bool {
@@ -167,19 +150,26 @@ func knownScope(scope string) bool {
 	return false
 }
 
-func (h developerHelper) arguments(scope string) []string {
+// A generic login suggestion may also accompany an MFA challenge or a
+// rejected token. Only the no-account diagnostics permit trying another source.
+func (h developerHelper) command(path, scope string) credhelper.Command {
+	cmd := credhelper.Command{Path: path}
 	resource := strings.TrimSuffix(scope, "/.default")
 	switch h.name {
 	case azureCLI:
-		return []string{"account", "get-access-token", "-o", developerFormat, "--resource", resource}
+		cmd.UnavailableMessage = "Please run 'az login' to setup account."
+		cmd.Args = []string{"account", "get-access-token", "-o", developerFormat, "--resource", resource}
 	case developerCLI:
-		return []string{"auth", "token", "-o", developerFormat, "--no-prompt", "--scope", scope}
+		cmd.UnavailableMessage = "not logged in, run `azd auth login` to login"
+		cmd.Args = []string{"auth", "token", "-o", developerFormat, "--no-prompt", "--scope", scope}
 	default:
-		return []string{
+		cmd.UnavailableMessage = noPowerShellAccount
+		cmd.Args = []string{
 			"-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command",
 			strings.Replace(accessTokenCommand, "RESOURCE", resource, 1),
 		}
 	}
+	return cmd
 }
 
 func (h developerHelper) decode(data []byte) (azcore.AccessToken, error) {

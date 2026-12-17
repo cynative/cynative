@@ -44,6 +44,7 @@ func FuzzStdioEnvelope(f *testing.F) {
 		`{"jsonrpc":"2.0","method":null}`,
 		`{"jsonrpc":"2.0","method":1}`,
 		`{"jsonrpc":"2.0","id":1,"\u0069d":2}`,
+		`[{"jsonrpc":"2.0","id":1,"\u0069d":2,"method":"ping"}]`,
 		`{"jsonrpc":"2.0","method":"ping","method":""}`,
 		`{"jsonrpc":"2.0","jsonrpc":"2.0"}`,
 		`{"jsonrpc":"2.0","params":{},"params":[]}`,

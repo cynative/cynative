@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -93,11 +94,10 @@ type session struct {
 }
 
 func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
-	spec := setup{Code: code, Concurrency: s.runner.concurrency, Timeout: timeout}
-	for name := range s.runner.tools {
-		spec.Tools = append(spec.Tools, name)
+	spec := setup{
+		Code: code, Tools: slices.Sorted(maps.Keys(s.runner.tools)),
+		Concurrency: s.runner.concurrency, Timeout: timeout,
 	}
-	slices.Sort(spec.Tools)
 	// Only strings and integers enter the initializer.
 	data, _ := json.Marshal(spec)
 	if writeFrame(s.proc.in, frame{kind: start, text: string(data)}) != nil {
@@ -121,7 +121,7 @@ func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
 func (s *session) dispatch(f frame) bool {
 	name, args, ok := strings.Cut(f.text, "\x00")
 	fn := s.runner.tools[name]
-	if !ok || fn == nil || len(args) > maxArgumentBytes || !json.Valid([]byte(args)) {
+	if !ok || fn == nil || len(args) > sandbox.MaxArgumentBytes || !json.Valid([]byte(args)) {
 		return false
 	}
 	select {
@@ -148,8 +148,8 @@ func (s *session) invoke(id uint32, fn sandbox.ToolFunc, args string) frame {
 		return frame{}
 	}
 	out, err := fn(s.ctx, args)
-	fatal, recorded := audit.FatalFrom(s.ctx)
-	if errors.Is(err, audit.ErrLog) || recorded && fatal.Err() != nil {
+	fatal, _ := audit.FatalFrom(s.ctx)
+	if errors.Is(err, audit.ErrLog) || fatal.Err() != nil {
 		s.kill()
 		return frame{}
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -95,9 +96,17 @@ type Stdio struct {
 	reserved map[jsonrpc.ID]struct{}
 
 	initializedNotification bool
-	legacyInitialize        bool
-	batchingForbidden       bool
+	batching                batchSupport
 }
+
+// Only a successful legacy handshake enables batching. Observing a newer
+// protocol permanently disables it, even after another legacy handshake.
+type batchSupport uint8
+
+const (
+	batchAllowed batchSupport = iota + 1
+	batchForbidden
+)
 
 type stdioRequest struct {
 	id         jsonrpc.ID
@@ -117,7 +126,7 @@ type stdioBatch struct {
 
 type stdioInput struct {
 	messages []stdioInputMessage
-	batch    bool
+	batch    *stdioBatch
 	bytes    int
 }
 
@@ -212,7 +221,7 @@ func (s *Stdio) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
-		return 0, s.writeClosed()
+		return 0, cmp.Or(s.stopErr, io.ErrClosedPipe)
 	}
 	if len(p) > s.cfg.Limits.OutBytes {
 		s.stopLocked(outboundLimitText)
@@ -324,7 +333,7 @@ func (s *Stdio) acceptInput(line []byte, diagnostic string) bool {
 		s.stopLocked(diagnostic)
 		return false
 	}
-	frame, err := decodeWireFrame(line)
+	frame, err := parseWireFrame(line, false)
 	switch {
 	case err != nil || !s.admitsBatch(frame):
 		s.stopLocked(invalidFrameText)
@@ -344,7 +353,7 @@ func (s *Stdio) admitsBatch(frame wireFrame) bool {
 	if !frame.batch {
 		return true
 	}
-	if s.batchingForbidden || !s.legacyInitialize {
+	if s.batching != batchAllowed {
 		return false
 	}
 	for _, m := range frame.messages {
@@ -372,10 +381,9 @@ func (s *Stdio) hasDuplicate(frame wireFrame) bool {
 }
 
 func (s *Stdio) routeInput(frame wireFrame) {
-	input := &stdioInput{batch: frame.batch}
-	var batch *stdioBatch
+	input := new(stdioInput)
 	if frame.batch {
-		batch = new(stdioBatch)
+		input.batch = new(stdioBatch)
 	}
 	for _, m := range frame.messages {
 		switch {
@@ -388,7 +396,7 @@ func (s *Stdio) routeInput(frame wireFrame) {
 				s.cancelRequest(m.cancelID, input)
 			}
 		case m.id.IsValid():
-			s.routeCall(m, input, batch)
+			s.routeCall(m, input)
 		case m.method == initializedMethod && !s.initializedNotification:
 			s.initializedNotification = true
 			input.add(m.requestBytes(), nil)
@@ -397,16 +405,14 @@ func (s *Stdio) routeInput(frame wireFrame) {
 			return
 		}
 	}
-	if batch != nil && batch.forwarded == 0 && batch.localSize > 0 {
-		s.finishBatch(batch, nil)
-	}
+	s.finishLocal(input.batch)
 	if len(input.messages) > 0 && !s.stopped {
 		s.enqueueInput(input)
 	}
 }
 
-func (s *Stdio) routeCall(m wireMessage, input *stdioInput, batch *stdioBatch) {
-	request := &stdioRequest{id: m.id, initialize: m.method == initializeMethod, batch: batch}
+func (s *Stdio) routeCall(m wireMessage, input *stdioInput) {
+	request := &stdioRequest{id: m.id, initialize: m.method == initializeMethod, batch: input.batch}
 	if !s.cfg.AllowRequest() {
 		s.refuseCall(m, request)
 		return
@@ -415,11 +421,11 @@ func (s *Stdio) routeCall(m wireMessage, input *stdioInput, batch *stdioBatch) {
 		s.stopLocked(pendingLimitText)
 		return
 	}
-	if batch != nil {
+	if batch := input.batch; batch != nil {
 		batch.members = append(batch.members, request)
 		batch.forwarded++
 	} else if m.noBatch || m.method == discoverMethod {
-		s.batchingForbidden = true
+		s.batching = batchForbidden
 	}
 	s.pending[request.id] = request
 	request.input = input
@@ -436,19 +442,22 @@ func (s *Stdio) enqueueInput(input *stdioInput) {
 	s.ready.Broadcast()
 }
 
-func (input *stdioInput) add(data []byte, request *stdioRequest) {
-	if input.batch {
-		if len(input.messages) == 0 {
-			input.bytes += len("[]")
-		} else {
-			input.bytes += len(",")
-		}
+// Charge the brackets and newline once per batch, then one comma per
+// additional message. Locally generated replies use the same framing.
+func batchMemberBytes(data []byte, first bool) int {
+	if first {
+		return len(data) + len("[]\n")
 	}
-	if len(input.messages) == 0 {
-		input.bytes += len("\n")
+	return len(data) + len(",")
+}
+
+func (input *stdioInput) add(data []byte, request *stdioRequest) {
+	if input.batch == nil {
+		input.bytes = len(data) + len("\n")
+	} else {
+		input.bytes += batchMemberBytes(data, len(input.messages) == 0)
 	}
 	input.messages = append(input.messages, stdioInputMessage{bytes: data, request: request})
-	input.bytes += len(data)
 }
 
 func (input *stdioInput) remove(request *stdioRequest) {
@@ -456,15 +465,12 @@ func (input *stdioInput) remove(request *stdioRequest) {
 		if message.request != request {
 			continue
 		}
-		input.bytes -= len(message.bytes)
-		copy(input.messages[i:], input.messages[i+1:])
-		input.messages[len(input.messages)-1] = stdioInputMessage{}
-		input.messages = input.messages[:len(input.messages)-1]
-		switch {
-		case len(input.messages) == 0:
+		input.messages = slices.Delete(input.messages, i, i+1)
+		if input.batch == nil {
 			input.bytes = 0
-		case input.batch:
-			input.bytes -= len(",")
+		} else {
+			input.batch.forwarded--
+			input.bytes -= batchMemberBytes(message.bytes, len(input.messages) == 0)
 		}
 		return
 	}
@@ -482,7 +488,7 @@ func (s *Stdio) takeInput() {
 		}
 		messages = append(messages, m.bytes)
 	}
-	s.reading = wireLine(messages, input.batch)
+	s.reading = wireLine(messages, input.batch != nil)
 }
 
 func (s *Stdio) cancelRequest(id jsonrpc.ID, current *stdioInput) {
@@ -503,28 +509,22 @@ func (s *Stdio) cancelRequest(id jsonrpc.ID, current *stdioInput) {
 	input.remove(request)
 	request.input = nil
 	delete(s.pending, id)
-	if input != current {
-		s.inBytes -= previous - input.bytes
-		if len(input.messages) == 0 {
-			s.removeInput(input)
-		}
+	if input == current {
+		// More calls may follow this cancellation in the same batch.
+		return
 	}
-	if batch := request.batch; batch != nil {
-		batch.forwarded--
-		if input != current && batch.forwarded == 0 && batch.localSize > 0 {
-			s.finishBatch(batch, nil)
-		}
+	s.inBytes -= previous - input.bytes
+	if len(input.messages) == 0 {
+		i := slices.Index(s.incoming, input)
+		s.incoming = slices.Delete(s.incoming, i, i+1)
 	}
+	s.finishLocal(input.batch)
 }
 
-func (s *Stdio) removeInput(input *stdioInput) {
-	for i, queued := range s.incoming {
-		if queued == input {
-			copy(s.incoming[i:], s.incoming[i+1:])
-			s.incoming[len(s.incoming)-1] = nil
-			s.incoming = s.incoming[:len(s.incoming)-1]
-			return
-		}
+// If no calls reached the SDK, no SDK reply will trigger finishBatch.
+func (s *Stdio) finishLocal(batch *stdioBatch) {
+	if batch != nil && batch.forwarded == 0 && batch.localSize > 0 {
+		s.finishBatch(batch, nil)
 	}
 }
 
@@ -532,10 +532,10 @@ func (s *Stdio) refuseCall(m wireMessage, request *stdioRequest) {
 	var data []byte
 	if m.method == callToolMethod {
 		// The result consists only of the built-in text content and a boolean.
-		m.result, _ = json.Marshal(busyResult(s.cfg.Redact))
-		data = m.resultBytes()
+		result, _ := json.Marshal(busyResult(s.cfg.Redact))
+		data = m.responseBytes("result", result)
 	} else {
-		data = m.errorBytes(fixedErrorBytes(CodeWireRate, nil, s.cfg.Redact))
+		data = m.responseBytes("error", fixedErrorBytes(CodeWireRate, nil, s.cfg.Redact))
 	}
 	if request.batch == nil {
 		s.enqueueOutput(wireLine([][]byte{data}, false), []jsonrpc.ID{request.id})
@@ -546,10 +546,9 @@ func (s *Stdio) refuseCall(m wireMessage, request *stdioRequest) {
 
 func (s *Stdio) holdLocalReply(request *stdioRequest, data []byte) {
 	batch := request.batch
-	bytes := len(data) + len(",")
+	bytes := batchMemberBytes(data, batch.localSize == 0)
 	frames := 0
 	if batch.localSize == 0 {
-		bytes = len(data) + len("[]\n")
 		frames = 1
 	}
 	if !s.chargeOutput(frames, bytes) {
@@ -590,11 +589,12 @@ func (s *Stdio) acceptOutput(frame wireFrame) bool {
 }
 
 func (s *Stdio) observeInitialize(result []byte) {
-	switch version := wireString(onlyWireMember(result, "protocolVersion")); {
-	case version == lastBatchVersion || version == firstBatchVersion:
-		s.legacyInitialize = true
+	version := wireString(onlyWireMember(result, "protocolVersion"))
+	switch {
+	case s.batching != batchForbidden && (version == lastBatchVersion || version == firstBatchVersion):
+		s.batching = batchAllowed
 	case forbidsBatch(version):
-		s.batchingForbidden = true
+		s.batching = batchForbidden
 	}
 }
 
@@ -756,11 +756,4 @@ func (s *Stdio) stopLocked(diagnostic string) {
 	if s.cfg.OnStop != nil {
 		go s.cfg.OnStop(s.stopErr)
 	}
-}
-
-func (s *Stdio) writeClosed() error {
-	if s.stopErr != nil {
-		return s.stopErr
-	}
-	return io.ErrClosedPipe
 }

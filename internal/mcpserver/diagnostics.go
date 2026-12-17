@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -101,10 +102,7 @@ func (s *callDiagnosticSink) Log(rec audit.Record) error {
 }
 
 func (s *callDiagnosticSink) Hold() (func(), error) {
-	if holder, ok := s.sink.(audit.Holder); ok {
-		return holder.Hold() //nolint:wrapcheck // Preserve the shared sink's hold semantics.
-	}
-	return func() {}, nil
+	return audit.Hold(s.sink)
 }
 
 func (d *Diagnostics) call(rec audit.Record) {
@@ -123,16 +121,7 @@ func (d *Diagnostics) Flush(ctx context.Context) error {
 	d.mu.Lock()
 	drained := d.drained
 	d.mu.Unlock()
-	if drained == nil {
-		return nil
-	}
-
-	select {
-	case <-drained:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return waitFor(ctx, drained)
 }
 
 func (d *Diagnostics) enqueue(line string, final bool) {
@@ -180,8 +169,6 @@ func (d *Diagnostics) nextLine() string {
 		return ""
 	}
 	line := d.queue[0]
-	copy(d.queue, d.queue[1:])
-	d.queue[len(d.queue)-1] = ""
-	d.queue = d.queue[:len(d.queue)-1]
+	d.queue = slices.Delete(d.queue, 0, 1)
 	return line
 }

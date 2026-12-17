@@ -50,7 +50,7 @@ func testOpaqueGitHub(t *testing.T) {
 	finishHelper := sync.OnceFunc(func() { close(finish) })
 	defer finishHelper()
 
-	absent := func(string) (string, string) { return "", "" }
+	absent := func(string) string { return "" }
 	done := make(chan error, 1)
 	go func() {
 		_, _, err := auth.GithubCredentialForTest(caller, gate, absent, func(context.Context, string) (string, error) {
@@ -106,7 +106,7 @@ func testGitHubStaticCredential(t *testing.T) {
 	}
 	defer release()
 
-	static := func(string) (string, string) { return fixture, "" }
+	static := func(string) string { return fixture }
 	unexpected := func(context.Context, string) (string, error) {
 		t.Error("unexpected credential lookup")
 
@@ -119,7 +119,7 @@ func testGitHubStaticCredential(t *testing.T) {
 	if token, present, err := auth.GithubCredentialForTest(
 		t.Context(),
 		nil,
-		func(string) (string, string) { t.Error("CLI called static lookup"); return "", "" },
+		func(string) string { t.Error("CLI called static lookup"); return "" },
 		func(context.Context, string) (string, error) { return fixture, nil },
 	); token != fixture ||
 		!present ||
@@ -130,7 +130,7 @@ func testGitHubStaticCredential(t *testing.T) {
 	// A detached worker that could start still needs to win its commit point.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	absent := func(string) (string, string) { return "", "" }
+	absent := func(string) string { return "" }
 	if _, _, err := auth.GithubCredentialForTest(
 		ctx,
 		gate,

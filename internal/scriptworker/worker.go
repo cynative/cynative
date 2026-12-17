@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/cynative/cynative/internal/sandbox"
 )
@@ -15,7 +16,7 @@ func Serve(in io.Reader, out io.Writer, redact func(string, bool) string) error 
 	init, err := readFrame(in, maxSetupBytes)
 	var spec setup
 	if err != nil || init.kind != start || init.id != 0 || json.Unmarshal([]byte(init.text), &spec) != nil ||
-		spec.Concurrency < 1 || spec.Concurrency > maxCalls || spec.Timeout <= 0 || spec.Timeout > maxTime {
+		spec.Concurrency < 1 || spec.Concurrency > maxCalls || spec.Timeout <= 0 || spec.Timeout > MaxTimeoutSeconds*time.Second {
 		return errProtocol
 	}
 	client := &client{out: out, waiting: make(map[uint32]chan frame)}

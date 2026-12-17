@@ -107,9 +107,19 @@ func TestWorkGate_DetachedContext(t *testing.T) {
 		defer cancelCaller()
 		caller = context.WithValue(caller, detachedValueKey{}, "caller")
 
+		linked, unlink := workgate.LinkedContext(caller, counted, time.Minute)
+		defer unlink()
 		child, cleanup := workgate.DetachedContext(caller, counted, 0)
 		defer cleanup()
+		if deadline, ok := linked.Deadline(); !ok || time.Until(deadline) != time.Second ||
+			linked.Value(detachedValueKey{}) != "caller" || counted.callbacks.Load() != 2 {
+			t.Fatal("linked context lost the caller's deadline, values or process callback")
+		}
 		cancelCaller()
+		if !errors.Is(linked.Err(), context.Canceled) || root.Err() != nil {
+			t.Fatal("caller cancellation must stop just the linked request")
+		}
+		unlink()
 		if _, ok := child.Deadline(); ok || child.Err() != nil ||
 			child.Value(detachedValueKey{}) != "caller" || counted.callbacks.Load() != 1 {
 			t.Fatalf("child did not preserve only caller values: %v", child)
@@ -129,12 +139,21 @@ func TestWorkGate_DetachedContext(t *testing.T) {
 		if counted.callbacks.Load() != 0 {
 			t.Fatal("timeout cleanup did not unregister the root callback")
 		}
+	})
+}
 
-		live, stopLive := workgate.DetachedContext(caller, counted, 0)
+func TestWorkGate_ProcessCancellation(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		root, cancelRoot := context.WithCancel(t.Context())
+		defer cancelRoot()
+		counted := &countedRoot{Context: root}
+		live, stopLive := workgate.DetachedContext(t.Context(), counted, 0)
 		defer stopLive()
 		cancelRoot()
 		<-live.Done()
-		already, stopAlready := workgate.DetachedContext(caller, counted, 0)
+		already, stopAlready := workgate.LinkedContext(t.Context(), counted, 0)
 		defer stopAlready()
 		if !errors.Is(live.Err(), context.Canceled) || !errors.Is(already.Err(), context.Canceled) {
 			t.Fatal("root cancellation did not reach both children")

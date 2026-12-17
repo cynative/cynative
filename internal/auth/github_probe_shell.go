@@ -14,7 +14,6 @@ import (
 	ghConfig "github.com/cli/go-gh/v2/pkg/config"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/cynative/cynative/internal/auth/cloudauth"
 	"github.com/cynative/cynative/internal/auth/credhelper"
 
 	"github.com/cynative/cynative/internal/workgate"
@@ -23,41 +22,29 @@ import (
 // Keep the research CLI on go-gh. MCP reads static credentials first, then
 // charges and bounds the optional keyring lookup.
 func resolveGithubToken(ctx context.Context, gate *workgate.Gate) (string, bool, error) {
+	lookup := githubKeyring
 	if gate == nil {
-		return githubCredential(
-			ctx,
-			nil,
-			ghAuth.TokenFromEnvOrConfig,
-			func(_ context.Context, host string) (string, error) {
-				token, _ := ghAuth.TokenForHost(host)
-				return token, nil
-			},
-		)
+		lookup = func(_ context.Context, host string) (string, error) {
+			token, _ := ghAuth.TokenForHost(host)
+			return token, nil
+		}
 	}
-	return githubCredential(ctx, gate, staticGithubToken, githubKeyring)
+	return githubCredential(ctx, gate, staticGithubToken, lookup)
 }
 
-func staticGithubToken(host string) (string, string) {
-	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		if token := os.Getenv(name); token != "" {
-			return token, name
-		}
+func staticGithubToken(host string) string {
+	if token, _ := firstNonEmpty(os.LookupEnv, "GH_TOKEN", "GITHUB_TOKEN"); token != "" {
+		return token
 	}
 	dir := ghConfig.ConfigDir()
 	if !filepath.IsAbs(dir) {
-		return "", ""
+		return ""
 	}
-	return githubHostToken(filepath.Join(dir, "hosts.yml"), host), "hosts.yml"
+	return githubHostToken(filepath.Join(dir, "hosts.yml"), host)
 }
 
 func githubHostToken(path, host string) string {
-	const hostsLimit = 1 << 20
-	f, err := regularCredentialFile(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	raw, err := cloudauth.ReadBounded(f, hostsLimit)
+	raw, err := readRegularCredentialFile(path)
 	if err != nil {
 		return ""
 	}

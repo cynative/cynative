@@ -122,7 +122,8 @@ func (tr awsRedirectTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 func (tr awsRedirectTransport) CloseIdleConnections() { tr.closeIdle() }
 
-func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.Config, error) {
+func (e *Egress) loadMCPAWS(ctx context.Context) (aws.Config, error) {
+	sources := e.awsSources
 	env, err := sources.env()
 	if err != nil {
 		return aws.Config{}, errMCPAWSConfig
@@ -135,7 +136,7 @@ func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.
 	if policyErr := validateAWSProfile(env, profile); policyErr != nil {
 		return aws.Config{}, policyErr
 	}
-	_, pool, err := readMCPAWSRoots(sources.openCA, env, profile)
+	pool, err := readMCPAWSRoots(sources.openCA, env, profile)
 	if err != nil {
 		return aws.Config{}, err
 	}
@@ -146,12 +147,11 @@ func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.
 		return aws.Config{}, errMCPAWSConfig
 	}
 
-	return e.loadCheckedAWS(ctx, sources.load, env, profile, pool, caPEM)
+	return e.loadCheckedAWS(ctx, env, profile, pool, caPEM)
 }
 
 func (e *Egress) loadCheckedAWS(
 	ctx context.Context,
-	load func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error),
 	env awsconfig.EnvConfig,
 	profile *awsconfig.SharedConfig,
 	pool *x509.CertPool,
@@ -174,7 +174,7 @@ func (e *Egress) loadCheckedAWS(
 		),
 		awsconfig.WithProcessCredentialOptions(func(*processcreds.Options) { processSelected = true }),
 	)
-	cfg, err := load(ctx, opts...)
+	cfg, err := e.awsSources.load(ctx, opts...)
 	if processSelected {
 		return aws.Config{}, ErrMCPCredentialHelper
 	}
@@ -250,13 +250,8 @@ type mcpAWSCredentials struct {
 }
 
 func (c mcpAWSCredentials) Retrieve(ctx context.Context) (aws.Credentials, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := workgate.LinkedContext(ctx, c.root, c.timeout)
 	defer cancel()
-	stop := context.AfterFunc(c.root, cancel)
-	defer stop()
-	if c.root.Err() != nil {
-		cancel()
-	}
 
 	creds, err := c.inner.Retrieve(ctx)
 	if err == nil {

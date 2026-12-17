@@ -135,17 +135,7 @@ func TestMCP_ToolArgumentContract(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if err := schema.ValidateArguments(tt.args, tt.tool.Info().Params); (err == nil) != tt.ok {
-				t.Errorf("advertised schema validation = %v, want accepted = %t", err, tt.ok)
-			}
-			out, err := tt.tool.Run(t.Context(), tt.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rejected := strings.Contains(out, "invalid arguments") ||
-				strings.Contains(out, "failed to parse"); rejected == tt.ok {
-				t.Errorf("parser output = %q, want accepted = %t", out, tt.ok)
-			}
+			checkToolArguments(t, tt.tool, tt.args, tt.ok)
 		})
 	}
 
@@ -167,6 +157,27 @@ func TestMCP_ToolArgumentContract(t *testing.T) {
 	}
 	if !strings.Contains(desc, "is returned; a tool result") || strings.Contains(desc, "substrings cut from JSON") {
 		t.Errorf("MCP description must omit the CLI logging rule: %s", desc)
+	}
+}
+
+func checkToolArguments(t *testing.T, tool schema.InvokableTool, args string, accepted bool) {
+	t.Helper()
+
+	if err := schema.ValidateArguments(args, tool.Info().Params); (err == nil) != accepted {
+		t.Errorf("advertised schema validation = %v, want accepted = %t", err, accepted)
+	}
+	ctx, failures := audit.WithFailure(t.Context())
+	ctx, result := audit.WithResult(ctx)
+	out, err := tool.Run(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !accepted && (failures.Count() != 1 || result.Facts().Reason != audit.ReasonRefused) {
+		t.Errorf("invalid arguments recorded %d failures, facts = %+v", failures.Count(), result.Facts())
+	}
+	if rejected := strings.Contains(out, "invalid arguments") ||
+		strings.Contains(out, "failed to parse"); rejected == accepted {
+		t.Errorf("parser output = %q, want accepted = %t", out, accepted)
 	}
 }
 

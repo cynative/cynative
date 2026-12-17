@@ -346,7 +346,7 @@ type glabOutput struct {
 func (h *glabHelper) run(
 	ctx context.Context, gate *workgate.Gate, path, loginHost, apiHost string,
 ) (glabOutput, error) {
-	release, err := beginCredentialWork(ctx, gate)
+	release, err := gate.Begin(ctx)
 	if err != nil {
 		return glabOutput{}, err
 	}

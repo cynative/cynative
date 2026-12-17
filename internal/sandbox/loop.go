@@ -66,7 +66,7 @@ func (s *Sandbox) toolFunc(name string, fn ToolFunc) func(sobek.FunctionCall) so
 			return s.vm.ToValue(promise)
 		}
 
-		argsJSON, err := s.convert(call.Argument(0), argumentConversion, maxArgumentBytes)
+		argsJSON, err := s.convert(call.Argument(0), argumentConversion, MaxArgumentBytes)
 		if err != nil {
 			s.inFlight--
 			s.rejectAdmission(reject, err)

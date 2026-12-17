@@ -131,15 +131,15 @@ func TestReadMCPAWSRoots(t *testing.T) {
 		name, envPath, profilePath, want string
 		content                          []byte
 		openErr                          error
-		wantPEM                          []byte
+		wantPool                         *x509.CertPool
 	}{
 		{
 			name: "env beats profile", envPath: "/env/ca.pem", profilePath: "/profile/ca.pem", want: "/env/ca.pem",
-			content: envPEM, wantPEM: envPEM,
+			content: envPEM, wantPool: envPool,
 		},
-		{name: "relative path", profilePath: "certs/ca.pem", want: "certs/ca.pem", content: envPEM, wantPEM: envPEM},
-		{name: "literal tilde", profilePath: "~/ca.pem", want: "~/ca.pem", content: envPEM, wantPEM: envPEM},
-		{name: "exactly the cap", envPath: "/ca.pem", want: "/ca.pem", content: padded, wantPEM: padded},
+		{name: "relative path", profilePath: "certs/ca.pem", want: "certs/ca.pem", content: envPEM, wantPool: envPool},
+		{name: "literal tilde", profilePath: "~/ca.pem", want: "~/ca.pem", content: envPEM, wantPool: envPool},
+		{name: "exactly the cap", envPath: "/ca.pem", want: "/ca.pem", content: padded, wantPool: envPool},
 		{name: "open error", envPath: "/ca.pem", want: "/ca.pem", openErr: errors.New("/private/ca.pem: denied")},
 		{name: "over the cap", envPath: "/ca.pem", want: "/ca.pem", content: append(bytes.Clone(padded), '\n')},
 		{name: "not PEM", envPath: "/ca.pem", want: "/ca.pem", content: []byte("not pem")},
@@ -152,7 +152,7 @@ func TestReadMCPAWSRoots(t *testing.T) {
 				files: map[string][]byte{tc.want: tc.content, "/profile/ca.pem": profilePEM},
 				err:   tc.openErr,
 			}
-			gotPEM, pool, err := auth.ReadMCPAWSRoots(
+			pool, err := auth.ReadMCPAWSRoots(
 				opener.open,
 				awsconfig.EnvConfig{
 					CustomCABundle: tc.envPath,
@@ -162,36 +162,36 @@ func TestReadMCPAWSRoots(t *testing.T) {
 			if len(opener.paths) != 1 || opener.paths[0] != tc.want {
 				t.Fatalf("opened %q, want %q", opener.paths, tc.want)
 			}
-			if tc.wantPEM == nil {
-				assertCAReadRefused(t, opener, tc.openErr, gotPEM, pool, err)
+			if tc.wantPool == nil {
+				assertCAReadRefused(t, opener, tc.openErr, pool, err)
 
 				return
 			}
-			if err != nil || !bytes.Equal(gotPEM, tc.wantPEM) || opener.closed() != 1 {
+			if err != nil || opener.closed() != 1 {
 				t.Fatalf("read returned %v, closed %d times", err, opener.closed())
 			}
-			if tc.envPath != "" && !pool.Equal(envPool) {
-				t.Fatal("the pool does not hold the environment CA alone")
+			if pool == nil || !pool.Equal(tc.wantPool) {
+				t.Fatal("the pool must contain only the selected CA")
 			}
 		})
 	}
 	t.Run("no bundle", func(t *testing.T) {
 		t.Parallel()
 		opener := &caOpener{}
-		gotPEM, pool, err := auth.ReadMCPAWSRoots(opener.open, awsconfig.EnvConfig{}, &awsconfig.SharedConfig{
+		pool, err := auth.ReadMCPAWSRoots(opener.open, awsconfig.EnvConfig{}, &awsconfig.SharedConfig{
 			Source: &awsconfig.SharedConfig{CustomCABundle: "/source/ca.pem"},
 		})
-		if gotPEM != nil || pool != nil || err != nil || len(opener.paths) != 0 {
+		if pool != nil || err != nil || len(opener.paths) != 0 {
 			t.Fatalf("read %q: %v, %v", opener.paths, pool, err)
 		}
 	})
 }
 
 func assertCAReadRefused(
-	t *testing.T, opener *caOpener, openErr error, gotPEM []byte, pool *x509.CertPool, err error,
+	t *testing.T, opener *caOpener, openErr error, pool *x509.CertPool, err error,
 ) {
 	t.Helper()
-	if !errors.Is(err, auth.ErrMCPAWSCA) || err.Error() != mcpAWSCADiagnostic || pool != nil || gotPEM != nil {
+	if !errors.Is(err, auth.ErrMCPAWSCA) || err.Error() != mcpAWSCADiagnostic || pool != nil {
 		t.Fatalf("read returned %v", err)
 	}
 	if openErr == nil && opener.closed() != 1 {

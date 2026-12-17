@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,6 @@ const (
 	mcpMetadataBodyBytes      = 64 << 10
 	mcpMetadataRefreshTimeout = 5 * time.Second
 	mcpMetadataReuseExpiry    = 30 * time.Second
-	mcpADCFileBytes           = 1 << 20
 )
 
 var (
@@ -153,7 +153,7 @@ func (s mcpFileTokenSource) Token() (*oauth2.Token, error) {
 }
 
 func (s mcpFileTokenSource) TokenWithContext(ctx context.Context) (*oauth2.Token, error) {
-	release, err := beginCredentialWork(ctx, s.gate)
+	release, err := s.gate.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func probeMetadataProject(ctx context.Context, client *metadata.Client) (string,
 	defer cancel()
 	probe := &metadataProbe{cancel: cancel}
 	project, getErr := client.GetWithContext(context.WithValue(ctx, metadataProbeKey{}, probe), "project/project-id")
-	if err := cmpErr(probe.err, getErr); err != nil {
+	if err := cmp.Or(probe.err, getErr); err != nil {
 		return "", err
 	}
 	if project = strings.TrimSpace(project); project == "" {
@@ -331,17 +331,12 @@ func (s mcpMetadataTokenSource) Token() (*oauth2.Token, error) {
 	if parent == nil {
 		parent = root
 	}
-	ctx, cancel := context.WithTimeout(parent, mcpMetadataRefreshTimeout)
+	ctx, cancel := workgate.LinkedContext(parent, root, mcpMetadataRefreshTimeout)
 	defer cancel()
-	stop := context.AfterFunc(root, cancel)
-	defer stop()
-	if root.Err() != nil {
-		cancel()
-	}
 	value, err := s.client.GetWithContext(ctx, s.suffix)
 	if err != nil {
 		return nil, &scrubbedError{
-			text: "cynative mcp: Google metadata token fetch failed", err: cmpErr(s.gate.Reason(), err),
+			text: "cynative mcp: Google metadata token fetch failed", err: cmp.Or(s.gate.Reason(), err),
 		}
 	}
 	var token oauth2.Token

@@ -6,43 +6,26 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-
-	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
 
-// maxMCPAWSCABytes bounds the custom CA bundle the MCP preflight reads.
-const maxMCPAWSCABytes = 1 << 20
-
-// readMCPAWSRoots reads the CA bundle the SDK would select: the environment
-// path, else the selected profile's own ca_bundle. A source profile's bundle
-// is never inherited, as in the pinned SDK. It returns no PEM and no pool
-// when neither names a bundle, and ErrMCPAWSCA for every read failure.
+// readMCPAWSRoots builds the trust pool from the environment or the selected
+// profile's own CA file. Source profiles do not supply a bundle. Only the
+// pool is retained, never the input bytes.
 func readMCPAWSRoots(
 	open func(string) (io.ReadCloser, error),
 	env awsconfig.EnvConfig,
 	profile *awsconfig.SharedConfig,
-) ([]byte, *x509.CertPool, error) {
+) (*x509.CertPool, error) {
 	path := selectedAWSCABundle(env, profile)
 	if path == "" {
-		return nil, nil, nil
+		return nil, nil //nolint:nilnil // No custom CA means use system roots.
 	}
-
-	f, err := open(path)
-	if err != nil {
-		return nil, nil, ErrMCPAWSCA
-	}
-	pem, err := cloudauth.ReadBounded(f, maxMCPAWSCABytes)
-	_ = f.Close() // A read-only file has nothing to flush.
-	if err != nil {
-		return nil, nil, ErrMCPAWSCA
-	}
-
+	pem, err := readCredentialFile(path, open)
 	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, nil, ErrMCPAWSCA
+	if err != nil || !pool.AppendCertsFromPEM(pem) {
+		return nil, ErrMCPAWSCA
 	}
-
-	return pem, pool, nil
+	return pool, nil
 }
 
 func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) string {

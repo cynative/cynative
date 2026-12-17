@@ -58,11 +58,7 @@ func (tr *chargedTransport) CloseIdleConnections() {
 }
 
 func (g *Gate) linkRequest(caller context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(caller)
-	stop := context.AfterFunc(g.root, cancel)
-	if g.root.Err() != nil {
-		cancel()
-	}
+	ctx, cancel := LinkedContext(caller, g.root, 0)
 
 	var acquired atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -74,10 +70,7 @@ func (g *Gate) linkRequest(caller context.Context) (context.Context, func()) {
 		},
 	})
 
-	return ctx, func() {
-		stop()
-		cancel()
-	}
+	return ctx, cancel
 }
 
 type chargedBody struct {

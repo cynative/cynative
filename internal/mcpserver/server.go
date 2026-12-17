@@ -2,6 +2,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -128,15 +129,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	s.mu.Lock()
 	active := s.active
 	s.mu.Unlock()
-	if active == nil {
-		return nil
-	}
-	select {
-	case <-active:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return waitFor(ctx, active)
 }
 
 func (s *Server) receive(next mcp.MethodHandler) mcp.MethodHandler {
@@ -172,20 +165,13 @@ func (s *Server) call(
 	}
 	defer s.releaseSlot()
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := workgate.LinkedContext(ctx, s.cfg.Root, 0)
 	defer cancel()
-	stopLink := context.AfterFunc(s.cfg.Root, cancel)
-	defer stopLink()
 
 	reply, outcome, err := s.invoke(ctx, tool, name, args)
 	s.latchAuditFailure(err)
-	if stop := s.stopReason(); stop != nil {
-		return nil, s.replyError(stop)
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
+	// Process shutdown or an audit failure takes precedence over per-call errors.
+	if err = cmp.Or(s.stopReason(), err, ctx.Err()); err != nil {
 		return nil, s.replyError(err)
 	}
 
@@ -253,7 +239,7 @@ func (s *Server) gateReason() error {
 }
 
 func (s *Server) checkStopLocked(reason error) error {
-	if s.auditFailed || errors.Is(reason, workgate.ErrAuditFailure) || errors.Is(reason, audit.ErrLog) {
+	if s.auditFailed || isAuditFailure(reason) {
 		return audit.ErrLog
 	}
 	if s.stopping || errors.Is(reason, workgate.ErrShutdown) || s.cfg.Root.Err() != nil {
@@ -275,15 +261,18 @@ func (s *Server) replyError(err error) error {
 	}
 }
 
+func isAuditFailure(err error) bool {
+	return errors.Is(err, audit.ErrLog) || errors.Is(err, workgate.ErrAuditFailure)
+}
+
 func (s *Server) latchAuditFailure(err error) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return
-	case !errors.Is(err, audit.ErrLog) && !errors.Is(err, workgate.ErrAuditFailure):
-		if errors.Is(err, workgate.ErrShutdown) || errors.Is(err, context.Canceled) ||
-			errors.Is(err, context.DeadlineExceeded) {
-			return
-		}
+	}
+	stopped := errors.Is(err, workgate.ErrShutdown) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+	if stopped && !isAuditFailure(err) {
+		return
 	}
 	// Any other error escaping Invoke represents a sink or child audit failure.
 	s.mu.Lock()

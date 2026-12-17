@@ -46,49 +46,40 @@ func (g *Gate) AuditFailed() bool {
 // commits until the append settles. A nil admission denotes already-admitted
 // work, which can still log during orderly shutdown.
 func (g *Gate) StartAppend(admission context.Context, timeout time.Duration) (func(error) error, error) {
-	if g == nil {
-		return passSettlement, nil
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if errors.Is(g.reason, ErrAuditFailure) {
-		return nil, g.reason
-	}
-	if admission != nil {
-		if err := g.stopReasonLocked(admission); err != nil {
-			return nil, err
-		}
-	}
-
-	return g.startSettlementLocked(timeout, false), nil
+	return g.startSettlement(admission, timeout, false)
 }
 
 // StartOpen starts the deadline before opening the audit file. The returned
 // function accepts open success only before expiry and while the gate is open.
 func (g *Gate) StartOpen(timeout time.Duration) (func(error) error, error) {
-	if g == nil {
-		return passSettlement, nil
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if err := g.stopReasonLocked(g.root); err != nil {
-		return nil, err
-	}
-
-	return g.startSettlementLocked(timeout, true), nil
+	return g.startSettlement(g.Root(), timeout, true)
 }
-
-func passSettlement(err error) error { return err }
 
 type settlement struct {
 	deadline time.Time
 	opening  bool
 	timer    Timer
-	done     bool
 	err      error
 }
 
-func (g *Gate) startSettlementLocked(timeout time.Duration, opening bool) func(error) error {
+func (g *Gate) startSettlement(
+	admission context.Context,
+	timeout time.Duration,
+	opening bool,
+) (func(error) error, error) {
+	if g == nil {
+		return func(err error) error { return err }, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if admission != nil {
+		if err := g.stopReasonLocked(admission); err != nil {
+			return nil, err
+		}
+	} else if errors.Is(g.reason, ErrAuditFailure) {
+		return nil, g.reason
+	}
+
 	ticket := &settlement{deadline: g.clock.Now().Add(timeout), opening: opening}
 	if len(g.pending) == 0 {
 		g.settled = make(chan struct{})
@@ -97,16 +88,15 @@ func (g *Gate) startSettlementLocked(timeout time.Duration, opening bool) func(e
 	g.acquireLocked()
 	ticket.timer = g.clock.AfterFunc(timeout, func() { _ = g.settle(ticket, ErrAuditFailure) })
 
-	return func(err error) error { return g.settle(ticket, err) }
+	return func(err error) error { return g.settle(ticket, err) }, nil
 }
 
 func (g *Gate) settle(ticket *settlement, err error) error {
 	g.mu.Lock()
-	if ticket.done {
-		err = ticket.err
+	if _, pending := g.pending[ticket]; !pending {
 		g.mu.Unlock()
 
-		return err
+		return ticket.err
 	}
 
 	// The clock decides expiry even when the writer resumes before the timer callback runs.
@@ -122,7 +112,7 @@ func (g *Gate) settle(ticket *settlement, err error) error {
 	case ticket.opening:
 		err = g.stopReasonLocked(g.root)
 	}
-	ticket.done, ticket.err = true, err
+	ticket.err = err
 	ticket.timer.Stop()
 	delete(g.pending, ticket)
 	if len(g.pending) == 0 {

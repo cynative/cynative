@@ -17,16 +17,22 @@ func (g *Gate) Root() context.Context {
 // DetachedContext retains caller values under the owner's timeout and root cancellation.
 // The owner must call the returned cleanup when work ends to unlink the root callback.
 func DetachedContext(caller, root context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	values := context.WithoutCancel(caller)
+	return LinkedContext(context.WithoutCancel(caller), root, timeout)
+}
+
+// LinkedContext follows both the caller and the process root, with an optional
+// positive timeout. Cleanup unregisters the root callback even on success.
+func LinkedContext(caller, root context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(values, timeout)
+		ctx, cancel = context.WithTimeout(caller, timeout)
 	} else {
-		ctx, cancel = context.WithCancel(values)
+		ctx, cancel = context.WithCancel(caller)
 	}
 
 	stop := context.AfterFunc(root, cancel)
+	// AfterFunc runs asynchronously even when root was already cancelled.
 	if root.Err() != nil {
 		cancel()
 	}

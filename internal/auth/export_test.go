@@ -80,8 +80,8 @@ func GCPAPIClientForTest(ctx context.Context, e *Egress, token oauth2.TokenSourc
 }
 
 var (
-	ReadMCPADCFileForTest  = readMCPADCFile  //nolint:gochecknoglobals // test export.
-	TokenForContextForTest = tokenForContext //nolint:gochecknoglobals // test export.
+	ReadMCPADCFileForTest  = readRegularCredentialFile //nolint:gochecknoglobals // test export.
+	TokenForContextForTest = tokenForContext           //nolint:gochecknoglobals // test export.
 )
 
 // TestBootstrapCache exposes the bootstrap cache's ordinary get path to tests.

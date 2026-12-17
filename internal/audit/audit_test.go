@@ -81,6 +81,37 @@ type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
+func TestChildAttempt_LogFailure(t *testing.T) {
+	t.Parallel()
+
+	scope := audit.Scope{SessionID: "s", RunID: "r", CallID: "script", Depth: 2, Origin: "mcp"}
+	rec := scope.ChildAttempt("read", audit.ViaCodeExecution, "http_request", audit.RawArgs("{}"))
+	if rec.SessionID != "s" || rec.RunID != "r" || rec.Depth != 2 || rec.Origin != "mcp" ||
+		rec.ParentCallID != scope.CallID || rec.CallID != "read" || rec.Phase != audit.PhaseAttempt ||
+		rec.Via != audit.ViaCodeExecution || rec.Tool != "http_request" || string(rec.Arguments) != "{}" {
+		t.Fatalf("child attempt = %+v", rec)
+	}
+	_, fatal := audit.WithFatal(t.Context())
+	sink := audit.New(failWriter{})
+	if err := fatal.LogChild(sink, rec); !errors.Is(err, audit.ErrLog) || !errors.Is(fatal.Err(), err) {
+		t.Fatalf("child log failure = %v, latch = %v", err, fatal.Err())
+	}
+}
+
+func TestChildAttempt_DisabledAudit(t *testing.T) {
+	t.Parallel()
+
+	release, err := audit.Hold(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	fatal, _ := audit.FatalFrom(t.Context())
+	if err = fatal.LogChild(nil, audit.Record{}); err != nil || fatal.Err() != nil {
+		t.Fatalf("disabled audit returned %v, latch = %v", err, fatal.Err())
+	}
+}
+
 func TestLogger_Log_WriteError_WrapsErrLog(t *testing.T) {
 	t.Parallel()
 
@@ -525,7 +556,7 @@ func TestLogger_CloserDoesNotWaitOnceTheLogFailed(t *testing.T) {
 // mustHold takes a hold that must be admitted.
 func mustHold(t *testing.T, l *audit.Logger) func() {
 	t.Helper()
-	release, err := l.Hold()
+	release, err := audit.Hold(l)
 	if err != nil {
 		t.Fatalf("Hold = %v", err)
 	}

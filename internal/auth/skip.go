@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 )
@@ -61,7 +62,7 @@ func awsSkipResult(loadErr, retrieveErr error) (bool, emitPolicy, string) {
 // skip is explicit-gated (emitWhenExplicitOrVerbose) — the caller supplies that
 // policy, so it is not returned here.
 func gcpSkipResult(findErr, probeErr error) (bool, string) {
-	if err := cmpErr(findErr, probeErr); err != nil {
+	if err := cmp.Or(findErr, probeErr); err != nil {
 		return true, fmt.Sprintf("gcp_hardening: skipped (no usable credentials): %v", err)
 	}
 
@@ -72,7 +73,7 @@ func gcpSkipResult(findErr, probeErr error) (bool, string) {
 // outcomes to (skipped, message). Like GCP, every Azure skip is explicit-gated,
 // so the policy is supplied by the caller rather than returned here.
 func azureSkipResult(chainErr, probeErr error) (bool, string) {
-	if err := cmpErr(chainErr, probeErr); err != nil {
+	if err := cmp.Or(chainErr, probeErr); err != nil {
 		return true, fmt.Sprintf("azure_hardening: skipped (no usable credentials): %v", err)
 	}
 
@@ -91,13 +92,4 @@ func kubeSkipResult(loadErr, postErr error) (bool, emitPolicy, string) {
 	default:
 		return false, emitAlways, ""
 	}
-}
-
-// cmpErr returns the first non-nil error (find/chain before probe).
-func cmpErr(first, second error) error {
-	if first != nil {
-		return first
-	}
-
-	return second
 }
