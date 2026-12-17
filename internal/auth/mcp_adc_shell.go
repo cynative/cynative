@@ -35,7 +35,7 @@ func adcUnixHome() string {
 }
 
 func readMCPADCFile(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // The operator alone selects the ADC file path.
+	f, err := regularCredentialFile(path)
 	if err != nil {
 		return nil, err
 	}

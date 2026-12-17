@@ -425,3 +425,134 @@ func TestRun_RejectsWithheldStructuredResult(t *testing.T) {
 		t.Fatalf("script saw %q", got)
 	}
 }
+
+func TestRun_ConversionCollectionsAndDates(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, args string) (string, error) { return "json:" + args, nil },
+	}, nil)
+	got := run(t, s, `
+		const date = new Date(0);
+		const set = new Set([1, 2, 1]);
+		const typed = new Int16Array([-2, 3]);
+		const map = new Map([["ids",set],[3,date]]);
+		const input = {date, set, typed, map};
+		const bad = () => { throw new Error("overridden"); };
+		date.toJSON = date.toISOString = date[Symbol.toPrimitive] = bad;
+		Set.prototype.forEach = Map.prototype.forEach = Date.prototype.toISOString = bad;
+		set[Symbol.iterator] = map[Symbol.iterator] = ArrayBuffer.isView = bad;
+		Object.defineProperty(typed, "length", {get: bad});
+		Object.defineProperty(set, Symbol.toStringTag, {get: bad});
+		console.log(date);
+		console.log(input);
+		console.log(await probe(input));
+	`)
+	const date = "1970-01-01T00:00:00.000Z"
+	const obj = `{"date":"` + date + `","set":[1,2],"typed":[-2,3],"map":[["ids",[1,2]],[3,"` + date + `"]]}`
+	if want := date + "\n" + obj + "\njson:" + obj + "\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConversionCollectionLimits(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(context.Context, string) (string, error) {
+			t.Error("argument conversion dispatched invalid data")
+			return "", nil
+		},
+	}, nil)
+	got := run(t, s, `
+		const changing = new Set();
+		const item = {get x() { changing.delete(item); changing.add(item); return 1; }};
+		changing.add(item);
+		const map = new Map();
+		for (let i = 0; i < 1400; ++i) map.set(i, i);
+		for (const v of [new Uint8Array(4096), changing, map, new Date(NaN), new DataView(new ArrayBuffer(1))]) {
+			try { await probe({v}); } catch (e) { console.log(e.message); }
+		}
+	`)
+	want := strings.Repeat("sandbox: value exceeds conversion limit\n", 3) +
+		strings.Repeat("sandbox: value conversion failed\n", 2)
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConversionErrorOwnKeys(t *testing.T) {
+	t.Parallel()
+
+	s := newSandbox(t, map[string]sandbox.ToolFunc{
+		"probe": func(_ context.Context, args string) (string, error) { return "json:" + args, nil },
+	}, nil)
+	got := run(t, s, `
+		const err = new TypeError("boom");
+		err.code = 42;
+		let reads = 0;
+		const fail = () => { reads++; throw new Error("accessor ran"); };
+		Object.defineProperty(err, "name", {get: fail});
+		Object.defineProperty(err, "message", {get: fail});
+		Object.keys = fail;
+		console.log(err, await probe(err), reads);
+	`)
+	if want := "{\"code\":42} json:{\"code\":42} 0\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_ConsoleRollback(t *testing.T) {
+	t.Parallel()
+
+	s, err := sandbox.New(nil, nil, 16, 1, func(text string, _ bool) string {
+		return strings.ReplaceAll(text, "first", "x")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, s, `
+		console.log("first");
+		const bad = {get a() { throw new Error("broken"); }};
+		try { console.log("p", bad); } catch {}
+		console.log("recovered");
+		console.log("more!");
+	`)
+	if want := "x\nrecovered\n\n... [output truncated at 16 bytes]"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_SurrogatePreservesSuffix(t *testing.T) {
+	t.Parallel()
+	if got := run(t, newSandbox(t, nil, nil), `console.log("x\ud800y")`); got != "x�y\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRun_JMESPathConversion(t *testing.T) {
+	t.Parallel()
+	got := run(t, newSandbox(t, nil, nil), `
+		const circular = { get self() { return this; } };
+		for (const [v, query] of [[[], "a".repeat(65537)], [new Uint8Array(65536), "@"], [circular, "@"]]) {
+			try { jmespath.search(v, query); } catch (e) { console.log(e.message); }
+		}
+		let nested;
+		const obj = {get a() {
+			try { jmespath.search({a:1}, "a"); } catch(e) { nested = e.message; }
+			return 4;
+		}};
+		console.log(jmespath.search(obj, "a"), nested);
+		console.log(jmespath.search(null, "@"), jmespath.search(new Set([1,2]), "[1]"));
+	`)
+	want := strings.Repeat("sandbox: value exceeds conversion limit\n", 2) +
+		"sandbox: value conversion failed\n4 sandbox: conversion already in progress\nnull 2\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRun_JMESPathGetterDeadline(t *testing.T) {
+	t.Parallel()
+	testConversionDeadline(t, "(value => jmespath.search(value, 'value'))")
+}

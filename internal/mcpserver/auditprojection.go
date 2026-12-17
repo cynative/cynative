@@ -15,6 +15,7 @@ import (
 const (
 	projectionVersion = "mcp/1"
 	maxAuditPathBytes = 512
+	maxAuditHostBytes = 253
 	unrecognized      = "unrecognized"
 	other             = "other"
 	httpRequest       = "http_request"
@@ -229,6 +230,9 @@ func schemeCode(scheme string) string {
 }
 
 func hostCode(host string) string {
+	if len(host) > maxAuditHostBytes {
+		return unrecognized
+	}
 	if strings.Contains(host, ":") {
 		ip, err := netip.ParseAddr(host)
 		if err != nil || !ip.Is6() || ip.Zone() != "" {

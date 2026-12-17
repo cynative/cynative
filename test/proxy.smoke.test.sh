@@ -4,7 +4,9 @@
 # Drives the real binary through a loopback intercepting CONNECT proxy with the
 # kubernetes connector, a static bearer token, a CA minted here, and a scripted
 # OpenAI-compatible model, so registration, the ClusterRole fetch and a model
-# request all cross the proxy without touching a real backend. Five phases:
+# request all cross the proxy without touching a real backend. Start with an
+# independent stdio MCP check. Pass --mcp-only BINARY to gate a packaged binary
+# without building the CLI or running the five research phases below.
 #   1  doctor: the connector registers through the proxy (ClusterRole fetch).
 #   2  read: the model's namespaces request crosses the proxy; the audit record
 #      carries route=proxy and the answer carries the fixture marker.
@@ -28,7 +30,14 @@ case "$(uname -s)" in
 	*) printf 'skip: unsupported OS %s\n' "$(uname -s)" >&2; exit 0 ;;
 esac
 
-e2e_require_cmd go "needed to build cynative" || exit 1
+prebuilt=
+if [ "$#" -gt 0 ]; then
+	[ "$#" -eq 2 ] && [ "$1" = "--mcp-only" ] && [ -n "$2" ] || {
+		printf 'usage: %s [--mcp-only BINARY]\n' "$0" >&2
+		exit 2
+	}
+	prebuilt=$2
+fi
 e2e_require_cmd python3 "needed for the proxy and model fixtures" || exit 1
 e2e_require_cmd openssl "needed to mint the test CA" || exit 1
 
@@ -55,7 +64,7 @@ marker="ns-proxy-smoke-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 token="fake-token-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 authority="kube.example.test:6443"
 
-bin=$(e2e_build_binary "$root" "$workdir") || exit 1
+bin=$(e2e_build_binary "$root" "$workdir" "$prebuilt") || exit 1
 
 # --- test CA and leaf (SAN kube.example.test); config files, not -addext, so
 # LibreSSL on macOS accepts them ---
@@ -129,6 +138,12 @@ proxy_port=$(cat "$workdir/proxy.port")
 proxy_url="http://127.0.0.1:$proxy_port"
 
 start_llm read
+printf '== MCP: packaged stdio, workers and guarded Kubernetes calls ==\n' >&2
+python3 -B "$root/test/lib/mcp_smoke.py" "$bin" --metadata "$llm_port" \
+	--proxy "$proxy_url" "$proxylog" "$kubeconfig" "$authority" "$marker"
+if [ -n "$prebuilt" ]; then
+	exit 0
+fi
 
 cfg="$workdir/config.yaml"
 write_config() { # llm_port

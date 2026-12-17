@@ -31,13 +31,17 @@ type ServerConfig struct {
 	Redact       func(string) string
 	// StopReason reports the work gate's latched shutdown or audit failure.
 	StopReason func() error
+	// OnStop reports a fatal audit failure after releasing the admission lock.
+	OnStop func(error)
+	// MaxActive bounds simultaneous outer calls. Zero defaults to one.
+	MaxActive int
 	// RequestContext links a pending request to the SDK context. A nil port keeps SDK cancellation.
 	RequestContext func(context.Context, jsonrpc.ID) (context.Context, func())
 	// AllowRequest is used when the transport has no request limiter.
 	AllowRequest func() bool
 }
 
-// Server owns one active tool slot shared by all SDK sessions.
+// Server shares its tool slots across all SDK sessions.
 type Server struct {
 	cfg       ServerConfig
 	sdk       *mcp.Server
@@ -47,11 +51,13 @@ type Server struct {
 	mu          sync.Mutex
 	stopping    bool
 	active      chan struct{}
+	running     int
 	auditFailed bool
 }
 
 // New registers the tools with the SDK's raw argument handlers.
 func New(cfg ServerConfig) *Server {
+	cfg.MaxActive = max(1, cfg.MaxActive)
 	s := &Server{
 		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects,
 		sdk: mcp.NewServer(&mcp.Implementation{Name: "cynative"}, &mcp.ServerOptions{
@@ -110,14 +116,14 @@ func sessionError(ctx context.Context, err error) error {
 	return errLifecycleFailure
 }
 
-// StopAdmission prevents future tool calls from taking the active slot.
+// StopAdmission prevents future tool calls from taking a slot.
 func (s *Server) StopAdmission() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopping = true
 }
 
-// Wait waits for the active tool call to settle. StopAdmission prevents new calls.
+// Wait waits for all active tool calls to settle. StopAdmission prevents new calls.
 func (s *Server) Wait(ctx context.Context) error {
 	s.mu.Lock()
 	active := s.active
@@ -198,18 +204,24 @@ func (s *Server) admit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.active != nil {
+	if s.running >= s.cfg.MaxActive {
 		return errBusy
 	}
-	s.active = make(chan struct{})
+	if s.running == 0 {
+		s.active = make(chan struct{})
+	}
+	s.running++
 	return nil
 }
 
 func (s *Server) releaseSlot() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	close(s.active)
-	s.active = nil
+	s.running--
+	if s.running == 0 {
+		close(s.active)
+		s.active = nil
+	}
 }
 
 func (s *Server) invoke(
@@ -275,8 +287,12 @@ func (s *Server) latchAuditFailure(err error) {
 	}
 	// Any other error escaping Invoke represents a sink or child audit failure.
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	first := !s.auditFailed
 	s.auditFailed = true
+	s.mu.Unlock()
+	if first && s.cfg.OnStop != nil {
+		s.cfg.OnStop(audit.ErrLog)
+	}
 }
 
 func randomNonce() string {

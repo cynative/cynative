@@ -487,7 +487,7 @@ jobs:
       # from consuming the whole job budget. The manifest lookup fails closed
       # before the script runs: exactly one row for this pkg, well-formed
       # sha256, or no smoke.
-      - name: Smoke pkg
+      - name: Smoke pkg and MCP
         timeout-minutes: 10
         env:
           PKG: ${{ matrix.pkg }}
@@ -568,7 +568,7 @@ jobs:
 
       # The step timeouts (inside the job's 15) keep a hung extraction or
       # binary from consuming the whole job budget.
-      - name: Smoke archive (Linux)
+      - name: Smoke archive and MCP (Linux)
         if: ${{ runner.os == 'Linux' }}
         timeout-minutes: 10
         env:
@@ -582,7 +582,7 @@ jobs:
             EXPECTED_SHA256="${SHA256}" CHECKSUMS_PATH="${staged}/checksums.txt" \
             sh test/archive.smoke.test.sh
 
-      - name: Smoke archive (Windows)
+      - name: Smoke archive and MCP (Windows)
         if: ${{ runner.os == 'Windows' }}
         timeout-minutes: 10
         shell: powershell # 5.1, not pwsh (7) - the floor install.ps1 targets.

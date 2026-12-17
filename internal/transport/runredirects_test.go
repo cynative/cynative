@@ -428,7 +428,7 @@ func TestCLI_FollowSendErrorIsFixed(t *testing.T) {
 	testCLIFollowErrors(t, false, map[string]followErrorCase{
 		"dial guard": {auth.ErrAddrNotAuthorized, "http request blocked by dial guard", audit.ReasonRefused},
 		"TLS":        {tls.AlertError(handshakeFailure), "http request TLS failed", audit.ReasonTransportError},
-		"timeout":    {context.DeadlineExceeded, "http request timed out", audit.ReasonCancelled},
+		"timeout":    {context.DeadlineExceeded, "http request timed out", audit.ReasonTimeout},
 		"plain":      {errors.New("fixture send failed"), fixedLocationFailure, audit.ReasonTransportError},
 	})
 }
@@ -436,7 +436,7 @@ func TestCLI_FollowSendErrorIsFixed(t *testing.T) {
 func TestCLI_FollowReadErrorIsFixed(t *testing.T) {
 	t.Parallel()
 	testCLIFollowErrors(t, true, map[string]followErrorCase{
-		"deadline": {context.DeadlineExceeded, "http request timed out", audit.ReasonCancelled},
+		"deadline": {context.DeadlineExceeded, "http request timed out", audit.ReasonTimeout},
 		"plain":    {errors.New("fixture read failed"), fixedLocationFailure, audit.ReasonTransportError},
 	})
 }

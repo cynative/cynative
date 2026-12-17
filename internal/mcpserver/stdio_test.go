@@ -531,6 +531,8 @@ func TestMCP_StdioUnterminatedLimit(t *testing.T) {
 func TestMCP_StdioEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, frame := range []string{
+		`{"jsonrpc":"2.0","id":"\ud800","method":"ping"}`,
+		`{"jsonrpc":"2.0","id":"\udfff","method":"ping"}`,
 		"", "{", "{} {}", "null", "[]", "[{}]", "[[]]", `{"jsonrpc":"2.0","method":1}`,
 		`{"jsonrpc":"2.0","id":1.0,"method":"ping"}`, `{"jsonrpc":"2.0","id":1e0,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":9223372036854775808,"method":"ping"}`, `{"jsonrpc":"2.0","id":null,"method":"ping"}`,
@@ -1078,4 +1080,23 @@ func checkStdioDrainAfterCleanStop(t *testing.T, writeErr error) {
 	if first != nil || drain == nil || drain.Error() != want || len(stopped) != 0 {
 		t.Fatalf("EOF notification = %v, Drain = %v, later stop notifications = %d", first, drain, len(stopped))
 	}
+}
+
+func TestMCP_UnicodeIDs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newStdioPeer(t, mcpserver.StdioConfig{}, nil)
+		p.send(t, `{"jsonrpc":"2.0","id":"\ud83e\udd80","method":"ping"}`)
+		if got := p.read(t); got != `{"jsonrpc":"2.0","id":"🦀","method":"ping"}`+"\n" {
+			t.Fatalf("valid pair = %q", got)
+		}
+		p.write(t, `{"jsonrpc":"2.0","id":"🦀","result":{}}`)
+		const replacement = `{"jsonrpc":"2.0","id":"�","method":"ping"}`
+		p.send(t, replacement)
+		p.send(t, cancelled(`"\ud800"`))
+		p.counts(t, 1, 0)
+		if got := p.read(t); got != replacement+"\n" {
+			t.Fatalf("malformed cancellation affected valid ID: %q", got)
+		}
+	})
 }

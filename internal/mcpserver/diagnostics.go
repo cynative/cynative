@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
 )
 
 // DiagnosticLines bounds the queue. Each event line has a fixed format.
@@ -32,21 +33,26 @@ func NewDiagnostics(peer io.Writer) *Diagnostics {
 	return &Diagnostics{peer: peer, queue: make([]string, 0, DiagnosticLines)}
 }
 
-// Connector emits a connector inventory event. The available, warning and
-// actionable flags come from connector registration.
-func (d *Diagnostics) Connector(name string, available, warning, actionable bool) {
-	connector := connectorCode(name)
+// Connector emits only closed-set codes. An arbitrary registration reason
+// may contain private data and must never be copied to the diagnostic stream.
+func (d *Diagnostics) Connector(status auth.ConnectorStatus) {
+	connector := connectorCode(status.Name)
 	if connector == unrecognized {
 		return
 	}
+	const unavailable = "unavailable"
 	var state, reason string
 	switch {
-	case available && warning:
+	case status.Available && status.Warn:
 		state, reason = "warning", "broadened"
-	case available:
+	case status.Available:
 		state, reason = "available", "ok"
-	case actionable:
-		state, reason = "unavailable", "error"
+	case status.Actionable && status.Reason == auth.ErrMCPCredentialHelper.Error():
+		state, reason = unavailable, "executable_credentials_disabled"
+	case status.Actionable && status.Reason == auth.ErrMCPAWSCA.Error():
+		state, reason = unavailable, "aws_ca_unavailable"
+	case status.Actionable:
+		state, reason = unavailable, "error"
 	default:
 		state, reason = "skipped", "refused"
 	}

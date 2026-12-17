@@ -6,8 +6,9 @@ A single static Go binary runs the research CLI or a local MCP server over stdio
 
 - **CLI** runs interactive research, a single task with `-p`, or the stdio MCP command.
 - **MCP server** publishes only `http_request`, `code_execution`, and
-  `api_reference`. Each process has one active tool slot. Every admitted script
-  gets a fresh sandbox. [MCP operator guide](../mcp.md)
+  `api_reference`. Each process admits two calls, or one if
+  `sandbox_max_concurrency` is 1. Every admitted script runs in a fresh
+  worker process. [MCP operator guide](../mcp.md)
 - **Agent loop** - drives the model, bounded by iteration and token limits.
 - **Tools** - `http_request`, `code_execution`, `verify_findings`,
   `api_reference`. The last reads public vendor metadata for aws, github,
@@ -59,13 +60,22 @@ The stdio adapter owns the peer's input and output. It pumps input before
 config loading and discovery and queues protocol replies independently of
 writes. Application streams and inherited child output go into a drained
 diagnostic pipe. Runtime crash output goes to the null device. The supervisor
-publishes startup after SDK session binding and drains the active call,
+publishes startup after SDK session binding and drains active calls,
 downstream work and audit before closing the session and draining its writer.
 
 Egress uses a process work gate for HTTP, credential adapters and detached
 workers. An audit append blocks new send commits until it settles. A failure
 closes the gate and cancels the process root. Committed work can still finish
 remotely. SDK credential refreshes have independent HTTP deadlines, and
-external helpers can run opaque work during their invocation. Native Sobek
-work can retain the shared slot after the script timeout. Memory exhaustion
-can end the process for every chat.
+the credential helper runner limits time, caps stdout and stderr, and reaps
+the process group or Windows job before releasing its charge.
+
+Each MCP script uses the same executable in worker mode. The worker starts
+before configuration or connector discovery, receives no operator environment
+and executes one script. A private length-prefixed protocol carries the
+program, available tool names, numbered requests and redacted replies.
+Only the server invokes connectors or writes audit records. The parent owns
+the hard deadline and cancels outstanding calls if the worker exits. It
+waits for call settlement and reaps the process before releasing the slot.
+CLI and MCP audit writers lock a persistent sibling of the log around
+appends, rotation and retention.

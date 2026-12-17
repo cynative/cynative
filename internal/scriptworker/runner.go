@@ -1,0 +1,156 @@
+package scriptworker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/sandbox"
+)
+
+const workerFailure = "[error] script worker failed or reached its memory limit"
+
+type process struct {
+	in   io.WriteCloser
+	out  io.Reader
+	wait func() error
+}
+
+// Runner starts a fresh, resource-limited process for each script.
+type Runner struct {
+	tools       map[string]sandbox.ToolFunc
+	concurrency int
+	redact      func(string, bool) string
+	launch      func(context.Context) (*process, error)
+}
+
+// New exposes only the supplied tools through the worker protocol.
+func New(tools map[string]sandbox.ToolFunc, concurrency int, redact func(string, bool) string) *Runner {
+	if concurrency < 1 {
+		concurrency = sandbox.DefaultMaxConcurrency
+	}
+	return &Runner{tools: tools, concurrency: min(concurrency, maxCalls), redact: redact, launch: launch}
+}
+
+// Run enforces the deadline from outside the VM, including compilation and
+// native built-ins. Reap the child and drain all parent-side calls before
+// inspecting the outer audit recorders or returning the server slot.
+func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (string, error) {
+	deadline, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
+	child, kill := context.WithCancel(deadline)
+	defer kill()
+
+	p, err := r.launch(child)
+	if err != nil {
+		return workerFailure, sandbox.ErrScript
+	}
+	calls, cancelCalls := context.WithCancel(child)
+	s := session{runner: r, ctx: calls, kill: kill, proc: p, slots: make(chan struct{}, r.concurrency)}
+	reply, exchangeErr := s.exchange(code, timeout)
+	cancelCalls()
+	if exchangeErr != nil {
+		kill()
+	}
+	s.work.Wait()
+	_ = p.in.Close()
+	waitErr := p.wait()
+	switch {
+	case errors.Is(deadline.Err(), context.DeadlineExceeded):
+		timedOut := fmt.Errorf("%w: %w", sandbox.ErrScript, context.DeadlineExceeded)
+		return fmt.Sprintf("[execution timed out after %s]", timeout), timedOut
+	case ctx.Err() != nil:
+		return "[execution cancelled]", sandbox.ErrScript
+	case exchangeErr != nil || waitErr != nil || child.Err() != nil:
+		return workerFailure, sandbox.ErrScript
+	case reply.kind == failed:
+		return reply.text, sandbox.ErrScript
+	default:
+		return reply.text, nil
+	}
+}
+
+type session struct {
+	runner *Runner
+	ctx    context.Context
+	kill   func()
+	proc   *process
+	slots  chan struct{}
+	work   sync.WaitGroup
+	send   sync.Mutex
+}
+
+func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
+	spec := setup{Code: code, Concurrency: s.runner.concurrency, Timeout: timeout}
+	for name := range s.runner.tools {
+		spec.Tools = append(spec.Tools, name)
+	}
+	slices.Sort(spec.Tools)
+	// Only strings and integers enter the initializer.
+	data, _ := json.Marshal(spec)
+	if writeFrame(s.proc.in, frame{kind: start, text: string(data)}) != nil {
+		return frame{}, errProtocol
+	}
+
+	for id := uint32(1); ; id++ {
+		f, err := readFrame(s.proc.out, maxWorkerBytes)
+		if err != nil {
+			return frame{}, err
+		}
+		if f.id == 0 && (f.kind == complete || f.kind == failed) {
+			return f, nil
+		}
+		if f.kind != call || f.id != id || id == 0 || !s.dispatch(f) {
+			return frame{}, errProtocol
+		}
+	}
+}
+
+func (s *session) dispatch(f frame) bool {
+	name, args, ok := strings.Cut(f.text, "\x00")
+	fn := s.runner.tools[name]
+	if !ok || fn == nil || len(args) > maxArgumentBytes || !json.Valid([]byte(args)) {
+		return false
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		return false
+	}
+	s.work.Go(func() {
+		reply := s.invoke(f.id, fn, args)
+		s.send.Lock()
+		defer s.send.Unlock()
+		// A worker can submit another request immediately upon reading the
+		// response. Return this slot before making the reply visible.
+		<-s.slots
+		if s.ctx.Err() == nil && writeFrame(s.proc.in, reply) != nil {
+			s.kill()
+		}
+	})
+	return true
+}
+
+func (s *session) invoke(id uint32, fn sandbox.ToolFunc, args string) frame {
+	if s.ctx.Err() != nil {
+		return frame{}
+	}
+	out, err := fn(s.ctx, args)
+	fatal, recorded := audit.FatalFrom(s.ctx)
+	if errors.Is(err, audit.ErrLog) || recorded && fatal.Err() != nil {
+		s.kill()
+		return frame{}
+	}
+	clean, err := sandbox.RedactResult(out, err, s.runner.redact)
+	if err != nil {
+		return frame{kind: reject, id: id, text: err.Error()}
+	}
+	return frame{kind: resolve, id: id, text: clean}
+}

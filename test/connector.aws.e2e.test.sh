@@ -287,6 +287,11 @@ e2e_run_with_retries read "$attempts" read_phase
 
 if [ "${AWS_E2E_CANARY:-1}" != "0" ]; then
 	e2e_run_with_retries canary "$attempts" canary_phase
+	# The mandatory release fixture also exercises MCP, with separate
+	# credentials from the model and a separate audit. Never retry a denial.
+	if [ "${AWS_E2E_REQUIRE_RUN:-}" = "1" ]; then
+		python3 -B "$root/test/lib/mcp_smoke.py" "$bin" --live aws --secrets "$secret_file" || exit 4
+	fi
 fi
 
 printf 'connector.aws.e2e: OK (%s on %s)\n' "$AWS_E2E_ROLE_NAME" "$AWS_E2E_ACCOUNT" >&2

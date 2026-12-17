@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/mcpserver"
 )
 
@@ -33,11 +34,13 @@ func testDiagnosticEvents(t *testing.T) {
 	if err := d.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	d.Connector("opaque\nname", false, false, true)
-	d.Connector("aws", false, false, false)
-	d.Connector("github", true, true, false)
-	d.Connector("gcp", true, false, false)
-	d.Connector("azure", false, false, true)
+	d.Connector(auth.ConnectorStatus{Name: "opaque\nname", Actionable: true})
+	d.Connector(auth.ConnectorStatus{Name: "aws"})
+	d.Connector(auth.ConnectorStatus{Name: "github", Available: true, Warn: true})
+	d.Connector(auth.ConnectorStatus{Name: "gcp", Available: true})
+	d.Connector(auth.ConnectorStatus{Name: "azure", Actionable: true, Reason: "opaque private reason"})
+	d.Connector(auth.ConnectorStatus{Name: "gcp", Actionable: true, Reason: auth.ErrMCPCredentialHelper.Error()})
+	d.Connector(auth.ConnectorStatus{Name: "aws", Actionable: true, Reason: auth.ErrMCPAWSCA.Error()})
 	if _, err := d.ConnectorWarnings().Write([]byte("opaque hardening warning")); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +69,8 @@ func testDiagnosticEvents(t *testing.T) {
 		"cynative mcp: connector connector=github state=warning reason=broadened\n" +
 		"cynative mcp: connector connector=gcp state=available reason=ok\n" +
 		"cynative mcp: connector connector=azure state=unavailable reason=error\n" +
+		"cynative mcp: connector connector=gcp state=unavailable reason=executable_credentials_disabled\n" +
+		"cynative mcp: connector connector=aws state=unavailable reason=aws_ca_unavailable\n" +
 		"cynative mcp: connector_warning\n" +
 		"cynative mcp: call tool=http_request outcome=error reason=http_error status=404\n" +
 		"cynative mcp: call tool=code_execution outcome=ok reason=ok\n"

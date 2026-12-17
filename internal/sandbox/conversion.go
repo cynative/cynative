@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -14,15 +15,18 @@ const (
 	maxPendingTools    = 64
 	maxConversionNodes = 4096
 	maxConversionDepth = 32
+	maxSearchNodes     = 65536
+	maxSearchBytes     = 10 * 1024 * 1024
 	maxArgumentBytes   = 64 * 1024
 	objectFallback     = "[object Object]"
 )
 
-type conversionMode bool
+type conversionMode int
 
 const (
-	argumentConversion conversionMode = false
-	consoleConversion  conversionMode = true
+	argumentConversion conversionMode = iota
+	consoleConversion
+	dataConversion
 )
 
 var (
@@ -41,6 +45,12 @@ const converterJS = `(() => {
 	const enumerable = call(Object.prototype.propertyIsEnumerable);
 	const description = call(Object.getOwnPropertyDescriptor(Symbol.prototype, "description").get);
 	const isArray = Array.isArray;
+	const keys = Object.keys;
+	const isView = ArrayBuffer.isView;
+	const viewLength = call(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "length").get);
+	const isoString = call(Date.prototype.toISOString);
+	const eachSet = call(Set.prototype.forEach);
+	const eachMap = call(Map.prototype.forEach);
 	const isInteger = Number.isInteger;
 	const isFinite = Number.isFinite;
 	const primitiveString = String;
@@ -52,7 +62,7 @@ const converterJS = `(() => {
 	const limit = {};
 	const unsupported = {};
 
-	return (value, console, maxBytes, charge, write, writeText) => {
+	return (value, console, tool, maxBytes, charge, write, writeText, kind) => {
 		const seen = new Seen();
 		let bigIntBound, negativeBigIntBound;
 		function visit(depth, nodes) {
@@ -64,31 +74,54 @@ const converterJS = `(() => {
 		function text(value, raw) {
 			if (!writeText(value, raw)) throw limit;
 		}
-		function array(value, depth) {
-			const length = value.length;
+		function array(value, depth, typed) {
+			const length = typed ? viewLength(value) : value.length;
 			if (!isInteger(length) || length < 0) throw unsupported;
 			if (length > 0) visit(depth + 1, length);
 			token("[");
 			for (let i = 0; i < length; i++) {
 				if (i > 0) token(",");
 				visit(depth + 1, 0);
-				if (enumerable(value, i)) encode(value[i], depth + 1, false);
+				if (typed || enumerable(value, i)) encode(value[i], depth + 1, false);
 				else token("null");
 			}
 			token("]");
 		}
-		function object(value, depth) {
+		function collection(value, depth, map) {
+			token("[");
+			let first = true;
+			const each = map ? eachMap : eachSet;
+			each(value, (item, key) => {
+				// Charge each entry as visited. A getter can mutate the collection
+				// during iteration, so the initial size is not a safe bound.
+				visit(depth + 1, 1);
+				if (!first) token(",");
+				first = false;
+				if (map) array([key, item], depth + 1, false);
+				else encode(item, depth + 1, false);
+			});
+			token("]");
+		}
+		function object(value, depth, error) {
 			token("{");
 			let first = true;
-			for (const key in value) {
+			function field(key) {
 				visit(depth, 1);
-				if (!enumerable(value, key)) continue;
+				if (!enumerable(value, key)) return;
 				if (!first) token(",");
 				first = false;
 				text(key, false);
 				token(":");
 				visit(depth + 1, 0);
 				encode(value[key], depth + 1, false);
+			}
+			if (error) {
+				// Sobek's for-in iterator materializes the lazy Error.stack
+				// and runs name/message getters. Object.keys does neither.
+				const own = keys(value);
+				for (let i = 0; i < own.length; i++) field(own[i]);
+			} else {
+				for (const key in value) field(key);
 			}
 			token("}");
 		}
@@ -119,14 +152,23 @@ const converterJS = `(() => {
 			if (value === null) { token("null"); return; }
 			if (has(seen, value)) throw unsupported;
 			add(seen, value);
-			if (isArray(value)) array(value, depth);
-			else object(value, depth);
+			if (isArray(value)) array(value, depth, false);
+			else if (isView(value)) array(value, depth, true);
+			else {
+				switch (kind(value)) {
+				case "Date": text(isoString(value), raw); break;
+				case "Set": collection(value, depth, false); break;
+				case "Map": collection(value, depth, true); break;
+				case "Error": object(value, depth, true); break;
+				default: object(value, depth, false);
+				}
+			}
 			remove(seen, value);
 		}
 
 		try {
 			visit(0, 1);
-			if (!console && (value === undefined || value === null)) token("{}");
+			if (tool && (value === undefined || value === null)) token("{}");
 			else encode(value, 0, console);
 			return 0;
 		} catch (e) {
@@ -155,11 +197,28 @@ func (s *Sandbox) installConverter() error {
 	return nil
 }
 
+// conversionKind examines Sobek's native type without exporting the graph or
+// consulting user-controlled prototypes, symbols, iterators or coercion hooks.
+// Arrays have already been handled before this callback.
+func conversionKind(obj *sobek.Object) string {
+	switch obj.ExportType() {
+	case reflect.TypeFor[[][2]any]():
+		return "Map"
+	case reflect.TypeFor[[]any]():
+		return "Set"
+	}
+
+	return obj.ClassName()
+}
+
 func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) (string, error) {
 	s.converting = true
 	defer func() { s.converting = false }()
 
-	sink := conversionSink{maxBytes: maxBytes}
+	sink := conversionSink{maxBytes: maxBytes, maxNodes: maxConversionNodes}
+	if mode == dataConversion {
+		sink.maxNodes = maxSearchNodes
+	}
 	writeText := func(call sobek.FunctionCall) sobek.Value {
 		// The private JS closure supplies a string primitive and a boolean.
 		text, _ := call.Argument(0).(sobek.String)
@@ -167,8 +226,9 @@ func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) 
 		return s.vm.ToValue(sink.writeString(text, call.Argument(1).ToBoolean()))
 	}
 	status, err := s.converter(
-		sobek.Undefined(), value, s.vm.ToValue(bool(mode)), s.vm.ToValue(maxBytes),
-		s.vm.ToValue(sink.charge), s.vm.ToValue(sink.write), s.vm.ToValue(writeText),
+		sobek.Undefined(), value, s.vm.ToValue(mode == consoleConversion),
+		s.vm.ToValue(mode == argumentConversion), s.vm.ToValue(min(maxBytes, maxArgumentBytes)),
+		s.vm.ToValue(sink.charge), s.vm.ToValue(sink.write), s.vm.ToValue(writeText), s.vm.ToValue(conversionKind),
 	)
 	if err != nil {
 		return "", err
@@ -180,6 +240,9 @@ func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) 
 	case conversionLimit:
 		return sink.out.String(), errConversionLimit
 	case conversionUnsupported:
+		if mode == dataConversion {
+			return "", errConversionFailed
+		}
 		sink.out.Reset()
 
 		fallback := emptyObject
@@ -200,11 +263,12 @@ func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) 
 type conversionSink struct {
 	out      strings.Builder
 	nodes    int
+	maxNodes int
 	maxBytes int
 }
 
 func (s *conversionSink) charge(depth int, nodes float64) bool {
-	if depth > maxConversionDepth || nodes > float64(maxConversionNodes-s.nodes) || s.out.Len() == s.maxBytes {
+	if depth > maxConversionDepth || nodes > float64(s.maxNodes-s.nodes) || s.out.Len() == s.maxBytes {
 		return false
 	}
 
@@ -237,12 +301,17 @@ func (s *conversionSink) writeString(value sobek.String, raw bool) bool {
 		s.out.WriteByte('"')
 	}
 
-	reader := value.Reader()
+	return s.writeRunes(value.Reader(), raw)
+}
 
+func (s *conversionSink) writeRunes(reader io.RuneReader, raw bool) bool {
 	for {
-		r, _, err := reader.ReadRune()
-		if errors.Is(err, io.EOF) {
-			break
+		r, size, err := reader.ReadRune()
+		// Sobek reports a consumed unpaired surrogate with InvalidRuneError.
+		// Preserve the replacement character and any subsequent text. Never
+		// retry an error without progress or an unknown error.
+		if err != nil && (size == 0 || !errors.Is(err, sobek.InvalidRuneError)) {
+			return errors.Is(err, io.EOF) && (raw || s.write(`"`))
 		}
 
 		// Converting an unpaired surrogate to a Go string yields RuneError.
@@ -254,8 +323,6 @@ func (s *conversionSink) writeString(value sobek.String, raw bool) bool {
 			return false
 		}
 	}
-
-	return raw || s.write(`"`)
 }
 
 // escapeJSONRune keeps Go's JSON encodings for quotes, controls and HTML

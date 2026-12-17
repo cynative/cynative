@@ -3,6 +3,7 @@ package schema
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,11 +27,67 @@ func ValidateArguments(raw string, s *jsonschema.Schema) error {
 	dec.UseNumber()
 	value, unique := readArgument(dec)
 	obj, object := value.(map[string]any)
-	if !unique || !object || !matchesArgument(obj, s) {
+	if !unique || !object || !supportedSchema(s) || !matchesArgument(obj, s) {
 		return ErrInvalidArguments
 	}
 
 	return nil
+}
+
+// supportedSchema checks the entire host-supplied schema, including optional
+// properties and unselected branches. Never silently publish an assertion the
+// argument validator cannot enforce. Tool schemas are acyclic and inline.
+func supportedSchema(s *jsonschema.Schema) bool {
+	if s == nil || s == jsonschema.TrueSchema || s == jsonschema.FalseSchema {
+		return true
+	}
+	if !supportedKeywords(*s) {
+		return false
+	}
+	if s.Properties != nil {
+		for child := range s.Properties.ValuesFromOldest() {
+			if !supportedSchema(child) {
+				return false
+			}
+		}
+	}
+	for _, group := range [][]*jsonschema.Schema{
+		s.AllOf, s.AnyOf, {s.If, s.Then, s.Else, s.AdditionalProperties, s.Items},
+	} {
+		for _, child := range group {
+			if !supportedSchema(child) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// Clear only the recognized fields on a shallow copy. This also rejects a
+// newly added keyword after a jsonschema upgrade, without serializing schemas
+// or modifying the shared tool descriptor.
+func supportedKeywords(s jsonschema.Schema) bool {
+	switch s.Type {
+	case "object":
+		s.Properties, s.Required, s.AdditionalProperties = nil, nil, nil
+	case "array":
+		s.Items = nil
+	case "string":
+		s.MinLength, s.MaxLength, s.Pattern = nil, nil, ""
+	case "", "integer", "boolean", "null":
+	default:
+		return false
+	}
+
+	s.Version, s.Description, s.Title, s.Type = "", "", "", ""
+	s.AllOf, s.AnyOf, s.If, s.Then, s.Else = nil, nil, nil, nil, nil
+	s.Const, s.Enum = nil, nil
+	if len(s.Definitions) == 0 {
+		s.Definitions = nil
+	}
+
+	return reflect.ValueOf(s).IsZero()
 }
 
 // readArgument reads a value from JSON already checked by [json.Valid]. Object
@@ -119,10 +176,8 @@ func matchesType(value any, s *jsonschema.Schema) bool {
 	case "boolean":
 		_, ok := value.(bool)
 		return ok
-	case "null":
-		return value == nil
 	default:
-		return false
+		return s.Type == "null" && value == nil
 	}
 }
 

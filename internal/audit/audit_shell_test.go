@@ -1,10 +1,12 @@
 package audit_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cynative/cynative/internal/audit"
 )
@@ -89,7 +91,8 @@ func TestOpen_AgeRotatesStaleActiveFile(t *testing.T) {
 	path := filepath.Join(dir, "audit.log")
 
 	// Seed a stale active file: one record dated 3 days ago.
-	stale := `{"time":"2026-06-19T00:00:00Z","seq":1,"actor":"seed","result":"seed"}` + "\n"
+	stale := fmt.Sprintf(`{"time":%q,"seq":1,"actor":"seed","result":%q}`+"\n",
+		time.Now().Add(-72*time.Hour).Format(time.RFC3339Nano), strings.Repeat("s", 8192))
 	if err := os.WriteFile(path, []byte(stale), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +107,7 @@ func TestOpen_AgeRotatesStaleActiveFile(t *testing.T) {
 		t.Fatalf("write: %v", werr)
 	}
 
-	// lumberjack rotates the stale active file to a timestamped backup.
+	// The first append rotates the stale active file to a timestamped backup.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

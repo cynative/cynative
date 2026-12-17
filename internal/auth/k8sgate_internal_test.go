@@ -50,6 +50,43 @@ func viewPolicyAllowingPods() *k8sauthz.ViewPolicy {
 	})
 }
 
+func TestK8sProviders_RejectImpersonationBeforePolicy(t *testing.T) {
+	t.Parallel()
+
+	host := func() string { return originalClusterHost }
+	unexpected := func(string) *k8sauthz.ViewPolicy {
+		t.Error("read ClusterRole for a request carrying impersonation headers")
+		return viewPolicyAllowingPods()
+	}
+	local := newKubernetesProvider(resolvedCluster{host: host(), authority: host(), port: "443"})
+	local.fetchView = func(context.Context, *KubernetesAuthArgs) (*k8sauthz.ViewPolicy, error) {
+		return unexpected(host()), nil
+	}
+
+	for _, p := range []managedEvictionProvider{
+		local, newEvictionEKS(NoProxy(), host, unexpected), newEvictionGKE(NoProxy(), host, unexpected),
+		newEvictionAKS(NoProxy(), host, unexpected),
+	} {
+		t.Run(p.Name(), func(t *testing.T) {
+			t.Parallel()
+			args := noArgs()
+			if p.Name() != kubernetesProviderName {
+				args = managedEvictionArgs(t, p.Name(), "original")
+			}
+			for _, key := range []string{
+				"Impersonate-User", "iMpeRsonATE-Group", "impersonate-uid",
+				"IMPERSONATE-EXTRA-Scopes", "Impersonate-Extra-example.com%2Fproject",
+			} {
+				v := actionView(t, http.MethodGet, "https://"+host()+"/api/v1/pods")
+				v.Header[key] = []string{"", "another"}
+				if err := p.AuthorizeAction(t.Context(), v, args); !errors.Is(err, ErrKubernetesImpersonation) {
+					t.Errorf("%s returned %v", key, err)
+				}
+			}
+		})
+	}
+}
+
 // TestK8sProviders_expectedPort pins the port every Kubernetes connector binds
 // its requests to. The managed three build their bootstrap fetch as
 // "https://" + a port-stripped host, so 443 is the port they already validate

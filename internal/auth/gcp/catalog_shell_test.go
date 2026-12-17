@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -152,10 +153,14 @@ func TestCatalogShellPartialFetchIsCachedUntilTTL(t *testing.T) {
 	mux.HandleFunc("/discovery/v1/apis", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"items":[` +
 			`{"name":"compute","version":"v1","discoveryRestUrl":"DOC/compute"},` +
+			`{"name":"storage","version":"v2","discoveryRestUrl":"DOC/storageV2"},` +
 			`{"name":"storage","version":"v1","discoveryRestUrl":"DOC/storage"}]}`))
 	})
 	mux.HandleFunc("/DOC/compute", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"rootUrl":"https://compute.googleapis.com/","servicePath":"compute/v1/","methods":{}}`))
+	})
+	mux.HandleFunc("/DOC/storageV2", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"rootUrl":"https://storage.googleapis.com/","servicePath":"storage/v2/","methods":{}}`))
 	})
 	mux.HandleFunc("/DOC/storage", func(w http.ResponseWriter, _ *http.Request) {
 		storageCalls++
@@ -191,6 +196,9 @@ func TestCatalogShellPartialFetchIsCachedUntilTTL(t *testing.T) {
 		context.Background(), gcphardening.ParsedHost{Service: "compute"}, "compute.googleapis.com",
 	); err != nil {
 		t.Fatalf("fresh instance compute resolve (from disk): %v", err)
+	}
+	if _, err := cat2.MethodIndex(t.Context(), "storage"); !errors.Is(err, gcphardening.ErrClassifierUnknownOp) {
+		t.Errorf("cached incomplete service returned %v", err)
 	}
 	if storageCalls != 1 {
 		t.Errorf("storage doc fetched %d times, want 1 (partial cached, not retried within TTL)", storageCalls)

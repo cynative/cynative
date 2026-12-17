@@ -19,6 +19,7 @@ import (
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/scriptworker"
 )
 
 // Compile-time assertion: codeExecutionTool implements InvokableTool.
@@ -26,7 +27,7 @@ var _ schema.InvokableTool = (*codeExecutionTool)(nil)
 
 const (
 	codeExecutionName  = "code_execution"
-	codeMaxOutputBytes = 32 * 1024
+	codeMaxOutputBytes = scriptworker.MaxOutput
 	emptyObject        = "{}"
 )
 
@@ -39,12 +40,6 @@ const (
 // codeRunner is the subset of *sandbox.Sandbox the tool drives.
 type codeRunner interface {
 	Run(ctx context.Context, code string, timeout time.Duration) (string, error)
-}
-
-type codeRunnerFunc func(context.Context, string, time.Duration) (string, error)
-
-func (f codeRunnerFunc) Run(ctx context.Context, code string, timeout time.Duration) (string, error) {
-	return f(ctx, code, timeout)
 }
 
 // codeArgs is the code_execution tool's argument schema.
@@ -131,6 +126,9 @@ func newCodeExecutionToolFor(
 	}
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
+			if surface == SurfaceMCP {
+				return scriptworker.New(funcs, mc, r.RedactUnit), nil
+			}
 			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
 		},
 		newID: uuid.NewString,
@@ -142,8 +140,9 @@ func newCodeExecutionToolFor(
 
 	funcs, descs := buildToolFuncs(inner, sink, o.newID)
 
-	build := func() (codeRunner, error) { return o.newSandbox(funcs, verbose, maxConcurrency) }
-	runner, err := sandboxRunner(surface, build)
+	// The MCP runner creates a fresh isolated VM on each Run. The research CLI
+	// keeps a single in-process sandbox across invocations.
+	runner, err := o.newSandbox(funcs, verbose, maxConcurrency)
 	if err != nil {
 		return nil, fmt.Errorf("tools: build sandbox: %w", err)
 	}
@@ -167,21 +166,6 @@ func newCodeExecutionToolFor(
 		sandbox: runner,
 		surface: surface,
 	}, nil
-}
-
-func sandboxRunner(surface Surface, build func() (codeRunner, error)) (codeRunner, error) {
-	if surface != SurfaceMCP {
-		return build()
-	}
-
-	return codeRunnerFunc(func(ctx context.Context, code string, timeout time.Duration) (string, error) {
-		runner, err := build()
-		if err != nil {
-			return "", fmt.Errorf("tools: build sandbox: %w", err)
-		}
-
-		return runner.Run(ctx, code, timeout)
-	}), nil
 }
 
 // Info returns the tool's schema.
@@ -229,7 +213,11 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 			audit.MarkFailed(ctx)
 		}
 		if errors.Is(err, sandbox.ErrScript) {
-			audit.MarkReason(ctx, audit.ReasonScriptError)
+			reason := audit.ReasonScriptError
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = audit.ReasonTimeout
+			}
+			audit.MarkReason(ctx, reason)
 			return out, nil
 		}
 

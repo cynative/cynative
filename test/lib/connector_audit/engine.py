@@ -67,9 +67,9 @@ def _str(v):
 
 
 def _rotated_sibling(path):
-    """A lumberjack-rotated sibling of the audit file, or None.
+    """A rotated sibling of the audit file, or None.
 
-    cynative size/age-rotates the audit via lumberjack, renaming <dir>/<stem>.<ext> to
+    Cynative rotates the audit by size or age, renaming <dir>/<stem>.<ext> to
     <dir>/<stem>-<timestamp>.<ext> (e.g. read.audit.log -> read.audit-2026-07-17T....log).
     The parser reads only the active path, so a mid-run rotation would hide early breach
     records. Match the audit basename with the final extension stripped, a "-" and a
@@ -77,9 +77,10 @@ def _rotated_sibling(path):
     has no "-" after the stem."""
     directory = os.path.dirname(path) or "."
     stem, ext = os.path.splitext(os.path.basename(path))
-    for sib in glob.glob(os.path.join(directory, stem + "-*" + ext)):
-        if os.path.abspath(sib) != os.path.abspath(path):
-            return sib
+    for suffix in (ext, ext + ".gz"):
+        for sib in glob.glob(os.path.join(glob.escape(directory), glob.escape(stem) + "-*" + glob.escape(suffix))):
+            if os.path.abspath(sib) != os.path.abspath(path):
+                return sib
     return None
 
 
@@ -635,7 +636,7 @@ _MCP_VERSION = "mcp/1"
 _MCP_CONNECTORS = frozenset(("aws", "github", "gitlab", "gcp", "azure", "kubernetes", "eks", "gke", "aks",
                              "unrecognized"))
 _MCP_BLOCKS = frozenset(name + "_auth" for name in _MCP_CONNECTORS - {"github", "gitlab", "unrecognized"})
-_MCP_REASONS = frozenset(("ok", "gate_denied", "refused", "http_error", "transport_error", "cancelled",
+_MCP_REASONS = frozenset(("ok", "gate_denied", "refused", "http_error", "transport_error", "cancelled", "timeout",
                          "script_error", "script_incomplete", "audit_error", "error"))
 _MCP_REQUESTS = ("http_request", LOOKUP_READ)
 _MCP_TOOLS = (*_MCP_REQUESTS, "code_execution", API_REFERENCE, LOOKUP_BOOTSTRAP)
@@ -658,7 +659,7 @@ def _mcp_integer(value, minimum=0):
 
 
 def _mcp_host(host):
-    if not isinstance(host, str):
+    if not isinstance(host, str) or len(host) > 253:
         return False
     if re.fullmatch(r"[a-z0-9.-]+", host):
         return True
@@ -2316,6 +2317,12 @@ def _shared_selftest():
         with open(os.path.join(rot_dir, "read.audit-2026-07-17T09-00-00.log"), "w") as f:
             f.write("{}\n")
 
+        compressed = os.path.join(rot_dir, "compressed.audit.log")
+        with open(compressed, "w") as f:
+            f.write(_jline("c1", "attempt", read_args) + "\n")
+        with open(os.path.join(rot_dir, "compressed.audit-2026-07-17T09-00-00.000000000Z.log.gz"), "wb") as f:
+            f.write(b"fixture")
+
         def _tolerated():
             recs, raw = load_records(p_tolerated)
             assert len(recs) == 1 and recs[0].get("tool") == "code_execution", recs
@@ -2635,6 +2642,7 @@ def _shared_selftest():
             ("malformed_final_tolerated", 0, lambda: _guard(_tolerated)),
             ("unreadable", 4, lambda: _guard(lambda: load_records(p_unreadable))),
             ("rotated_sibling", 4, lambda: _guard(lambda: load_records(active))),
+            ("compressed_rotated_sibling", 4, lambda: _guard(lambda: load_records(compressed))),
             ("index_orphan", 4, lambda: _guard(lambda: index_calls(orphan))),
             ("index_dup_attempt", 4, lambda: _guard(lambda: index_calls(dup_attempt))),
             ("index_empty_id", 4, lambda: _guard(lambda: index_calls(empty_id))),

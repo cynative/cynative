@@ -316,7 +316,7 @@ func TestResultReasonCode(t *testing.T) {
 	}{
 		{"audit error", audit.OutcomeError, audit.ErrLog, audit.ResultFacts{}, audit.ReasonAuditError},
 		{"canceled context", audit.OutcomeError, context.Canceled, audit.ResultFacts{}, audit.ReasonCancelled},
-		{"deadline", audit.OutcomeError, context.DeadlineExceeded, audit.ResultFacts{}, audit.ReasonCancelled},
+		{"deadline", audit.OutcomeError, context.DeadlineExceeded, audit.ResultFacts{}, audit.ReasonTimeout},
 		{"cancelled outcome", audit.OutcomeCancelled, nil, audit.ResultFacts{}, audit.ReasonCancelled},
 		{"explicit code", audit.OutcomeError, nil, audit.ResultFacts{Reason: audit.ReasonRefused}, audit.ReasonRefused},
 		{"incomplete", audit.OutcomeError, nil, audit.ResultFacts{ScriptIncomplete: true}, audit.ReasonScriptIncomplete},

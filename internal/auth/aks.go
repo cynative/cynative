@@ -18,13 +18,14 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/azure"
 )
 
 const aksProviderName = "aks"
 
 // aksAADServerScope is the fixed Microsoft Entra ID audience for AKS API servers.
 // All AKS clusters use the same first-party application ID.
-const aksAADServerScope = "6dae42f8-4368-4678-94ff-3960e28e3630/.default"
+const aksAADServerScope = azure.AKSScope
 
 // AKSAuthArgs holds AKS-specific authentication arguments.
 type AKSAuthArgs struct {

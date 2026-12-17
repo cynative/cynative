@@ -164,6 +164,10 @@ func TestMCP_AuditProjectionResult(t *testing.T) {
 			audit.ResultFacts{Reason: audit.ReasonTransportError},
 		},
 		{
+			"deadline", "http_request", "error", `{"reason":"timeout"}`,
+			audit.ResultFacts{Reason: audit.ReasonTimeout},
+		},
+		{
 			"cancelled", "http_request", "cancelled", `{"reason":"cancelled"}`,
 			audit.ResultFacts{Reason: audit.ReasonRefused},
 		},
@@ -267,4 +271,20 @@ func logProjection(t *testing.T, project func(audit.Record) audit.Record, rec au
 		t.Fatal(err)
 	}
 	return decoded, lines.String()
+}
+
+func TestMCP_AuditHostLength(t *testing.T) {
+	t.Parallel()
+
+	project := mcpserver.ProjectAudit(func(s string) string { return s })
+	limit := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
+	for host, want := range map[string]string{strings.ToUpper(limit): limit, limit + "c": "unrecognized"} {
+		rec := project(audit.Record{
+			Tool: "http_request", Phase: audit.PhaseAttempt,
+			Arguments: audit.RawArgs(`{"url":"https://` + host + `/"}`),
+		})
+		if !strings.Contains(string(rec.Arguments), `"host":"`+want+`"`) {
+			t.Fatalf("host length %d projected as %s", len(host), rec.Arguments)
+		}
+	}
 }

@@ -41,7 +41,8 @@ type githubCredentialResult struct {
 func githubCredential(
 	ctx context.Context,
 	gate *workgate.Gate,
-	static, lookup func(string) (string, string),
+	static func(string) (string, string),
+	lookup func(context.Context, string) (string, error),
 ) (string, bool, error) {
 	result, err := awaitStartupProbe(ctx, gate, func(ctx context.Context) githubCredentialResult {
 		return runGitHubCredential(ctx, gate, static, lookup)
@@ -56,7 +57,8 @@ func githubCredential(
 func runGitHubCredential(
 	ctx context.Context,
 	gate *workgate.Gate,
-	static, lookup func(string) (string, string),
+	static func(string) (string, string),
+	lookup func(context.Context, string) (string, error),
 ) githubCredentialResult {
 	const host = "github.com"
 	if gate != nil {
@@ -71,7 +73,7 @@ func runGitHubCredential(
 	}
 	defer release()
 
-	token, _ := lookup(host)
+	token, err := lookup(ctx, host)
 
-	return githubCredentialResult{token: token}
+	return githubCredentialResult{token: token, err: err}
 }

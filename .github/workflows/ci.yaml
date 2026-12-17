@@ -70,4 +70,18 @@ jobs:
         env:
           CGO_ENABLED: "1"
         # -v keeps skips visible: the CTRL_BREAK subtest skips without a console.
-        run: go test -race -shuffle=on -count=1 -v ./internal/cli ./internal/mcpserver
+        run: go test -race -shuffle=on -count=1 -v ./internal/cli ./internal/mcpserver ./internal/scriptworker ./internal/auth/credhelper
+
+      # ADC discovery uses APPDATA on Windows. Include the two work gate
+      # fixtures here so a blocked fake transport cannot hang the next build.
+      - name: Test Google ADC on Windows
+        env:
+          CGO_ENABLED: "1"
+        run: >-
+          go test -race -shuffle=on -count=1 -timeout=90s -v
+          -run '^Test(MCP_GoogleADCBoundary|WorkGate_(CachedCredentials|OpaqueHelpers))$' ./internal/auth
+
+      - name: Test audit file locking and rotation on Windows
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -shuffle=on -count=1 -timeout=90s -v -run '^TestAuditConcurrentRotation$' ./internal/audit

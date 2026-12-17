@@ -536,3 +536,22 @@ func testMCPAWSCA(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPAWS_ShadowedProfileCABundle(t *testing.T) {
+	t.Parallel()
+	caPEM, _, _ := testCA(t)
+	env := awsProfileFixture(t, mcpAWSStaticProfile+"ca_bundle = shadowed.pem\n")
+	env.CustomCABundle = "/fixture/ca.pem"
+	opener := &caOpener{files: map[string][]byte{env.CustomCABundle: caPEM}}
+	e := caEgress(t, env, workgate.New(t.Context(), workgate.Config{}), opener, &caTransports{})
+	e = auth.WithAWSFinalLoader(e,
+		func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+			return aws.Config{ConfigSources: []any{
+				env, awsconfig.SharedConfig{Profile: "chosen", CustomCABundle: "new.pem"},
+			}}, nil
+		})
+	if _, err := auth.LoadAWSSDKConfigForTest(t.Context(), e); err != nil ||
+		len(opener.paths) != 1 || opener.paths[0] != env.CustomCABundle {
+		t.Fatalf("shadowed bundle changed selection: paths=%v err=%v", opener.paths, err)
+	}
+}

@@ -3,8 +3,15 @@ package audit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,11 +30,11 @@ func rotateDueByAge(oldest, now time.Time, retention time.Duration) bool {
 
 // retentionFromDays converts a whole-day retention count to a Duration.
 func retentionFromDays(days int) time.Duration {
-	return time.Duration(days) * oneDay
+	return time.Duration(min(days, int(math.MaxInt64/oneDay))) * oneDay
 }
 
 // parseFirstRecordTime extracts the timestamp of the first audit record on a
-// line, used to seed the active file's age anchor at startup. It is best-effort:
+// line, used to check the active file's age under the path lock. It is best-effort:
 // an empty, whitespace-only, malformed, or time-less line yields (zero, false)
 // so a parse problem never forces or blocks a rotation.
 func parseFirstRecordTime(line []byte) (time.Time, bool) {
@@ -44,57 +51,172 @@ func parseFirstRecordTime(line []byte) (time.Time, bool) {
 	return rec.Time, true
 }
 
-// rotatingWriteCloser is the subset of *lumberjack.Logger the age wrapper needs:
-// an [io.WriteCloser] that can also be told to rotate synchronously.
-type rotatingWriteCloser interface {
-	io.Writer
-	io.Closer
-	Rotate() error
+// FileConfig describes the shared log. All writers using the same path should
+// use the same retention and compression settings.
+type FileConfig struct {
+	Path          string
+	MaxSizeMB     int
+	RetentionDays int
+	MaxBackups    int
+	Compress      bool
 }
 
-// ageRotatingWriter wraps a size-rotating writer so the active file is also
-// rotated once its oldest record ages past retention. oldest is the timestamp of
-// the current active file's first record (seeded at Open, re-anchored on the
-// first write after a rotation); a zero oldest means "fresh/empty — anchor on the
-// next successful write".
-type ageRotatingWriter struct {
-	inner     rotatingWriteCloser
-	clock     func() time.Time
-	retention time.Duration
-	oldest    time.Time
+const (
+	bytesPerMB    = 1 << 20
+	defaultSizeMB = 100
+	backupLayout  = "2006-01-02T15-04-05.000000000Z"
+	legacyLayout  = "2006-01-02T15-04-05.000"
+)
+
+var (
+	errOversize = errors.New("audit: record exceeds maximum file size")
+	errFileType = errors.New("audit: expected a regular file")
+)
+
+type fileState struct {
+	size   int64
+	oldest time.Time
 }
 
-// newAgeRotatingWriter builds the wrapper. clock must be non-nil (the shell passes
-// [time.Now]; tests inject a fake) — a nil-clock guard is deliberately omitted so the
-// 100%-coverage gate is not tripped by an unreachable defensive branch.
-func newAgeRotatingWriter(
-	inner rotatingWriteCloser,
-	clock func() time.Time,
-	retention time.Duration,
-	oldest time.Time,
-) *ageRotatingWriter {
-	return &ageRotatingWriter{inner: inner, clock: clock, retention: retention, oldest: oldest}
+type fileOps struct {
+	lock    func(path string) (io.Closer, error)
+	probe   func(path string) (fileState, error)
+	append  func(path string, p []byte) (int, error)
+	list    func(dir string) ([]fs.DirEntry, error)
+	archive func(src, dst string, compress bool) error
+	remove  func(path string) error
 }
 
-// Write rotates the active file first when its oldest record has aged past
-// retention (propagating any rotation error — fail-closed, matching the existing
-// synchronous-rotate contract), then writes the record. The first successful
-// write to a fresh file anchors its age.
-func (w *ageRotatingWriter) Write(p []byte) (int, error) {
-	if rotateDueByAge(w.oldest, w.clock(), w.retention) {
-		if err := w.inner.Rotate(); err != nil {
-			return 0, fmt.Errorf("audit: age rotate: %w", err)
+// A lock on the active file would follow it into the archive. Lock a stable
+// sidecar instead. Never cache file descriptors, byte counts or age anchors
+// between appends because another process can rotate the file at any time.
+type fileWriter struct {
+	mu     sync.Mutex
+	closed bool
+	cfg    FileConfig
+	files  fileOps
+	now    func() time.Time
+}
+
+func (w *fileWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	return nil
+}
+
+func (w *fileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return 0, fs.ErrClosed
+	}
+	return w.commit(p, false)
+}
+
+func (w *fileWriter) commit(p []byte, opening bool) (int, error) {
+	lock, err := w.files.lock(w.cfg.Path + ".lock")
+	if err != nil {
+		return 0, fmt.Errorf("audit: lock: %w", err)
+	}
+	n, err := w.locked(p, opening)
+	return n, errors.Join(err, lock.Close())
+}
+
+func (w *fileWriter) locked(p []byte, opening bool) (int, error) {
+	state, err := w.files.probe(w.cfg.Path)
+	if err != nil {
+		return 0, fmt.Errorf("audit: probe: %w", err)
+	}
+	limit := int64(w.cfg.MaxSizeMB)
+	if limit <= 0 {
+		limit = defaultSizeMB
+	}
+	limit = min(limit, math.MaxInt64/bytesPerMB) * bytesPerMB
+	if int64(len(p)) > limit {
+		return 0, errOversize
+	}
+	now := w.now().UTC()
+	retention := retentionFromDays(w.cfg.RetentionDays)
+	rotate := !opening && (state.size > limit-int64(len(p)) || rotateDueByAge(state.oldest, now, retention))
+	if opening || rotate {
+		if err = w.maintain(now, retention, rotate); err != nil {
+			return 0, fmt.Errorf("audit: rotation: %w", err)
 		}
-		w.oldest = time.Time{}
 	}
-	n, err := w.inner.Write(p)
-	if err == nil && w.oldest.IsZero() {
-		w.oldest = w.clock()
+	if opening {
+		return 0, nil
 	}
-	return n, err
+
+	return w.files.append(w.cfg.Path, p)
 }
 
-// Close closes the underlying writer.
-func (w *ageRotatingWriter) Close() error {
-	return w.inner.Close()
+type backup struct {
+	path string
+	at   time.Time
+}
+
+// maintain runs synchronously inside the append settlement. Errors preserving
+// the old file or pruning expired backups must reach the audit failure latch.
+func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate bool) error {
+	dir, base := filepath.Split(w.cfg.Path)
+	ext := filepath.Ext(base)
+	prefix := strings.TrimSuffix(base, ext) + "-"
+	entries, err := w.files.list(filepath.Dir(w.cfg.Path))
+	if err != nil {
+		return err
+	}
+	var backups []backup
+	for _, entry := range entries {
+		at, ok := backupTime(entry.Name(), prefix, ext)
+		if !ok {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return errFileType
+		}
+		backups = append(backups, backup{filepath.Join(dir, entry.Name()), at})
+	}
+	slices.SortFunc(backups, func(a, b backup) int { return b.at.Compare(a.at) })
+	keep := w.cfg.MaxBackups
+	if rotate {
+		keep--
+		stamp := now
+		if len(backups) > 0 && !stamp.After(backups[0].at) {
+			stamp = backups[0].at.Add(time.Nanosecond)
+		}
+		dst := filepath.Join(dir, prefix+stamp.Format(backupLayout)+ext)
+		if err = w.files.archive(w.cfg.Path, dst, w.cfg.Compress); err != nil {
+			return err
+		}
+	}
+	for i, b := range backups {
+		if w.cfg.MaxBackups > 0 && i >= keep || rotateDueByAge(b.at, now, retention) {
+			if err = w.files.remove(b.path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func backupTime(name, prefix, ext string) (time.Time, bool) {
+	stamp, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	if compressed, gz := strings.CutSuffix(stamp, ext+".gz"); gz {
+		stamp = compressed
+	} else {
+		stamp, ok = strings.CutSuffix(stamp, ext)
+		if !ok {
+			return time.Time{}, false
+		}
+	}
+	if at, err := time.Parse(backupLayout, stamp); err == nil {
+		return at, at.Format(backupLayout) == stamp
+	}
+	// Earlier releases wrote millisecond timestamps in local time.
+	at, err := time.ParseInLocation(legacyLayout, stamp, time.Local)
+	return at, err == nil && at.Format(legacyLayout) == stamp
 }

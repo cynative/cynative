@@ -573,6 +573,28 @@ func TestAssembleCatalogSkipsFailedDoc(t *testing.T) {
 	}
 }
 
+func TestAssembleCatalogExcludesIncompleteService(t *testing.T) {
+	t.Parallel()
+	const root = "https://sqladmin.googleapis.com/"
+	for _, first := range []bool{true, false} {
+		versions := []fetchedDoc{
+			okFetchedDoc("sql", root, "sql.instances.list"),
+			{name: "sql"},
+			okFetchedDoc("alternate", "https://other.googleapis.com/", "sql.instances.describe"),
+			okFetchedDoc("another", "https://alternate.googleapis.com/", "sql.instances.list"),
+			okFetchedDoc("another", root, "sql.instances.get"),
+			okFetchedDoc("compute", "https://compute.googleapis.com/", "compute.instances.list"),
+		}
+		if first {
+			versions[0], versions[1] = versions[1], versions[0]
+		}
+		got, err := assembleCatalog(versions)
+		if err != nil || len(got.Services) != 1 || len(got.Services["compute"].Methods) != 1 {
+			t.Errorf("failed version first = %t, catalog = %+v, err = %v", first, got, err)
+		}
+	}
+}
+
 func TestAssembleCatalogZeroServicesErrors(t *testing.T) {
 	t.Parallel()
 	_, err := assembleCatalog([]fetchedDoc{{name: "a", ok: false}}) //nolint:exhaustruct // failed fetch: name/ok only.

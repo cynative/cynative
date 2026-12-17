@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"math/big"
-	"os"
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -30,7 +29,11 @@ func defaultAWSConfigSources() awsConfigSources {
 }
 
 func openMCPAWSCA(path string) (io.ReadCloser, error) {
-	return os.Open(path)
+	f, err := regularCredentialFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // throwawayAWSCA mints a short-lived self-signed CA whose key is discarded.

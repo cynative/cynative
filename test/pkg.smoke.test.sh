@@ -6,7 +6,7 @@
 # (scripts/release/assert-pkg.sh) cannot: Gatekeeper accepts the package on
 # a current macOS, installer(8) places /usr/local/bin/cynative with a valid
 # receipt, and the installed binary runs and reports exactly the expected
-# version. No LLM or connector coverage by design. No uninstall: the
+# version. Run the offline MCP gate with Python 3 and OpenSSL. No uninstall: the
 # release-pipeline consumer is an ephemeral runner, and macOS ships no pkg
 # uninstaller (a local run leaves /usr/local/bin/cynative and the
 # com.cynative.cynative receipt behind; remove with rm plus pkgutil
@@ -111,6 +111,8 @@ out=$(/usr/local/bin/cynative --version) || fail "cynative --version exited non-
 first_line=$(printf '%s\n' "$out" | head -n 1)
 [ "$first_line" = "cynative $SMOKE_VERSION" ] \
 	|| fail "--version reported '$first_line', expected 'cynative $SMOKE_VERSION'"
+
+sh "$(dirname "$0")/proxy.smoke.test.sh" --mcp-only /usr/local/bin/cynative || fail "installed MCP smoke failed"
 
 printf 'pkg.smoke: OK (%s installed, receipt com.cynative.cynative, cynative %s runs)\n' \
 	"$PKG_PATH" "$SMOKE_VERSION" >&2

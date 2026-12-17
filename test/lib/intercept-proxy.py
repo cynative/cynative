@@ -6,7 +6,8 @@ Usage: intercept-proxy.py <portfile> <logfile> <cert.pem> <key.pem> <authority> 
 Binds 127.0.0.1 on an ephemeral port and writes the port to <portfile>. Accepts
 CONNECT for exactly <authority> (host:port), answers 200, terminates TLS with
 <cert.pem>/<key.pem> and serves a fixed Kubernetes fixture inside the tunnel: the
-"view" ClusterRole and a namespace list whose only namespace is named <marker>.
+"view" ClusterRole, OpenAPI metadata and a namespace list whose only namespace
+is named <marker>. Two parallel namespace reads rendezvous on ?limit=2.
 Every other CONNECT authority is refused with 403 and every other inner request
 gets a 403 Status. Appends one JSON line per event to <logfile>:
   {"event": "connection"}
@@ -21,6 +22,7 @@ loopback-only; no upstream connection is ever made. Stdlib only.
 """
 import http.server
 import json
+from pathlib import Path
 import socketserver
 import ssl
 import sys
@@ -28,6 +30,9 @@ import threading
 
 portfile, logfile, certfile, keyfile, allowed, marker, token = sys.argv[1:8]
 log_lock = threading.Lock()
+reads = threading.Barrier(2, timeout=10)
+api_v1 = Path(__file__).resolve().parents[2] / "internal/auth/k8s/testdata/openapi/api_v1.json"
+openapi = "/openapi/v3/api/v1?hash=" + "A" * 128
 
 
 def log(event):
@@ -85,6 +90,19 @@ class Inner(http.server.BaseHTTPRequestHandler):
         self._record()
         if self.path == "/apis/rbac.authorization.k8s.io/v1/clusterroles/view":
             self._reply(200, CLUSTER_ROLE)
+        elif self.path == "/version":
+            self._reply(200, {"major": "1", "minor": "34", "gitVersion": "v1.34.7"})
+        elif self.path == "/openapi/v3":
+            self._reply(200, {"paths": {"api/v1": {"serverRelativeURL": openapi}}})
+        elif self.path == openapi:
+            self._reply(200, json.loads(api_v1.read_text(encoding="utf-8")))
+        elif self.path == "/api/v1/namespaces?limit=2":
+            try:
+                reads.wait()
+            except threading.BrokenBarrierError:
+                self._reply(503, FORBIDDEN)
+                return
+            self._reply(200, NAMESPACES)
         elif self.path == "/api/v1/namespaces":
             self._reply(200, NAMESPACES)
         else:

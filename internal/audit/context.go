@@ -31,6 +31,7 @@ const (
 	ReasonHTTPError        Reason = "http_error"
 	ReasonTransportError   Reason = "transport_error"
 	ReasonCancelled        Reason = "cancelled"
+	ReasonTimeout          Reason = "timeout"
 	ReasonScriptError      Reason = "script_error"
 	ReasonScriptIncomplete Reason = "script_incomplete"
 	ReasonAuditError       Reason = "audit_error"
@@ -77,12 +78,14 @@ func (f ResultFacts) ReasonCode(outcome string, err error) Reason {
 	switch {
 	case errors.Is(err, ErrLog):
 		return ReasonAuditError
-	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded):
+		return ReasonTimeout
+	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled):
 		return ReasonCancelled
 	}
 	switch f.Reason {
 	case ReasonOK, ReasonGateDenied, ReasonRefused, ReasonHTTPError, ReasonTransportError,
-		ReasonCancelled, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
+		ReasonCancelled, ReasonTimeout, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
 		return f.Reason
 	}
 	switch {

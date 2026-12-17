@@ -110,7 +110,10 @@ func (in Invocation) runAdmitted(ctx context.Context) (Outcome, bool, error) {
 	}
 
 	switch {
-	case errors.Is(stop, context.Canceled), errors.Is(stop, context.DeadlineExceeded):
+	case errors.Is(stop, context.DeadlineExceeded):
+		outcome.Outcome = audit.OutcomeError
+		outcome.Facts.Reason = audit.ReasonTimeout
+	case errors.Is(stop, context.Canceled):
 		outcome.Outcome = audit.OutcomeCancelled
 	case stop != nil:
 		outcome.Outcome = audit.OutcomeError

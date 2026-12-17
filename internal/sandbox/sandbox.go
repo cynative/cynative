@@ -337,6 +337,8 @@ func (s *Sandbox) consoleLog(call sobek.FunctionCall) sobek.Value {
 }
 
 func (s *Sandbox) captureConsole(args []sobek.Value) {
+	start, captured := s.out.Len(), s.captured
+
 	for i, arg := range args {
 		if i > 0 && !s.writeConsoleByte(' ') {
 			return
@@ -360,6 +362,8 @@ func (s *Sandbox) captureConsole(args []sobek.Value) {
 
 			return
 		case errConversionFailed:
+			s.out.Truncate(start)
+			s.captured = captured
 			panic(s.hostError(err.Error()))
 		default:
 			panic(err) // A watchdog interrupt must escape through the VM.

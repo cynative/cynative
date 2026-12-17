@@ -195,10 +195,15 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	}
 	meta := connectorMeta(views, managedClusterRoles(cfg))
 	newID := p.deps.mcpPorts.newID
+	// Bound total simultaneous script processes and their independent inner
+	// call pools. A single-slot operator configuration remains serial.
+	const processSlots = 2
 	server := mcpserver.New(mcpserver.ServerConfig{
-		Root: p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
+		MaxActive: min(processSlots, cfg.SandboxMaxConcurrency),
+		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
 		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
+		OnStop: p.supervisor.Stop,
 	})
 	if !p.supervisor.AttachServer(server) {
 		return workgate.ErrShutdown
@@ -212,7 +217,7 @@ func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Pr
 	var views []ui.ConnectorView
 	providers := p.deps.getProvidersContext(p.root, hc, p.verbose, func(s auth.ConnectorStatus) {
 		views = append(views, statusToView(s))
-		p.diag.Connector(s.Name, s.Available, s.Warn, s.Actionable)
+		p.diag.Connector(s)
 	})
 	return providers, views
 }

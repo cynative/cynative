@@ -57,21 +57,18 @@ func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfi
 // than the preflight read, so a file edited between the two never selects a
 // bundle the charged clients do not trust.
 func checkAWSCASelection(cfg aws.Config, env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) error {
-	var loadedEnv, loadedProfile string
+	var loadedEnv awsconfig.EnvConfig
+	var loadedProfile awsconfig.SharedConfig
 	for _, source := range cfg.ConfigSources {
 		switch s := source.(type) {
 		case awsconfig.EnvConfig:
-			loadedEnv = s.CustomCABundle
+			loadedEnv = s
 		case awsconfig.SharedConfig:
-			loadedProfile = s.CustomCABundle
+			loadedProfile = s
 		}
 	}
 
-	var preflightProfile string
-	if profile != nil {
-		preflightProfile = profile.CustomCABundle
-	}
-	if loadedEnv != env.CustomCABundle || loadedProfile != preflightProfile {
+	if selectedAWSCABundle(loadedEnv, &loadedProfile) != selectedAWSCABundle(env, profile) {
 		return ErrMCPAWSCA
 	}
 

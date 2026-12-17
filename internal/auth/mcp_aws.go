@@ -19,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/smithy-go/logging"
 	"github.com/aws/smithy-go/middleware"
+
+	"github.com/cynative/cynative/internal/workgate"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 var (
 	ErrMCPCredentialHelper = errors.New("cynative mcp: executable credential helpers are unavailable")
 	ErrMCPAWSCA            = errors.New("cynative mcp: the custom AWS CA bundle could not be loaded")
+	errMCPAWSRefresh       = errors.New("cynative mcp: AWS credential refresh failed")
 	errMCPAWSConfig        = errors.New("cynative mcp: AWS configuration could not be loaded")
 )
 
@@ -42,8 +45,8 @@ type awsConfigSources struct {
 	newIMDS func(aws.Config, ...func(*imds.Options)) *imds.Client
 	// openCA opens the selected CA bundle for the preflight read.
 	openCA func(string) (io.ReadCloser, error)
-	// placeholderCA returns a throwaway bundle when none is selected, so the
-	// SDK never opens a CA file itself.
+	// placeholderCA keeps the SDK from opening a CA file or retaining any
+	// operator-provided bundle bytes in its configuration sources.
 	placeholderCA func() ([]byte, error)
 }
 
@@ -132,14 +135,15 @@ func (e *Egress) loadMCPAWS(ctx context.Context, sources awsConfigSources) (aws.
 	if policyErr := validateAWSProfile(env, profile); policyErr != nil {
 		return aws.Config{}, policyErr
 	}
-	caPEM, pool, err := readMCPAWSRoots(sources.openCA, env, profile)
+	_, pool, err := readMCPAWSRoots(sources.openCA, env, profile)
 	if err != nil {
 		return aws.Config{}, err
 	}
-	if caPEM == nil {
-		if caPEM, err = sources.placeholderCA(); err != nil {
-			return aws.Config{}, errMCPAWSConfig
-		}
+	// Only the charged clients need real trust roots. Even a valid bundle can
+	// contain unrelated material that should not live in the SDK's reader.
+	caPEM, err := sources.placeholderCA()
+	if err != nil {
+		return aws.Config{}, errMCPAWSConfig
 	}
 
 	return e.loadCheckedAWS(ctx, sources.load, env, profile, pool, caPEM)
@@ -254,5 +258,19 @@ func (c mcpAWSCredentials) Retrieve(ctx context.Context) (aws.Credentials, error
 		cancel()
 	}
 
-	return c.inner.Retrieve(ctx)
+	creds, err := c.inner.Retrieve(ctx)
+	if err == nil {
+		return creds, nil
+	}
+
+	// SDK errors can contain arbitrary endpoint bodies, TLS certificate
+	// subjects and proxy messages. Preserve only server-owned error classes.
+	for _, reason := range []error{
+		workgate.ErrAuditFailure, workgate.ErrShutdown, context.Canceled, context.DeadlineExceeded,
+	} {
+		if errors.Is(err, reason) {
+			return aws.Credentials{}, reason
+		}
+	}
+	return aws.Credentials{}, errMCPAWSRefresh
 }

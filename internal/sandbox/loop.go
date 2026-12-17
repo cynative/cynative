@@ -152,16 +152,7 @@ func (s *Sandbox) runWorker(
 	// Layer 1 (sandbox-ingress): redact at the source — before the verbose log,
 	// before toJSResult/resolve, and before reject — so a raw secret never
 	// reaches model-authored JS, the verbose writer, or (via transform) the model.
-	clean := s.redact(result, false)
-	if err != nil {
-		err = sanitizedError{msg: s.redact(err.Error(), false)}
-	} else if clean != result && !json.Valid([]byte(clean)) && json.Valid([]byte(result)) {
-		// A withheld envelope must reject the promise. Resolving a string
-		// would silently discard the status and truncation fields.
-		err = sanitizedError{
-			msg: "tool already ran. Result withheld during redaction. Check the outcome before retrying.",
-		}
-	}
+	clean, err := RedactResult(result, err, s.redact)
 
 	settle := func() error {
 		s.inFlight--
@@ -185,6 +176,22 @@ func (s *Sandbox) runWorker(
 	case s.pending <- settle:
 	case <-s.done:
 	}
+}
+
+// RedactResult guards a tool result before it crosses either the worker pipe
+// or the JavaScript boundary. A withheld envelope must reject the promise.
+// Resolving a string would silently discard status and truncation fields.
+func RedactResult(result string, err error, redact func(string, bool) string) (string, error) {
+	if err != nil {
+		return "", sanitizedError{msg: redact(err.Error(), false)}
+	}
+	clean := redact(result, false)
+	if clean != result && !json.Valid([]byte(clean)) && json.Valid([]byte(result)) {
+		return "", sanitizedError{
+			msg: "tool already ran. Result withheld during redaction. Check the outcome before retrying.",
+		}
+	}
+	return clean, nil
 }
 
 // rejectHost records the redacted diagnostic before JavaScript sees the error.

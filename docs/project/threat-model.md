@@ -54,10 +54,14 @@ credentials the operator supplies.
 - **Sandbox resource use** - each run reserves a pending entry before reading
   a tool argument, up to the larger of 64 or the configured tool concurrency.
   Conversion refuses reentry and visits up to 4,096 nodes or enumerated
-  candidates at depth up to 32. Tool argument JSON is limited to 64 KiB.
-  Console and host diagnostics each use the caller's output cap (32 KiB for
-  `code_execution`) plus at most one truncation marker per section. Once
-  console capture reaches its cap, subsequent console values are ignored.
+  candidates at depth up to 32 for tool arguments and console values. Tool
+  argument JSON is limited to 64 KiB. JMESPath queries allow 64 KiB of text
+  and 10 MiB of JSON data with up to 65,536 nodes at the same depth. Console
+  capture counts bytes before redaction. Console and host diagnostics are
+  also clipped separately after redaction (32 KiB each for `code_execution`)
+  plus at most one truncation marker per section. Later redaction of the
+  whole reply can change its size. Once console capture reaches its cap,
+  subsequent console values are ignored.
   Teardown cancels the child worker context before closing the stop channel
   and waiting for workers. A worker checks that context again after taking a
   slot. The watchdog remains armed through result inspection and is joined
@@ -67,10 +71,20 @@ credentials the operator supplies.
   JavaScript operations. Native Go code inside built-ins such as string repeat,
   sorting and regular expressions can outlast the deadline. Enumeration can
   sort and copy a key list or skip many deleted or hidden keys in one step.
-  Scripts can exhaust process memory. In a shared MCP process, native work can
-  hold the active slot beyond the deadline, and memory exhaustion can end the
-  server for every chat. Process isolation would be needed to enforce a hard
-  execution deadline and memory cap.
+  The research CLI runs scripts in process and can run out of memory.
+  MCP puts each script in its own worker and kills it on cancellation or
+  deadline. Linux bounds additional address space and Windows bounds
+  committed memory. Linux and macOS also sample peak RSS. Darwin's kernel
+  limit is advisory. Sampling can lag a rapid allocation. The Go heap
+  target is soft. Allow room for two workers plus parent-side HTTP buffers,
+  connector caches and audit activity. The host can still run out of memory.
+  [Worker limits](../mcp.md#limits)
+- **MCP script isolation** - workers use private pipes and a fresh runtime,
+  with no operator environment or open connector files. The server validates
+  each tool request and owns network I/O and credentials. Sobek exposes no
+  direct network or file APIs. A worker runs under the operator's OS identity.
+  This does not contain a native runtime compromise. The worker can still
+  receive sensitive data in script text or in a permitted response.
 - **Request redirection** - hosts pinned, ports bound, and the resolved IP
   verified before connect. A proxied connection (operator-configured through
   the standard proxy variables, never through a tool argument) dials only the
@@ -139,13 +153,18 @@ credentials the operator supplies.
 - **MCP stop and audit.** Discovery can use credentials before calls are
   admitted. Per-call audit covers admitted calls and their recorded children
   and attributes them to the server process. Startup probes, credential
-  refresh, and other bootstrap have no per-call records. Use a distinct file
-  for each concurrent audit writer to avoid destructive rotation races.
+  refresh, and other bootstrap have no per-call records. CLI and MCP writers
+  on one machine serialize appends and rotation under a sibling file lock.
+  This relies on a private directory, one path per file, a local filesystem
+  with working advisory locks, and cooperating writers. Compression and
+  retention failures propagate through the audit failure latch.
   A shutdown or audit latch stops new work commits. Work already committed
   can still finish remotely. SDK refresh can continue through its independent
-  HTTP deadline, and opaque helper calls can continue inside their own
-  processes. MCP emits bounded, fixed stderr events and discards SDK, Go
-  logger, child-process, and runtime crash output. Its audit projection and
+  HTTP deadline. Credential helpers run under time and output limits.
+  They can make their own network requests. A helper that deliberately
+  detaches from a Unix process group can outlive group cancellation. MCP
+  emits bounded, fixed stderr events and discards SDK, Go logger,
+  child-process, and runtime crash output. Its audit projection and
   stderr omit URL queries, fragments, and userinfo, request bodies, header
   values and caller-supplied header names, script source, `api_reference`
   service, model, and operation, and upstream or result text. The optional

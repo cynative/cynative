@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/cynative/cynative/internal/auth/credhelper"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/workgate"
 )
@@ -95,14 +96,19 @@ func discoverGitLabCred(ctx context.Context, loginHost, apiHost string, gate *wo
 	if lookErr != nil {
 		return decideGlab(loginHost, apiHost, "", false, configExists, nil, nil, nil, glabRedact)
 	}
-	return shellGlabHelper().discover(ctx, gate, glabPath, loginHost, apiHost, configExists)
+	return shellGlabHelper(gate).discover(ctx, gate, glabPath, loginHost, apiHost, configExists)
 }
 
-func shellGlabHelper() *glabHelper {
+func shellGlabHelper(gate *workgate.Gate) *glabHelper {
 	return &glabHelper{
 		lock: make(credentialLock, 1),
 		launch: func(ctx context.Context, path, loginHost, apiHost string) glabOutput {
 			env := glabHelperEnv(os.Environ(), loginHost, apiHost)
+			if gate != nil {
+				env = append(env, "GIT_CEILING_DIRECTORIES="+os.TempDir())
+				stdout, err := credhelper.Run(ctx, credhelper.Command{Path: path, Args: glabHelperArgs(), Env: env})
+				return glabOutput{stdout: stdout, err: err}
+			}
 			stdout, stderr, err := runGlab(ctx, path, glabHelperArgs(), env)
 
 			return glabOutput{stdout: stdout, stderr: stderr, err: err}
@@ -116,11 +122,10 @@ func newTokenSource(p *gitlabProvider, cred glabCredential) oauth2.TokenSource {
 	if !cred.IsOAuth2 {
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cred.AccessToken}) //nolint:exhaustruct // access.
 	}
-	if cred.helper == nil {
-		cred.helper = shellGlabHelper()
-	}
-
 	gate := p.egress.WorkGate()
+	if cred.helper == nil {
+		cred.helper = shellGlabHelper(gate)
+	}
 	source := newGlabHelperSource(glabFetch(cred, gate), time.Now, seedToken(cred))
 	source.lock = cred.helper.lock
 	source.root = gate.Root()

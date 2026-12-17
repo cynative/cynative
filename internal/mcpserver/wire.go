@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"strconv"
 	"unicode/utf8"
 
@@ -159,6 +160,11 @@ func wireID(raw []byte) jsonrpc.ID {
 		return jsonrpc.ID{}
 	}
 	if raw[0] == '"' {
+		// encoding/json replaces unpaired surrogates with U+FFFD. Reject those
+		// IDs before two distinct requests or cancellations can alias.
+		if !jsontext.Value(raw).IsValid() {
+			return jsonrpc.ID{}
+		}
 		id, _ := jsonrpc.MakeID(wireString(raw)) // The SDK accepts all strings.
 		return id
 	}

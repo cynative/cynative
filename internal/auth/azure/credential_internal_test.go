@@ -78,12 +78,16 @@ func TestDeveloperCredentialHoldsTheGate(t *testing.T) {
 	release := sync.OnceFunc(func() { close(finish) })
 	defer release()
 
-	cred := developerCredential{gate: gate, inner: developerTokenFunc(func() azcore.AccessToken {
-		close(started)
-		<-finish
+	cred := developerCredential{
+		gate: gate,
+		lock: make(chan struct{}, 1),
+		inner: developerTokenFunc(func() azcore.AccessToken {
+			close(started)
+			<-finish
 
-		return azcore.AccessToken{Token: "fixture"}
-	})}
+			return azcore.AccessToken{Token: "fixture"}
+		}),
+	}
 	results := make(chan error, 1)
 	go func() {
 		_, err := cred.GetToken(t.Context(), policy.TokenRequestOptions{})

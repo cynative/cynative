@@ -8,9 +8,9 @@
 # the executable bit survived, and the binary runs and reports exactly the
 # expected version. No chmod anywhere: install.sh repairs a wrong mode with
 # chmod +x, so this smoke is the one gate that can catch a non-executable tar
-# member. No LLM or connector coverage by design. The release pipeline runs it
+# member. Then run the offline MCP gate. The release pipeline runs it
 # on the archive's native arch so --version execution is native; needs a POSIX
-# sh, GNU tar, and sha256sum.
+# sh, GNU tar, sha256sum, Python 3 and OpenSSL.
 #
 # Usage: sh test/archive.smoke.test.sh
 #
@@ -82,5 +82,7 @@ set -e
 first_line=$(printf '%s\n' "$out" | head -n 1)
 [ "$first_line" = "cynative $SMOKE_VERSION" ] \
 	|| fail "--version reported '$first_line', expected 'cynative $SMOKE_VERSION'"
+
+sh "$(dirname "$0")/proxy.smoke.test.sh" --mcp-only "$tmp/cynative" || fail "packaged MCP smoke failed"
 
 printf 'archive.smoke: OK (%s extracts, cynative %s runs)\n' "$archive_name" "$SMOKE_VERSION" >&2

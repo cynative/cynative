@@ -159,3 +159,22 @@ func TestArgumentInteger_ExactOrSaturating(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateArguments_UnsupportedKeywords(t *testing.T) {
+	t.Parallel()
+
+	properties := jsonschema.NewProperties()
+	properties.Set("optional", &jsonschema.Schema{Type: "array", Items: &jsonschema.Schema{Minimum: "1"}})
+	for _, s := range []*jsonschema.Schema{
+		{Type: "object", Properties: properties},
+		{Type: "object", Extras: map[string]any{"newAssertion": true}},
+		{Type: "object", OneOf: []*jsonschema.Schema{jsonschema.TrueSchema}},
+		{If: jsonschema.FalseSchema, Then: &jsonschema.Schema{Ref: "#/unsupported"}},
+		{AnyOf: []*jsonschema.Schema{jsonschema.TrueSchema, {Type: "array", UniqueItems: true}}},
+		{Required: []string{"key"}},
+	} {
+		if err := schema.ValidateArguments("{}", s); !errors.Is(err, schema.ErrInvalidArguments) {
+			t.Fatalf("unsupported assertion in %+v returned %v", s, err)
+		}
+	}
+}

@@ -2,79 +2,141 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
-
-	lumberjack "gopkg.in/natefinch/lumberjack.v2"
 )
 
-// FileConfig configures the rotating audit file. It is owned by this package so
-// it need not import internal/config; the composition root maps the config block
-// onto it.
-type FileConfig struct {
-	Path          string
-	MaxSizeMB     int
-	RetentionDays int
-	MaxBackups    int
-	Compress      bool
-}
+const fileMode = 0o600
 
-// Open prepares the rotating audit writer. It creates the parent directory,
-// probes writability (so a bad path fails the run at startup — lumberjack opens
-// lazily on first write), forces the file mode to 0600 (it may hold sensitive
-// arguments, and lumberjack would otherwise inherit a pre-existing wider mode),
-// seeds the age anchor from the first record in the active file, and returns a
-// size-rotating, age-retaining writer.
-//
-// Fail-closed scope: lumberjack's Write surfaces record-write and synchronous
-// rotate (rename+reopen) errors, which propagate to the caller. Retention pruning
-// and compression run asynchronously and their errors are discarded by lumberjack
-// — they are intentionally not fail-closed.
+// Open validates the audit path and applies retention while holding the same
+// lock used for appends. The lock file must remain in place between processes.
 func Open(cfg FileConfig) (io.WriteCloser, error) {
 	dir := filepath.Dir(cfg.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("audit: create dir %q: %w", dir, err)
 	}
-
-	probe, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
+	w := &fileWriter{
+		cfg: cfg, now: time.Now,
+		files: fileOps{
+			lock: lockFile, probe: probeActive, append: appendRecord,
+			list: os.ReadDir, archive: archiveFile, remove: os.Remove,
+		},
+	}
+	if _, err := w.commit(nil, true); err != nil {
 		return nil, fmt.Errorf("audit: open %q: %w", cfg.Path, err)
 	}
-	if cerr := probe.Close(); cerr != nil {
-		return nil, fmt.Errorf("audit: close probe %q: %w", cfg.Path, cerr)
-	}
-	if err = os.Chmod(cfg.Path, 0o600); err != nil {
-		return nil, fmt.Errorf("audit: chmod %q: %w", cfg.Path, err)
-	}
-
-	oldest, _ := parseFirstRecordTime(readFirstLine(cfg.Path))
-	lj := buildLumberjack(cfg)
-	return newAgeRotatingWriter(lj, time.Now, retentionFromDays(cfg.RetentionDays), oldest), nil
+	return w, nil
 }
 
-// buildLumberjack constructs the underlying size-rotating lumberjack writer.
-func buildLumberjack(cfg FileConfig) *lumberjack.Logger {
-	return &lumberjack.Logger{
-		Filename:   cfg.Path,
-		MaxSize:    cfg.MaxSizeMB,
-		MaxAge:     cfg.RetentionDays,
-		MaxBackups: cfg.MaxBackups,
-		LocalTime:  true,
-		Compress:   cfg.Compress,
+func regularOrAbsent(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return errFileType
 	}
-}
-
-// readFirstLine returns the first newline-terminated line of path, or nil when the
-// file is absent or unreadable (best-effort seeding for age-based rotation).
-func readFirstLine(path string) []byte {
-	f, err := os.Open(path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	defer func() { _ = f.Close() }()
-	line, _ := bufio.NewReader(f).ReadBytes('\n')
-	return line
+	return err
+}
+
+func privateFile(path string, flags int) (*os.File, error) {
+	if err := regularOrAbsent(path); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, flags|os.O_CREATE, fileMode)
+	if err != nil {
+		return nil, err
+	}
+	if err = f.Chmod(fileMode); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func lockFile(path string) (io.Closer, error) {
+	f, err := privateFile(path, os.O_RDWR)
+	if err != nil {
+		return nil, err
+	}
+	if err = exclusiveLock(f); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func probeActive(path string) (fileState, error) {
+	f, err := privateFile(path, os.O_RDWR|os.O_APPEND)
+	if err != nil {
+		return fileState{}, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return fileState{}, errors.Join(err, f.Close())
+	}
+	oldest, err := readAnchor(f)
+	return fileState{size: info.Size(), oldest: oldest}, errors.Join(err, f.Close())
+}
+
+func readAnchor(f io.Reader) (time.Time, error) {
+	line, err := bufio.NewReader(f).ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		// The logger writes time first. Avoid re-reading a large result on
+		// every append just to inspect this leading timestamp.
+		first, _, _ := bytes.Cut(line, []byte(","))
+		line = append(line[:len(first)], '}')
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return time.Time{}, err
+	}
+	oldest, _ := parseFirstRecordTime(line)
+	return oldest, nil
+}
+
+func appendRecord(path string, p []byte) (int, error) {
+	f, err := privateFile(path, os.O_WRONLY|os.O_APPEND)
+	if err != nil {
+		return 0, err
+	}
+	n, err := f.Write(p)
+	return n, errors.Join(err, f.Close())
+}
+
+func archiveFile(src, dst string, compress bool) error {
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	if !compress {
+		return nil
+	}
+	return compressBackup(dst)
+}
+
+// Keep the complete plain backup until a complete gzip file has been published.
+// Failed compression leaves the original intact and fails the append.
+func compressBackup(path string) error {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cynative-gzip-*")
+	if err != nil {
+		return errors.Join(err, src.Close())
+	}
+	gz := gzip.NewWriter(tmp)
+	_, copyErr := io.Copy(gz, src)
+	if err = errors.Join(copyErr, gz.Close(), tmp.Sync(), tmp.Close(), src.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if err = os.Rename(tmp.Name(), path+".gz"); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if err = os.Remove(path); err != nil {
+		return errors.Join(err, os.Remove(path+".gz"))
+	}
+	return nil
 }

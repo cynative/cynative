@@ -39,15 +39,30 @@ func (u unavailableOnError) GetToken(
 	return tok, nil
 }
 
-// developerCredential accounts for an SDK acquisition that can start a subprocess.
+// developerCredential serializes access to a developer utility. A queued
+// caller can cancel without paying for a process it never launched.
 type developerCredential struct {
 	inner azcore.TokenCredential
 	gate  *workgate.Gate
+	lock  chan struct{}
 }
 
 func (d developerCredential) GetToken(
 	ctx context.Context, opts policy.TokenRequestOptions,
 ) (azcore.AccessToken, error) {
+	if reason := d.gate.Reason(); reason != nil {
+		return azcore.AccessToken{}, reason
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(d.gate.Root(), cancel)
+	defer stop()
+	select {
+	case d.lock <- struct{}{}:
+		defer func() { <-d.lock }()
+	case <-ctx.Done():
+		return azcore.AccessToken{}, ctx.Err()
+	}
 	release, err := d.gate.Begin(ctx)
 	if err != nil {
 		return azcore.AccessToken{}, err
