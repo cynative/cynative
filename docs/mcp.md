@@ -213,7 +213,7 @@ and the per-call bounds listed below.
 | Azure reference | 120-second lookup deadline, 160 MiB lookup download budget, and at most 8 concurrent downloads. Its Git listing allows 256 MiB, archive inflation 128 MiB, and individual archive entries 1 MiB. |
 | Kubernetes metadata | 120-second targeted lookup deadline. OpenAPI directory reads allow 2 MiB and 20 seconds, documents 10 MiB and 60 seconds, and version reads 64 KiB and 10 seconds. ClusterRole bodies allow 1 MiB. Shared cluster bootstrap times out after 35 seconds and lazy cloud initialization after 90 seconds. |
 | Caches | Connector metadata uses the shared disk cache with a 24-hour default TTL. Each MCP bootstrap cache keeps up to 128 successful entries. The Kubernetes reference cache holds up to 16 entries and 16 MiB total, with an 8 MiB entry limit. |
-| Diagnostics | stderr queues up to 64 fixed event lines and drops overflow. The server reserves up to 100 ms to flush diagnostics at exit. stdout carries protocol only. |
+| Diagnostics | stderr queues up to 64 fixed event lines and drops overflow. The final stop line has its own slot, so a full queue cannot drop it. The server reserves up to 100 ms to flush diagnostics at exit. stdout carries protocol only. |
 
 ## Audit and shutdown
 
@@ -253,8 +253,9 @@ CLI's evidence.
 
 stderr carries fixed connector, connector warning, lifecycle, audit, and verbose call events.
 The server drains SDK, Go logger, and child-process output to discard it,
-including with `--verbose`. For connector and configuration details, run
-`cynative doctor` with the same `--config`.
+including with `--verbose`. A config or proxy setting that cannot be loaded
+prints `config failed` or `egress failed` without the cause. For connector
+and configuration details, run `cynative doctor` with the same `--config`.
 
 Discovery, startup probes, credential refresh, and bootstrap outside a
 targeted lookup do not have per-call records. Busy calls, SDK-level errors,
@@ -275,11 +276,13 @@ Clean stdin EOF or a handled interrupt or termination signal exits with
 status 0 after shutdown. Read errors, short or failed stdout writes, audit
 failures, wire violations, and shutdown deadline expiry exit with status 1.
 The server stops admitting calls, cancels the root context, waits for active
-and detached work, closes the audit sink, and gives the stdout writer up to
-250 ms to drain. Audit open and each append have 5-second deadlines. The
-audit closer waits up to 40 seconds for held records. The 50-second shutdown
+and detached work, closes the audit sink, and gives the session close and
+then the stdout writer up to 250 ms each. A session that does not close in
+that time exits with status 1. Audit open and each append have 5-second
+deadlines. The audit closer waits up to 40 seconds for held records. The 50-second shutdown
 deadline starts at the trigger and runs independently of startup, blocked
 pipes, and cleanup. If an open audit sink has not finished closing when
 the deadline expires, the server attempts to report `audit incomplete` on
-stderr. Runtime crash output is discarded so a stalled diagnostic pipe
-cannot trap the crashing process.
+stderr. Any other expiry without an earlier failure reports
+`shutdown deadline exceeded`. Runtime crash output is discarded so a stalled
+diagnostic pipe cannot trap the crashing process.

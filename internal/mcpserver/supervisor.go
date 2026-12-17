@@ -22,6 +22,12 @@ const (
 	sessionFailedText  = "cynative mcp: session failed"
 )
 
+// Fixed startup failures. Stop reports their text and never the underlying error.
+var (
+	ErrConfig = errors.New("cynative mcp: config failed")
+	ErrEgress = errors.New("cynative mcp: egress failed")
+)
+
 var (
 	errLifecycleFailure = errors.New(sessionFailedText)
 	errAuditState       = errors.New("cynative mcp: invalid audit startup state")
@@ -324,16 +330,18 @@ func (s *Supervisor) finish(expired bool) {
 
 func (s *Supervisor) flushDiagnostics(expired, incomplete bool, reason error) {
 	d := s.cfg.Diagnostics
-	if d == nil || (expired && !incomplete && reason == nil) {
+	if d == nil {
 		return
 	}
 	switch {
 	case incomplete:
 		d.enqueue(AuditIncomplete+"\n", true)
 	case errors.Is(reason, audit.ErrLog):
-		d.enqueue(AuditErrorText+"\n", false)
+		d.enqueue(AuditErrorText+"\n", true)
 	case reason != nil:
-		d.enqueue(lifecycleLine(reason)+"\n", false)
+		d.enqueue(lifecycleLine(reason)+"\n", true)
+	case expired:
+		d.enqueue(ShutdownExpired+"\n", true)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -373,7 +381,7 @@ func lifecycleLine(reason error) string {
 	message := reason.Error()
 	for _, line := range [...]string{
 		invalidFrameText, duplicateIDText, frameLimitText, inboundLimitText, pendingLimitText,
-		outboundLimitText, stdinFailedText, stdoutFailedText,
+		outboundLimitText, stdinFailedText, stdoutFailedText, ErrConfig.Error(), ErrEgress.Error(),
 	} {
 		if message == line {
 			return line

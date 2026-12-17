@@ -31,6 +31,7 @@ func TestMCP_GoogleADCBoundary(t *testing.T) {
 	}{
 		{"file selection", testADCFiles},
 		{"Windows path", testADCWindowsPath},
+		{"relative base directory", testADCRelativeBase},
 		{"ADC file cap", testADCOversizeFile},
 		{"metadata wiring", testMetadataWiring},
 		{"lazy identity", testMetadataLazyIdentity},
@@ -52,7 +53,6 @@ func TestMCP_GoogleADCBoundary(t *testing.T) {
 
 const (
 	adcExplicitPath = "/private/explicit.json"
-	adcHome         = "/private/home"
 	adcFilename     = "application_default_credentials.json"
 	adcProjectPath  = "/computeMetadata/v1/project/project-id"
 	adcEmailPath    = "/computeMetadata/v1/instance/service-accounts/default/email"
@@ -61,6 +61,13 @@ const (
 	adcFlavor       = "Metadata-Flavor"
 	adcTokenJSON    = `{"access_token":"fixture-token","expires_in":3600,"token_type":"Bearer"}`
 )
+
+// adcHome is absolute on the platform running the test. Windows does not count a
+// path without a drive letter as absolute.
+func adcHome() string {
+	home, _ := filepath.Abs("/private/home")
+	return home
+}
 
 type adcFileCase struct {
 	name      string
@@ -73,7 +80,7 @@ type adcFileCase struct {
 }
 
 func testADCFiles(t *testing.T) {
-	wellKnown := filepath.Join(adcHome, ".config", "gcloud", adcFilename)
+	wellKnown := filepath.Join(adcHome(), ".config", "gcloud", adcFilename)
 	for _, tc := range []adcFileCase{
 		{
 			name: "explicit wins", explicit: adcExplicitPath, data: adcJSON("explicit"),
@@ -128,7 +135,8 @@ func assertADCFileSelection(t *testing.T, tc adcFileCase) {
 }
 
 func testADCWindowsPath(t *testing.T) {
-	const appData = `C:\Users\fixture\AppData\Roaming`
+	// IsAbs follows the platform running the test, not the fixture's GOOS.
+	appData := filepath.Join(t.TempDir(), "AppData", "Roaming")
 	want := filepath.Join(appData, "gcloud", adcFilename)
 	var got string
 	e := adcFixture(t, map[string]string{"APPDATA": appData}, func(path string) ([]byte, error) {
@@ -138,6 +146,35 @@ func testADCWindowsPath(t *testing.T) {
 	creds, err := auth.FindGCPADCForTest(t.Context(), auth.WithADCGOOSForTest(e, "windows"))
 	if err != nil || creds.ProjectID != "windows" || got != want {
 		t.Fatalf("ADC path = %q, want %q, err = %v", got, want, err)
+	}
+}
+
+// An empty or relative base directory must not turn the well-known file into one
+// read from the working directory.
+func testADCRelativeBase(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		for _, base := range []string{"", ".", "checkout"} {
+			t.Run(goos+" "+base, func(t *testing.T) {
+				t.Parallel()
+				e := auth.WithADCInputs(
+					auth.NoProxy().WithWorkGate(workgate.New(t.Context(), workgate.Config{})),
+					func(key string) (string, bool) {
+						value, ok := map[string]string{"APPDATA": base}[key]
+						return value, ok
+					},
+					func(path string) ([]byte, error) {
+						t.Errorf("read %q from the working directory", path)
+						return []byte(adcJSON("checkout")), nil
+					}, base,
+					mcpAWSWire(func(*http.Request) (*http.Response, error) {
+						return adcMetadataReply(http.StatusOK, "metadata"), nil
+					}))
+				creds, err := auth.FindGCPADCForTest(t.Context(), auth.WithADCGOOSForTest(e, goos))
+				if err != nil || creds.ProjectID != "metadata" {
+					t.Fatalf("finding metadata credentials returned %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -631,7 +668,7 @@ func adcFixtureWithGate(
 	e *auth.Egress, gate *workgate.Gate, env map[string]string, read func(string) ([]byte, error), wire mcpAWSWire,
 ) *auth.Egress {
 	return auth.WithADCInputs(e.WithWorkGate(gate),
-		func(k string) (string, bool) { v, ok := env[k]; return v, ok }, read, adcHome, wire)
+		func(k string) (string, bool) { v, ok := env[k]; return v, ok }, read, adcHome(), wire)
 }
 
 func rejectADCWire(t *testing.T) mcpAWSWire {

@@ -14,6 +14,7 @@ import (
 const (
 	DiagnosticLines = 64
 	AuditIncomplete = "audit incomplete"
+	ShutdownExpired = "cynative mcp: shutdown deadline exceeded"
 )
 
 // Diagnostics queues only server-written events for the peer.
@@ -128,12 +129,12 @@ func (d *Diagnostics) Flush(ctx context.Context) error {
 	}
 }
 
-func (d *Diagnostics) enqueue(line string, deadlineNotice bool) {
+func (d *Diagnostics) enqueue(line string, final bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	switch {
-	case deadlineNotice:
+	case final:
 		d.notice = line
 	case len(d.queue) < DiagnosticLines:
 		d.queue = append(d.queue, line)
