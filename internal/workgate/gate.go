@@ -65,7 +65,7 @@ type Gate struct {
 	closed   chan struct{}
 	active   int // Committed work, detached workers and pending settlements.
 	drained  chan struct{}
-	pending  int
+	pending  map[*settlement]struct{}
 	settled  chan struct{}
 }
 
@@ -88,6 +88,7 @@ func New(root context.Context, cfg Config) *Gate {
 		clock:        RealClock(),
 		beforeCommit: func() {},
 		closed:       make(chan struct{}),
+		pending:      make(map[*settlement]struct{}),
 	}
 }
 
@@ -117,7 +118,7 @@ func (g *Gate) Begin(ctx context.Context) (func(), error) {
 
 			return nil, err
 		}
-		if g.pending == 0 {
+		if len(g.pending) == 0 {
 			g.acquireLocked()
 			g.mu.Unlock()
 

@@ -75,9 +75,13 @@ type heldLock struct{ *os.File }
 
 // Mark the first successful probe through the same handle that holds
 // the lock. Never overwrite an existing reservation.
-func (l heldLock) claim() error {
+func (l heldLock) claim(check func() error) error {
 	info, err := l.Stat()
 	if err != nil || info.Size() != 0 {
+		return err
+	}
+	// Stat can itself take us past the startup deadline.
+	if err = check(); err != nil {
 		return err
 	}
 	_, err = l.WriteAt([]byte{1}, 0)

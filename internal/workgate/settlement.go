@@ -20,6 +20,28 @@ func (g *Gate) BindAuditLifecycle(clock Clock, notify func()) {
 	}
 }
 
+// AuditFailed lets the writer check the same deadlines that decide settlement
+// before starting more file operations. A timer callback can run late. The
+// settling caller or timer still owns closing the gate and notifying the
+// supervisor. Orderly shutdown alone must not drop admitted result records.
+func (g *Gate) AuditFailed() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if errors.Is(g.reason, ErrAuditFailure) {
+		return true
+	}
+	now := g.clock.Now()
+	for ticket := range g.pending {
+		if !now.Before(ticket.deadline) {
+			return true
+		}
+	}
+	return false
+}
+
 // StartAppend checks admission for an outer attempt and blocks new downstream
 // commits until the append settles. A nil admission denotes already-admitted
 // work, which can still log during orderly shutdown.
@@ -68,10 +90,10 @@ type settlement struct {
 
 func (g *Gate) startSettlementLocked(timeout time.Duration, opening bool) func(error) error {
 	ticket := &settlement{deadline: g.clock.Now().Add(timeout), opening: opening}
-	if g.pending == 0 {
+	if len(g.pending) == 0 {
 		g.settled = make(chan struct{})
 	}
-	g.pending++
+	g.pending[ticket] = struct{}{}
 	g.acquireLocked()
 	ticket.timer = g.clock.AfterFunc(timeout, func() { _ = g.settle(ticket, ErrAuditFailure) })
 
@@ -102,8 +124,8 @@ func (g *Gate) settle(ticket *settlement, err error) error {
 	}
 	ticket.done, ticket.err = true, err
 	ticket.timer.Stop()
-	g.pending--
-	if g.pending == 0 {
+	delete(g.pending, ticket)
+	if len(g.pending) == 0 {
 		close(g.settled)
 	}
 	g.releaseLocked()

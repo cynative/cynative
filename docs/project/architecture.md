@@ -85,11 +85,18 @@ including compression files. A lock on a backup name indicates another
 writer's history and stops maintenance before rotation. An extensionless
 log and its `.gz` sibling would produce overlapping backup names. Both
 use the same startup lock, `<stem>.lock.lock`, before checking the other
-log for a claim or existing records. A successful probe writes a byte
-to the log's own path lock while holding both locks. This preserves the
-claim across rotations and restarts. A failed first probe can leave an
-empty path lock without reserving the backups. Neither lock is unlinked.
-The two waits share one five-second deadline.
+log for a claim, existing records or backups unique to that log.
+A legacy backup with a single `.gz` suffix is ambiguous without a claim
+or active records. The two lock waits share one five-second deadline.
+After a successful probe, the writer marks the log's own path lock with
+one byte while holding both locks. A failed probe can leave an empty
+path lock without reserving the backups. Neither lock is unlinked.
+
+MCP checks pending open and append deadlines against the work gate's
+clock before starting the claim write and at the writer's other failure
+checks. A delayed timer callback cannot extend the deadline. A filesystem
+operation already underway can still finish late. The research CLI has
+only the lock acquisition limit.
 
 With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
 empty `.gz.job` file. The writer keeps both open with the plain backup

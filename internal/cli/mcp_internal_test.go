@@ -550,3 +550,54 @@ func testAuditBackupLimit(t *testing.T, actor string) {
 	}
 	assertCount(capBackups)
 }
+
+// Delay the timer callback and move the settlement clock to the deadline
+// only once the real active file has been created by the probe.
+type probeClock struct {
+	workgate.Clock
+
+	path string
+}
+
+func (c probeClock) Now() time.Time {
+	start := time.Unix(0, 0)
+	if _, err := os.Stat(c.path); err == nil {
+		return start.Add(mcpserver.AuditOpenTimeout)
+	}
+	return start
+}
+
+func (c probeClock) AfterFunc(d time.Duration, f func()) workgate.Timer {
+	if d == mcpserver.AuditOpenTimeout {
+		d = time.Hour
+	}
+	return c.Clock.AfterFunc(d, f)
+}
+
+func TestMCP_ExpiredProbeDoesNotClaimBackupNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit")
+	p := newMCPTestPorts(t)
+	p.d.mcpPorts.clock = probeClock{Clock: workgate.RealClock(), path: path}
+	p.d.loadConfig = func(string) (config.Config, error) {
+		cfg := validCfg()
+		cfg.Audit.Enabled, cfg.Audit.Path = true, path
+		return cfg, nil
+	}
+	if err := awaitMCP(t, p.execute(t, "mcp")); err == nil || !strings.Contains(p.diag.String(), "audit failed") {
+		t.Fatalf("expected audit startup failure, got %v, %q", err, p.diag.String())
+	}
+	for _, name := range []string{path, path + ".lock"} {
+		if info, err := os.Stat(name); err != nil || info.Size() != 0 {
+			t.Fatalf("late probe left an unexpected claim on %q: %v, %v", name, info, err)
+		}
+	}
+	next, err := audit.Open(audit.FileConfig{Path: path + ".gz"})
+	if err != nil {
+		t.Fatalf("sibling blocked by late MCP probe: %v", err)
+	}
+	if err = next.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

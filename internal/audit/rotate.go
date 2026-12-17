@@ -60,8 +60,8 @@ type FileConfig struct {
 	RetentionDays int
 	MaxBackups    int
 	Compress      bool
-	// Failed reports a latched audit failure. Orderly shutdown must still
-	// allow admitted calls to record their results.
+	// Failed reports a latched audit failure or expired settlement. Orderly
+	// shutdown must still allow admitted calls to record their results.
 	Failed func() bool
 	// Interrupted stops the CLI's lock wait without dropping uncontended
 	// result records during a graceful interrupt.
@@ -176,7 +176,7 @@ type archiveJob struct {
 
 type pathLock interface {
 	io.Closer
-	claim() error
+	claim(check func() error) error
 }
 
 type fileOps struct {
@@ -323,10 +323,7 @@ func (w *fileWriter) open() error {
 			if err := probe(); err != nil {
 				return err
 			}
-			if err := w.cfg.check(); err != nil {
-				return err
-			}
-			return lock.claim()
+			return lock.claim(w.cfg.check)
 		})
 	})
 }
@@ -359,19 +356,29 @@ func (w *fileWriter) checkConflict(other string) error {
 		return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
 	}
 	owned, err := w.occupied(w.cfg.Path)
-	if err != nil || owned {
+	if err != nil {
 		return err
 	}
-	// A legacy writer could stop after rotation and leave only the shared
-	// archive name. Neither log can safely adopt that history.
+	// A legacy writer could stop between rotation and recreation. The
+	// extensionless log alone produces plain, unsuffixed backups. Only
+	// its gzip sibling produces doubly suffixed compressed backups.
 	entries, err := w.files.list(filepath.Dir(w.cfg.Path))
 	if err != nil {
 		return err
 	}
 	base := filepath.Base(w.cfg.Path)
-	prefix := strings.ToUpper(strings.TrimSuffix(base, filepath.Ext(base))) + "-"
+	ext := filepath.Ext(base)
+	prefix := strings.ToUpper(strings.TrimSuffix(base, ext)) + "-"
+	otherSuffix := ".GZ.GZ"
+	if ext != "" {
+		otherSuffix = ""
+	}
 	for _, entry := range entries {
-		if _, ok := backupTime(strings.ToUpper(entry.Name()), prefix, ".GZ"); ok {
+		name := strings.ToUpper(entry.Name())
+		if _, ok := backupTime(name, prefix, otherSuffix); ok {
+			return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
+		}
+		if _, ok := backupTime(name, prefix, ".GZ"); ok && !owned {
 			return fmt.Errorf("audit: ambiguous backup owner: %w", fs.ErrInvalid)
 		}
 	}

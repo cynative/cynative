@@ -338,15 +338,18 @@ matching a backup name such as `audit-2026-06-22T12-00-00.000.log`,
 including its `.gz`, `.gz.part` and `.gz.job` variants. An extensionless
 log such as `audit` and a log named `audit.gz` would use the same backup
 names. At startup they share a lock called `audit.lock.lock` and have
-5 seconds in total to acquire both locks. A successful open marks the
-log's own lock to reserve the backup names, even between rotations.
-A failed first probe can leave an empty lock without claiming the names.
-Leave both lock files in place.
+5 seconds in total to acquire both locks. MCP also checks its audit
+startup deadline after probing the log, just before marking the lock.
+The mark on the log's own lock reserves the names across rotations.
+A failed or expired probe can leave an empty lock without claiming
+the names. Leave both lock files in place.
 
-An older installation can leave just a backup such as
-`audit-2026-06-22T12-00-00.000.gz`. If neither log has a claim or active
-records, Cynative cannot tell which log owns that backup and refuses
-both names.
+An older writer can stop between rotation and creation of a new log.
+A plain backup such as `audit-2026-06-22T12-00-00.000` belongs to
+`audit`. A backup ending in `.gz.gz` belongs to `audit.gz`. Each writer
+can reopen its own history. A backup ending in a single `.gz` could
+belong to either log. Without a claim or active records to identify its
+owner, Cynative refuses both names and leaves that backup untouched.
 
 If logs conflict, stop all writers and preserve the entire original
 directory, including both histories, locks and unfinished backups.

@@ -1489,7 +1489,7 @@ func TestSharedFileWriter_ClaimErrors(t *testing.T) {
 					lock: func(path string) (pathLock, error) {
 						return &pathLockMock{
 							CloseFunc: func() error { closed = append(closed, path); return nil },
-							claimFunc: func() error { return fs.ErrInvalid },
+							claimFunc: func(func() error) error { return fs.ErrInvalid },
 						}, nil
 					},
 					stat: func(path string) (fs.FileInfo, error) {
@@ -1513,6 +1513,33 @@ func TestSharedFileWriter_ClaimErrors(t *testing.T) {
 			}
 			if err := w.open(); !errors.Is(err, want) || !slices.Equal(closed, locks) {
 				t.Fatalf("failed at %q: closed %v, error %v", fail, closed, err)
+			}
+		})
+	}
+}
+
+func TestSharedFileWriter_BackupOnlyHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ owner, other, suffix string }{
+		{"audit", "audit.gz", ""},
+		{"audit.gz", "audit", ".gz.gz"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.owner)
+			archive := filepath.Join(dir, "audit-2001-01-02T15-04-05.123"+tc.suffix)
+			if err := os.WriteFile(archive, []byte("history\n"), fileMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".lock", nil, fileMode); err != nil {
+				t.Fatal(err)
+			}
+			assertReservedName(t, dir, tc.other)
+			openTestWriter(t, FileConfig{Path: path})
+			assertReservedName(t, dir, tc.other)
+			if got, err := os.ReadFile(archive); err != nil || string(got) != "history\n" {
+				t.Fatalf("backup-only history changed: %q, %v", got, err)
 			}
 		})
 	}

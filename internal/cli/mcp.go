@@ -173,7 +173,7 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	sink, err := p.supervisor.OpenAudit(p.root, func() (audit.Sink, func() error, error) {
 		return p.deps.mcpPorts.openAudit(cfg, nil, auditSinkOptions{
 			actor: mcpCommandName, diagnostics: io.Discard,
-			auditFailed: func() bool { return errors.Is(p.gate.Reason(), workgate.ErrAuditFailure) },
+			auditFailed: p.gate.AuditFailed,
 			options: []audit.Option{
 				audit.WithAppendSettlement(p.gate.StartAppend, mcpserver.AuditAppendTimeout),
 				audit.WithTextRedactor(p.redactor.Redact),

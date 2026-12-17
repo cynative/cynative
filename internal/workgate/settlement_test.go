@@ -262,3 +262,45 @@ func settlementGate(t *testing.T) (*workgate.Gate, *clock, *int) {
 
 	return g, c, &failures
 }
+
+func TestWorkGate_AuditFailed(t *testing.T) {
+	t.Parallel()
+	var unguarded *workgate.Gate
+	if unguarded.AuditFailed() {
+		t.Fatal("absent gate reported an audit failure")
+	}
+	g, c, failures := settlementGate(t)
+	finish, err := g.StartOpen(settlementTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := <-c.timers
+	if g.AuditFailed() || finish(nil) != nil {
+		t.Fatal("timely open failed")
+	}
+	c.elapse(opened.delay)
+	if g.AuditFailed() {
+		t.Fatal("settled open still has a deadline")
+	}
+
+	first := startAppend(t.Context(), t, g)
+	expiring := <-c.timers
+	c.elapse(time.Second)
+	second := startAppend(t.Context(), t, g)
+	<-c.timers
+	g.Close(workgate.ErrShutdown)
+	c.elapse(expiring.delay - time.Second - time.Nanosecond)
+	if g.AuditFailed() {
+		t.Fatal("orderly shutdown or a future deadline stopped admitted work")
+	}
+	c.elapse(time.Nanosecond)
+	if !g.AuditFailed() || *failures != 0 || !errors.Is(g.Reason(), workgate.ErrShutdown) {
+		t.Fatal("expected expiry before either timer callback or settlement")
+	}
+	if !errors.Is(first(nil), workgate.ErrAuditFailure) || !errors.Is(second(nil), workgate.ErrAuditFailure) {
+		t.Fatal("expiry did not fail both settlements")
+	}
+	if !g.AuditFailed() || *failures != 1 {
+		t.Fatal("audit failure was not latched exactly once")
+	}
+}
