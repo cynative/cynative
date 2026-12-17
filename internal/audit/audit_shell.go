@@ -17,6 +17,15 @@ const fileMode = 0o600
 // Open validates the audit path under the append lock without pruning history.
 // The lock file must remain in place between processes.
 func Open(cfg FileConfig) (io.WriteCloser, error) {
+	if err := validateLogName(filepath.Base(cfg.Path)); err != nil {
+		return nil, err
+	}
+	// Check before creating a lock and again after reserving our own,
+	// so simultaneous first opens cannot both use overlapping backups.
+	conflict := competingLock(cfg.Path)
+	if err := checkCompetingLock(conflict); err != nil {
+		return nil, err
+	}
 	dir := filepath.Dir(cfg.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("audit: create dir %q: %w", dir, err)
@@ -24,24 +33,42 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 	w := &fileWriter{
 		cfg: cfg, now: time.Now,
 		files: fileOps{
-			lock:    lockFile,
-			pause:   time.Sleep,
-			probe:   probeActive,
-			append:  cfg.appendRecord,
-			list:    os.ReadDir,
-			archive: os.Rename,
-			reserve: cfg.reserveBackup,
-			retire:  cfg.retireBackup,
-			remove:  os.Remove,
+			lock:          lockFile,
+			pause:         time.Sleep,
+			probe:         probeActive,
+			append:        cfg.appendRecord,
+			list:          os.ReadDir,
+			archive:       os.Rename,
+			reserve:       cfg.reserveBackup,
+			retire:        cfg.retireBackup,
+			remove:        os.Remove,
+			pendingDelete: archiveDeletePending,
 		},
 	}
 	if err := w.withLock(func() error {
+		if err := checkCompetingLock(conflict); err != nil {
+			return err
+		}
 		_, probeErr := w.files.probe(cfg.Path)
 		return probeErr
 	}); err != nil {
 		return nil, fmt.Errorf("audit: open %q: %w", cfg.Path, err)
 	}
 	return w, nil
+}
+
+func checkCompetingLock(path string) error {
+	if path == "" {
+		return nil
+	}
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("audit: conflicting backup names: %w", os.ErrInvalid)
 }
 
 func regularOrAbsent(path string) error {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -51,8 +52,8 @@ func openArchive(path string, stage bool) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
-// Match the short path threshold in Go's os.OpenFile. Resolve relative
-// paths and separators with filepath.Abs before adding a verbatim prefix.
+// Match the short path threshold in Go's [os.OpenFile]. Resolve relative
+// paths and separators with [filepath.Abs] before adding a verbatim prefix.
 func extendedArchivePath(abs string) string {
 	const shortPathLimit = 248
 	if len(abs) < shortPathLimit || strings.HasPrefix(abs, `\\?\`) || strings.HasPrefix(abs, `\\.\`) ||
@@ -63,4 +64,30 @@ func extendedArchivePath(abs string) string {
 		return `\\?\UNC\` + host
 	}
 	return `\\?\` + abs
+}
+
+// Win32 reports both access denials and a delete pending on the last
+// handle as ERROR_ACCESS_DENIED. Query the native status relative to
+// the directory, leaving the original error intact on any other result.
+func archiveDeletePending(path string) bool {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	name, err := windows.NewNTUnicodeString(filepath.Base(path))
+	if err != nil {
+		return false
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(dir.Fd()), ObjectName: name}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	const flags = windows.FILE_NON_DIRECTORY_FILE | windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT
+	var h windows.Handle
+	err = windows.NtCreateFile(&h, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, &attrs,
+		&windows.IO_STATUS_BLOCK{}, nil, 0, share, windows.FILE_OPEN, flags, 0, 0)
+	if err == nil {
+		_ = windows.CloseHandle(h)
+	}
+	return errors.Is(err, windows.STATUS_DELETE_PENDING)
 }

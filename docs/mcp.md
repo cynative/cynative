@@ -329,7 +329,17 @@ interrupted wait fails the audit operation. Use a private directory, the
 same path and the same rotation settings for all writers. Avoid aliases,
 symlinks, network filesystems and concurrent writers from older versions.
 Sequence numbers are local to a process. Use session and call IDs to group
-records. Set `CYNATIVE_AUDIT_PATH` separately to isolate client histories.
+records. For independent histories, give each client a private directory,
+for example `CYNATIVE_AUDIT_PATH=/home/me/.cynative/client-a/audit.log`.
+
+Leave the lock, timestamped backups and their compression files exclusively
+to the writer. Cynative refuses active log names ending in `.lock` or
+matching a backup name such as `audit-2026-06-22T12-00-00.000.log`,
+including its `.gz`, `.gz.part` and `.gz.job` variants. An extensionless
+log such as `audit` and a log named `audit.gz` would use the same backup
+names, so their locks cannot coexist in one directory. If an existing log
+uses a reserved name or conflicts with another log, stop the writers and
+preserve both histories before choosing separate directories.
 
 **Both the research CLI and MCP keep up to 10 backup generations per path
 on rotation.** Before upgrading, archive any older CLI history you need to
@@ -349,14 +359,15 @@ is pruning that backup, even if the clock changes.
 A rotation, compression or pruning failure stops the writer. An interrupted
 or failed compression can leave temporary files. Leave them in place while
 writers are running. Retention treats the plain backup, gzip copy and
-temporary files as one generation.
+temporary files as one generation. A partial or job file without a
+corresponding backup stays in place for manual recovery.
 
 **Before downgrading**, stop all writers. Older releases ignore `.gz.part`
 and `.gz.job` files. Check for a complete plain or gzip backup for each
 partial file. Remove redundant partial copies and job files according to
 your audit retention policy. If a complete backup is missing, secure the
 partial file for recovery under the same policy. Give each older writer a
-separate audit path.
+separate private audit directory.
 
 To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.
@@ -372,10 +383,11 @@ deadlines, including lock waits. A slow filesystem or another writer
 holding the lock can end the session. A filesystem operation already in
 progress can still finish after the deadline. An append can also reach the
 log before compression fails. Check the log and the target's state before
-retrying a call with side effects. Use separate audit paths if one client's
-lock waits must never affect another. The audit closer waits up to
-40 seconds for held records. The 50-second shutdown deadline starts at the trigger and runs independently of startup, blocked
-pipes, and cleanup. If an open audit sink has not finished closing when
+retrying a call with side effects. Use separate private audit directories
+if one client's lock waits must never affect another. The audit closer
+waits up to 40 seconds for held records. The 50-second shutdown deadline
+starts at the trigger and runs independently of startup, blocked pipes and
+cleanup. If an open audit sink has not finished closing when
 the deadline expires, the server attempts to report `audit incomplete` on
 stderr. Any other expiry without an earlier failure reports
 `shutdown deadline exceeded`. Runtime crash output is discarded so a stalled

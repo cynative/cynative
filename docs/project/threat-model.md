@@ -156,11 +156,14 @@ credentials the operator supplies.
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.
   This relies on a private directory, one path per file, a local filesystem
-  with working advisory locks, and cooperating writers. Optional compression
-  runs outside the lock. The writer checks the backup, partial copy and
-  job file under the lock before publication. Retention marks an active
-  job before removing the partial copy and backup. The mark records a
-  pruning decision within that private directory. Anyone able to modify
+  with working advisory locks, and cooperating writers. Reserve a private
+  directory per independent history. An active log cannot use a lock or
+  timestamped backup name. Retention skips stand-alone partial and job
+  files. Optional compression runs outside the lock. The writer checks the
+  backup, partial copy and job file under the lock before publication.
+  Retention marks an active job before removing the partial copy and
+  backup. The mark records a pruning decision within that private
+  directory. Anyone able to modify
   the files there can interfere with audit or retention. Older releases
   ignore partial copies and job files, so operators must account for them
   before downgrading.

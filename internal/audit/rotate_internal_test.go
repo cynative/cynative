@@ -339,11 +339,9 @@ func testSettlement(t *testing.T, at string) {
 	w := openTestWriter(t, FileConfig{Path: path, RetentionDays: 1, Failed: func() bool { return failed }})
 	switch at {
 	case "busy":
-		lock, err := lockFile(path + ".lock")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = lock.Close() }()
+		// Force contention independently of any inherited descriptors
+		// briefly held by concurrent process tests.
+		w.files.lock = func(string) (io.Closer, error) { return nil, errLockBusy }
 		w.files.pause = func(d time.Duration) {
 			if d != lockRetry {
 				t.Fatal("unexpected retry interval")
@@ -396,16 +394,19 @@ func TestSharedFileWriter_CompressionOverlapsPeer(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testPeerDuringCompression(t, retire)
+			testPeerDuringCompression(t, retire, nil)
 		})
 	}
 }
 
-func testPeerDuringCompression(t *testing.T, retire bool) {
+func testPeerDuringCompression(t *testing.T, retire bool, remove func(string) error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "audit.log")
 	cfg := FileConfig{Path: path, MaxSizeMB: 1, MaxBackups: 1, Compress: true}
 	w, peer := openTestWriter(t, cfg), openTestWriter(t, cfg)
+	if remove != nil {
+		peer.files.remove = remove
+	}
 	// A rotation by the peer in the same millisecond must select a fresh name.
 	now := time.Date(2026, 6, 22, 12, 0, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
@@ -986,17 +987,17 @@ func retireDuringCopy(t *testing.T, peer *fileWriter, src, name string) {
 			case "plain missing before prune":
 				path = src
 			case "marked only":
-				return fs.ErrPermission
+				return fs.ErrInvalid
 			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			return fs.ErrPermission
+			return fs.ErrInvalid
 		}
 	}
 	_, err := peer.Write([]byte("peer\n"))
 	if pause {
-		if !errors.Is(err, fs.ErrPermission) {
+		if !errors.Is(err, fs.ErrInvalid) {
 			t.Fatalf("expected interruption: %v", err)
 		}
 		return
@@ -1106,5 +1107,159 @@ func TestSharedFileWriter_RetirementRecordFailure(t *testing.T) {
 	}
 	if _, err = retirementRecorded(f); !errors.Is(err, fs.ErrClosed) {
 		t.Fatalf("unreadable retirement: %v", err)
+	}
+}
+
+func TestSharedFileWriter_ReservedNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, stamp := range []string{"2001-01-02T15-04-05.123", "2001-01-02T15-04-05.123456789Z"} {
+		for _, ext := range []string{"", ".log", ".gz"} {
+			for _, suffix := range []string{"", ".gz", stagingSuffix, jobSuffix} {
+				assertReservedName(t, dir, "multi.audit-"+stamp+ext+suffix)
+			}
+		}
+	}
+	for _, name := range []string{"a.log.lock", "a.LOCK", "-2001-01-02T15-04-05.123.log.GZ.PART"} {
+		assertReservedName(t, dir, name)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("reserved name created a file: %v, %v", entries, err)
+	}
+	for _, name := range []string{"client-a.log", "client-b.log", "client", "client.logs.gz", "client-2026-01-02.log", ".gz"} {
+		openTestWriter(t, FileConfig{Path: filepath.Join(dir, name)})
+	}
+}
+
+func assertReservedName(t *testing.T, dir, name string) {
+	t.Helper()
+	w, err := Open(FileConfig{Path: filepath.Join(dir, name)})
+	if err == nil {
+		_ = w.Close()
+		t.Fatalf("opened reserved audit path %q", name)
+	}
+	if !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("reserved name %q: %v", name, err)
+	}
+}
+
+func TestSharedFileWriter_UnpairedArtifacts(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"age", "count"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			testUnpairedArtifacts(t, reason)
+		})
+	}
+}
+
+func testUnpairedArtifacts(t *testing.T, reason string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	keep := filepath.Join(dir, "audit-2026-06-21T12-00-00.000.log")
+	stage := filepath.Join(dir, "audit-2026-06-22T01-00-00.000.log.gz.part")
+	record := filepath.Join(dir, "audit-2026-06-22T02-00-00.000.log.gz.job")
+	for _, p := range []string{keep, stage, record} {
+		if err := os.WriteFile(p, []byte("history\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := FileConfig{Path: path, RetentionDays: 1}
+	now := time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC)
+	if reason == "count" {
+		cfg.RetentionDays, cfg.MaxBackups = 30, 2
+		if err := os.WriteFile(path, []byte("rotate\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := openTestWriter(t, cfg)
+	w.now = func() time.Time { return now }
+	if _, err := w.Write([]byte("new\n")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{stage, record}
+	if reason == "count" {
+		want = append(want, keep)
+	} else if _, err := os.Stat(keep); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expired backup was not pruned: %v", err)
+	}
+	for _, p := range want {
+		data, err := os.ReadFile(p)
+		if err != nil || string(data) != "history\n" {
+			t.Fatalf("unexpected retention for %q: %q, %v", p, data, err)
+		}
+	}
+}
+
+func TestSharedFileWriter_DeletePending(t *testing.T) {
+	t.Parallel()
+	const path = "audit-2026-06-22T12-00-00.000.log"
+	const note = path + jobSuffix
+	const stage = path + stagingSuffix
+	b := backup{path: path, files: []string{path, note, stage}}
+	for _, tc := range []struct {
+		name, denied string
+		probes       []string
+	}{
+		{"already removed", "", []string{note, stage, note, path}},
+		{"retire denied", note, []string{note}},
+		{"remove stage denied", stage, []string{note, stage}},
+		{"remove backup denied", path, []string{note, stage, note, path}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var probes []string
+			denied := func(string) error { return fs.ErrPermission }
+			w := &fileWriter{files: fileOps{
+				retire: denied, remove: denied,
+				pendingDelete: func(name string) bool {
+					probes = append(probes, name)
+					return name != tc.denied
+				},
+			}}
+			var want error
+			if tc.denied != "" {
+				want = fs.ErrPermission
+			}
+			if err := w.prune(b); !errors.Is(err, want) || !slices.Equal(probes, tc.probes) {
+				t.Fatalf("probes %v, prune error %v", probes, err)
+			}
+		})
+	}
+}
+
+func TestSharedFileWriter_OverlappingBackups(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{"audit", "audit.gz"}, {"audit.gz", "audit"}} {
+		t.Run(pair[0], func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			first := openTestWriter(t, FileConfig{Path: filepath.Join(dir, pair[0]), RetentionDays: 1})
+			assertReservedName(t, dir, pair[1])
+			if _, err := first.Write([]byte("ok\n")); err != nil {
+				t.Fatal(err)
+			}
+			// The failed open must not reserve the second name.
+			openTestWriter(t, first.cfg)
+		})
+	}
+}
+
+func TestSharedFileWriter_PriorLog(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "audit-2001-01-02T15-04-05.123.log")
+	for _, name := range []string{archive, archive + stagingSuffix, archive + stagingSuffix + ".lock"} {
+		if err := os.WriteFile(name, []byte("history\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := openTestWriter(t, FileConfig{Path: filepath.Join(dir, "audit.log"), RetentionDays: 1})
+	if n, err := w.Write([]byte("new\n")); n != 0 || !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("conflict with a previous log: n=%d, err=%v", n, err)
+	}
+	if data, err := os.ReadFile(archive + stagingSuffix); err != nil || string(data) != "history\n" {
+		t.Fatalf("lost previous log: %q, %v", data, err)
 	}
 }

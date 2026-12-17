@@ -91,6 +91,49 @@ var (
 	errSettlement     = errors.New("audit: settlement failed")
 )
 
+// A writer locks its own path only. Keep active logs out of every writer's
+// lock and rotation names, including archives of extensionless logs. Fold
+// case for filesystems where the same name has multiple spellings.
+func validateLogName(name string) error {
+	name = strings.ToUpper(strings.TrimRight(name, " ."))
+	if strings.HasSuffix(name, ".LOCK") {
+		return fmt.Errorf("audit: reserved lock name: %w", fs.ErrInvalid)
+	}
+	for _, suffix := range []string{"", ".gz", stagingSuffix, jobSuffix} {
+		plain, ok := strings.CutSuffix(name, strings.ToUpper(suffix))
+		if ok && (hasBackupStamp(plain) || hasBackupStamp(strings.TrimSuffix(plain, filepath.Ext(plain)))) {
+			return fmt.Errorf("audit: reserved backup name: %w", fs.ErrInvalid)
+		}
+	}
+	return nil
+}
+
+func hasBackupStamp(stem string) bool {
+	for _, layout := range []string{backupLayout, preciseLayout} {
+		i := len(stem) - len(layout)
+		if i > 0 && stem[i-1] == '-' {
+			if _, ok := backupTime(stem, stem[:i], ""); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// For "audit" the compressed backup and for "audit.gz" the plain backup
+// both use audit-<timestamp>.gz. A persistent lock reserves that stem.
+func competingLock(path string) string {
+	ext := filepath.Ext(path)
+	if ext == "" {
+		return path + ".gz.lock"
+	}
+	stem := strings.TrimSuffix(path, ext)
+	if strings.EqualFold(ext, ".gz") && filepath.Base(path) != ext && filepath.Ext(stem) == "" {
+		return stem + ".lock"
+	}
+	return ""
+}
+
 func (cfg FileConfig) check() error {
 	if cfg.Failed != nil && cfg.Failed() {
 		return errSettlement
@@ -128,15 +171,16 @@ type archiveJob struct {
 }
 
 type fileOps struct {
-	lock    func(path string) (io.Closer, error)
-	pause   func(time.Duration)
-	probe   func(path string) (fileState, error)
-	append  func(path string, p []byte) (int, error)
-	list    func(dir string) ([]fs.DirEntry, error)
-	archive func(src, dst string) error
-	reserve func(path string) (*archiveJob, error)
-	retire  func(path string) error
-	remove  func(path string) error
+	lock          func(path string) (io.Closer, error)
+	pause         func(time.Duration)
+	probe         func(path string) (fileState, error)
+	append        func(path string, p []byte) (int, error)
+	list          func(dir string) ([]fs.DirEntry, error)
+	archive       func(src, dst string) error
+	reserve       func(path string) (*archiveJob, error)
+	retire        func(path string) error
+	remove        func(path string) error
+	pendingDelete func(path string) bool
 }
 
 // A lock on the active file would follow it into the archive. Lock a stable
@@ -336,11 +380,16 @@ func (w *fileWriter) backups() ([]backup, error) {
 	var backups []backup
 	group := make(map[string]int)
 	for _, entry := range entries {
-		name := entry.Name()
+		// A lock left by a previous writer identifies a separate audit
+		// history even when its basename looks like one of our backups.
+		name, locked := strings.CutSuffix(entry.Name(), ".lock")
 		plain := archiveBase(name, ext)
 		at, ok := backupTime(plain, prefix, ext)
 		if !ok {
 			continue
+		}
+		if locked {
+			return nil, fmt.Errorf("audit: backup name reserved by another log: %w", fs.ErrInvalid)
 		}
 		if !entry.Type().IsRegular() {
 			return nil, errFileType
@@ -384,15 +433,27 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 		}
 		rotated = backup{path: dst, at: stamp}
 	}
-	for i, b := range backups {
-		overCount := rotate && w.cfg.MaxBackups > 0 && i >= w.cfg.MaxBackups-1
+	return rotated, w.pruneBackups(backups, now, retention, rotate)
+}
+
+func (w *fileWriter) pruneBackups(backups []backup, now time.Time, retention time.Duration, rotate bool) error {
+	// A stage or job is created after the plain backup and removed before
+	// it. A standalone artifact reserves the timestamp but is no proof of
+	// ownership. Neither prune it nor charge it against actual backups.
+	count := 0
+	for _, b := range backups {
+		if !slices.Contains(b.files, b.path) && !slices.Contains(b.files, b.path+".gz") {
+			continue
+		}
+		count++
+		overCount := rotate && w.cfg.MaxBackups > 0 && count >= w.cfg.MaxBackups
 		if overCount || rotateDueByAge(b.at, now, retention) {
-			if err = w.prune(b); err != nil {
-				return rotated, err
+			if err := w.prune(b); err != nil {
+				return err
 			}
 		}
 	}
-	return rotated, nil
+	return nil
 }
 
 func (w *fileWriter) prune(b backup) error {
@@ -404,7 +465,8 @@ func (w *fileWriter) prune(b backup) error {
 		if err := w.cfg.check(); err != nil {
 			return err
 		}
-		if err := w.files.retire(b.path + jobSuffix); err != nil {
+		note := b.path + jobSuffix
+		if err := w.files.retire(note); err != nil && !w.deletionPending(note, err) {
 			return err
 		}
 	}
@@ -414,11 +476,18 @@ func (w *fileWriter) prune(b backup) error {
 		if err := w.cfg.check(); err != nil {
 			return err
 		}
-		if err := w.files.remove(path); err != nil {
+		if err := w.files.remove(path); err != nil && !w.deletionPending(path, err) {
 			return err
 		}
 	}
 	return nil
+}
+
+// A previous prune can leave a visible name until the compressor closes
+// its handle on Windows. Check each denied operation independently. A
+// pending job says nothing about the status of the other two files.
+func (w *fileWriter) deletionPending(path string, err error) bool {
+	return errors.Is(err, fs.ErrPermission) && w.files.pendingDelete(path)
 }
 
 // The retirement record, stage and completed copies form one generation. The

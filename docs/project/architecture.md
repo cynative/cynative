@@ -80,13 +80,20 @@ waits for call settlement and reaps the process before releasing the slot.
 CLI and MCP audit writers lock a persistent sibling of the log around
 appends, rotation and retention. Each lock wait has a five-second limit.
 Both writers keep up to 10 backup generations on rotation. Backups stay
-plain by default.
+plain by default. Each log reserves its lock and timestamped backup names,
+including compression files. A lock on a backup name indicates another
+writer's history and stops maintenance before rotation. An extensionless
+log and its `.gz` sibling would produce overlapping backup names. Each
+checks for the other's lock before and after claiming its own.
 
 With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
 empty `.gz.job` file. The writer keeps both open with the plain backup
 while it compresses outside the lock. A peer pruning that generation
 marks the job with one byte under the lock before removing the partial
-file, job and plain backup in that order.
+file, job and plain backup in that order. On Windows a pruned file can
+remain visible until the last handle closes. When a later prune encounters
+an access denial, it checks the native status of that individual name.
+Only `STATUS_DELETE_PENDING` confirms the earlier removal.
 
 On reacquiring the lock, the compressor reads the mark through its original
 handle. The mark survives removal of the name and belongs to that job even
