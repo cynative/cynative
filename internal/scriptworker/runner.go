@@ -45,12 +45,29 @@ func New(tools map[string]sandbox.ToolFunc, concurrency int, redact func(string,
 func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (string, error) {
 	deadline, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
-	child, kill := context.WithCancel(deadline)
+	reply, err := r.runWorker(deadline, code, timeout)
+	switch {
+	case errors.Is(deadline.Err(), context.DeadlineExceeded):
+		timedOut := fmt.Errorf("%w: %w", sandbox.ErrScript, context.DeadlineExceeded)
+		return fmt.Sprintf("[execution timed out after %s]", timeout), timedOut
+	case ctx.Err() != nil:
+		return "[execution cancelled]", sandbox.ErrScript
+	case err != nil:
+		return workerFailure, sandbox.ErrScript
+	case reply.kind == failed:
+		return reply.text, sandbox.ErrScript
+	default:
+		return reply.text, nil
+	}
+}
+
+func (r *Runner) runWorker(ctx context.Context, code string, timeout time.Duration) (frame, error) {
+	child, kill := context.WithCancel(ctx)
 	defer kill()
 
 	p, err := r.launch(child)
 	if err != nil {
-		return workerFailure, sandbox.ErrScript
+		return frame{}, err
 	}
 	calls, cancelCalls := context.WithCancel(child)
 	s := session{runner: r, ctx: calls, kill: kill, proc: p, slots: make(chan struct{}, r.concurrency)}
@@ -62,19 +79,7 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	s.work.Wait()
 	_ = p.in.Close()
 	waitErr := p.wait()
-	switch {
-	case errors.Is(deadline.Err(), context.DeadlineExceeded):
-		timedOut := fmt.Errorf("%w: %w", sandbox.ErrScript, context.DeadlineExceeded)
-		return fmt.Sprintf("[execution timed out after %s]", timeout), timedOut
-	case ctx.Err() != nil:
-		return "[execution cancelled]", sandbox.ErrScript
-	case exchangeErr != nil || waitErr != nil || child.Err() != nil:
-		return workerFailure, sandbox.ErrScript
-	case reply.kind == failed:
-		return reply.text, sandbox.ErrScript
-	default:
-		return reply.text, nil
-	}
+	return reply, errors.Join(exchangeErr, waitErr, child.Err())
 }
 
 type session struct {

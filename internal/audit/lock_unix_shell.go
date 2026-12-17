@@ -11,10 +11,13 @@ import (
 
 // Closing this descriptor releases its lock, including after process death.
 func exclusiveLock(f *os.File) error {
-	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX)
-		if !errors.Is(err, unix.EINTR) {
-			return err
-		}
+	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EINTR) {
+		return errLockBusy
 	}
+	return err
+}
+
+func openArchive(path string) (*os.File, error) {
+	return os.Open(path)
 }

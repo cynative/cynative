@@ -111,12 +111,16 @@ func openAuditSinkShell(
 		return nil, func() error { return nil }, nil
 	}
 
+	// The history belongs to the file. Both entry points must enforce the
+	// same cap when an operator points them at the same path.
+	const auditBackupLimit = 10
 	w, err := audit.Open(audit.FileConfig{
 		Path:          cfg.Audit.Path,
 		MaxSizeMB:     cfg.Audit.MaxSizeMB,
 		RetentionDays: cfg.Audit.RetentionDays,
 		Compress:      cfg.Audit.Compress,
-		MaxBackups:    settings.maxBackups,
+		MaxBackups:    auditBackupLimit,
+		Failed:        settings.auditFailed,
 	})
 	if err != nil {
 		return nil, nil, err // runResearch wraps with "open audit log:".

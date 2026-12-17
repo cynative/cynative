@@ -78,4 +78,8 @@ Only the server invokes connectors or writes audit records. The parent owns
 the hard deadline and cancels outstanding calls if the worker exits. It
 waits for call settlement and reaps the process before releasing the slot.
 CLI and MCP audit writers lock a persistent sibling of the log around
-appends, rotation and retention.
+appends, rotation and retention. Both keep up to 10 backup generations on
+rotation. A writer compresses a completed backup outside the lock and
+checks its identity under the lock before publishing it. If a peer has
+already pruned it, the writer checks the retention policy before accepting
+its absence.

@@ -322,17 +322,27 @@ committed. If audit cannot open, the server does not start serving.
 
 CLI and MCP processes can share the same regular file on a local filesystem.
 The default is `~/.cynative/audit.log`. Each writer locks a persistent sibling
-named `audit.log.lock` while it checks size and age, rotates, compresses,
-prunes and appends. Leave the lock in place. Use a private directory, the
+named `audit.log.lock` while it checks size and age, rotates, prunes and
+appends. Leave the lock in place. Use a private directory, the
 same path and the same rotation settings for all writers. Avoid aliases,
 symlinks, network filesystems and concurrent writers from older versions.
 Sequence numbers are local to a process. Use session and call IDs to group
 records. Set `CYNATIVE_AUDIT_PATH` separately to isolate client histories.
 
-Backup names carry UTC timestamps. A failed rotation, compression or prune
-stops the writer. MCP retains up to 10 rotated backups per audit path,
-subject to the configured retention window. To disable
-recording, set `audit.enabled: false` in config or
+**Both the research CLI and MCP keep up to 10 backup generations per path
+on rotation.** Before upgrading, archive any older CLI history you need to
+keep beyond that count. Opening the log leaves the backups alone. The first
+append and each rotation also prune backups older than `audit.retention_days`.
+An unreadable first timestamp in a nonempty active file causes the next
+append to preserve that file as a backup and start a new log.
+
+Backup names use UTC with millisecond precision, in the format earlier
+releases recognize. Compression runs outside the lock. The writer takes
+the lock again before publishing a gzip file. An interrupted compression
+can leave a plain backup or both copies of one generation. A rotation,
+compression or pruning failure stops the writer.
+
+To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.
 
 Clean stdin EOF or a handled interrupt or termination signal exits with
@@ -342,8 +352,10 @@ The server stops admitting calls, cancels the root context, waits for active
 and detached work, closes the audit sink, and gives the session close and
 then the stdout writer up to 250 ms each. A session that does not close in
 that time exits with status 1. Audit open and each append have 5-second
-deadlines. The audit closer waits up to 40 seconds for held records. The 50-second shutdown
-deadline starts at the trigger and runs independently of startup, blocked
+deadlines, including lock waits. A slow filesystem or another writer
+holding the lock can end the session. A filesystem operation already in
+progress can still finish after the deadline. The audit closer waits up to
+40 seconds for held records. The 50-second shutdown deadline starts at the trigger and runs independently of startup, blocked
 pipes, and cleanup. If an open audit sink has not finished closing when
 the deadline expires, the server attempts to report `audit incomplete` on
 stderr. Any other expiry without an earlier failure reports

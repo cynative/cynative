@@ -29,6 +29,7 @@ VERSIONS = (STATELESS, CURRENT, "2025-06-18", "2025-03-26", "2024-11-05")
 CLIENT = {"name": "cynative-release-check", "version": "1"}
 TOOLS = {"http_request", "code_execution", "api_reference"}
 SPIN = "while (true) {}"
+BUSY = "cynative mcp: busy, retry shortly"
 PRIVATE = "cynative-redaction-probe"
 
 
@@ -143,9 +144,9 @@ class Session:
         self.child.stdin.flush()
         return request.get("id")
 
-    def receive(self, request_id):
+    def receive(self, request_id, timeout=None):
         try:
-            line = self.lines.get(timeout=self.timeout)
+            line = self.lines.get(timeout=self.timeout if timeout is None else timeout)
         except Empty as err:
             raise Failure("no response for request %d" % request_id) from err
         require(line, "premature end of MCP stream")
@@ -192,10 +193,21 @@ class Session:
     def script(self, code, **kwargs):
         return self.submit("code_execution", dict(code=code, **kwargs))
 
-    def healthy(self):
+    def healthy(self, wait_for_slot=False):
         marker = "fresh-worker-ready"
-        reply = self.result(self.script('console.log("%s", typeof globalThis.fixture)' % marker))
-        require(marker in reply and "undefined" in reply, "worker state leaked or recovery failed")
+        code = 'console.log("%s", typeof globalThis.fixture)' % marker
+        deadline = time.monotonic() + (10 if wait_for_slot else self.timeout)
+        while time.monotonic() < deadline:
+            request_id = self.script(code)
+            result = self.receive(request_id, timeout=max(0, deadline - time.monotonic()))
+            reply = "".join(block["text"] for block in result["content"])
+            if wait_for_slot and result.get("isError") is True and reply == BUSY:
+                time.sleep(0.1)
+                continue
+            require(result.get("isError", False) is False and marker in reply and "undefined" in reply,
+                    "worker state leaked or recovery failed")
+            return
+        raise Failure("cancelled calls did not release an admission slot")
 
 
 def protocols(exe, metadata):
@@ -281,12 +293,13 @@ def check_pressure(first, second, completed, audit):
     pending = [first.script(SPIN), first.script(SPIN)]
     wait_for(lambda: completed("attempt") == 2, "two active requests")
     busy = first.result(first.script('console.log("busy")'), error=True)
-    require("busy, retry shortly" in busy, "server did not enforce capacity")
+    require(busy == BUSY, "server did not enforce capacity")
     second.healthy()
     for request_id in pending:
         first.send("notifications/cancelled", {"requestId": request_id}, notify=True)
     wait_for(lambda: completed("result") == 3, "both cancellations to settle")
-    first.healthy()
+    # Results reach the audit before the admission slots are released.
+    first.healthy(wait_for_slot=True)
     rows = audit_rows(audit)
     require(reasons(rows).count("cancelled") == 2 and len(rows) == 4
             and len({r["session_id"] for r in rows}) == 2, "bad concurrent audit or cancellation")

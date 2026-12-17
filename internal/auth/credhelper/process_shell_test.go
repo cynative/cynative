@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,11 +59,15 @@ func TestCredentialChild(t *testing.T) {
 			os.Exit(1)
 		}
 	case "descendant":
-		if err := os.WriteFile(marker, []byte("ready"), 0o600); err != nil {
+		pid := []byte(strconv.Itoa(os.Getpid()))
+		if err := os.WriteFile(marker+".pid", pid, 0o600); err != nil {
 			os.Exit(1)
 		}
-		time.Sleep(2 * time.Second)
-		_ = os.WriteFile(marker+".survived", []byte("unexpected"), 0o600)
+		if err := os.Rename(marker+".pid", marker); err != nil {
+			os.Exit(1)
+		}
+		// Outlive both test deadlines unless the process tree is stopped.
+		time.Sleep(time.Minute)
 	}
 }
 
@@ -116,6 +123,8 @@ func TestCancellationKillsDescendant(t *testing.T) {
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
 		}
 		select {
 		case err := <-done:
@@ -123,15 +132,71 @@ func TestCancellationKillsDescendant(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil || pid <= 0 {
+		t.Fatal("invalid descendant PID")
+	}
+	// On Windows this acquires the process handle before cancellation.
+	descendant, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = descendant.Release() }()
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if err = <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop: %v", err)
 	}
-	// Check after the child's scheduled write, independent of pipe lifetime.
-	time.Sleep(2100 * time.Millisecond)
-	if _, err := os.Stat(marker + ".survived"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("descendant survived: %v", err)
+	requireDescendantExit(t, descendant)
+}
+
+func requireDescendantExit(t *testing.T, p *os.Process) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if runtime.GOOS == "windows" {
+		wait := make(chan error, 1)
+		go func() { _, err := p.Wait(); wait <- err }()
+		select {
+		case err := <-wait:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("descendant handle did not signal exit")
+		}
+		return
 	}
+	// Unix only lets the parent wait. A stopped process still answers signal
+	// zero. An orphaned Linux zombie has exited but may await reaping by PID 1.
+	for ctx.Err() == nil {
+		err := p.Signal(syscall.Signal(0))
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "linux" && isZombie(p.Pid) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("descendant still running after helper cancellation")
+}
+
+func isZombie(pid int) bool {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	// The executable name inside parentheses can itself contain parentheses.
+	stat := string(data)
+	end := strings.LastIndexByte(stat, ')')
+	return end >= 0 && strings.HasPrefix(stat[end+1:], " Z ")
 }
 
 func TestSignedOutHelper(t *testing.T) {

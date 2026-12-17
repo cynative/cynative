@@ -110,6 +110,8 @@ func TestRunner_Stops(t *testing.T) {
 		want string
 	}{
 		{"start", workerFailure},
+		{"start timeout", "[execution timed out after 0s]"},
+		{"start cancel", "[execution cancelled]"},
 		{"exit", workerFailure},
 		{"init write", workerFailure},
 		{"cancel", "[execution cancelled]"},
@@ -121,16 +123,16 @@ func TestRunner_Stops(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			timeout := time.Second
-			if test.name == "timeout" {
+			if strings.HasSuffix(test.name, "timeout") {
 				timeout = 0
 			}
 			var waited bool
 			r.launch = func(context.Context) (*process, error) {
-				if test.name == "start" {
-					return nil, io.ErrClosedPipe
-				}
-				if test.name == "cancel" {
+				if strings.HasSuffix(test.name, "cancel") {
 					cancel()
+				}
+				if strings.HasPrefix(test.name, "start") {
+					return nil, io.ErrClosedPipe
 				}
 				in := discardWriter{io.Discard}
 				if test.name == "init write" {
@@ -144,8 +146,9 @@ func TestRunner_Stops(t *testing.T) {
 				}, nil
 			}
 			got, err := r.Run(ctx, "1", timeout)
-			if !errors.Is(err, sandbox.ErrScript) || got != test.want || waited != (test.name != "start") ||
-				errors.Is(err, context.DeadlineExceeded) != (test.name == "timeout") {
+			if !errors.Is(err, sandbox.ErrScript) || got != test.want ||
+				waited == strings.HasPrefix(test.name, "start") ||
+				errors.Is(err, context.DeadlineExceeded) != (timeout == 0) {
 				t.Fatalf("reply %q, err=%v, reaped=%v", got, err, waited)
 			}
 		})

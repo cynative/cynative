@@ -23,3 +23,9 @@ func limitMemory() error {
 	go watchResidentMemory(int64(limit)) //nolint:gosec // limit is clamped to memoryLimit above.
 	return nil
 }
+
+func residentPeak() (int64, error) {
+	var usage unix.Rusage
+	err := unix.Getrusage(unix.RUSAGE_SELF, &usage)
+	return usage.Maxrss, err
+}

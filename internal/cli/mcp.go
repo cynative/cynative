@@ -19,10 +19,7 @@ import (
 	"github.com/cynative/cynative/internal/workgate"
 )
 
-const (
-	mcpCommandName  = "mcp"
-	mcpAuditBackups = 10
-)
+const mcpCommandName = "mcp"
 
 type mcpStreams struct {
 	In               io.Reader
@@ -34,7 +31,7 @@ type mcpStreams struct {
 type auditSinkOptions struct {
 	actor       string
 	diagnostics io.Writer
-	maxBackups  int
+	auditFailed func() bool
 	options     []audit.Option
 }
 
@@ -174,7 +171,8 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	providers, views := p.discover(cfg, egress)
 	sink, err := p.supervisor.OpenAudit(p.root, func() (audit.Sink, func() error, error) {
 		return p.deps.mcpPorts.openAudit(cfg, nil, auditSinkOptions{
-			actor: mcpCommandName, diagnostics: io.Discard, maxBackups: mcpAuditBackups,
+			actor: mcpCommandName, diagnostics: io.Discard,
+			auditFailed: func() bool { return errors.Is(p.gate.Reason(), workgate.ErrAuditFailure) },
 			options: []audit.Option{
 				audit.WithAppendSettlement(p.gate.StartAppend, mcpserver.AuditAppendTimeout),
 				audit.WithTextRedactor(p.redactor.Redact),

@@ -14,8 +14,8 @@ import (
 
 const fileMode = 0o600
 
-// Open validates the audit path and applies retention while holding the same
-// lock used for appends. The lock file must remain in place between processes.
+// Open validates the audit path under the append lock without pruning history.
+// The lock file must remain in place between processes.
 func Open(cfg FileConfig) (io.WriteCloser, error) {
 	dir := filepath.Dir(cfg.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -24,11 +24,14 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 	w := &fileWriter{
 		cfg: cfg, now: time.Now,
 		files: fileOps{
-			lock: lockFile, probe: probeActive, append: appendRecord,
-			list: os.ReadDir, archive: archiveFile, remove: os.Remove,
+			lock: lockFile, pause: time.Sleep, probe: probeActive, append: cfg.appendRecord,
+			list: os.ReadDir, archive: os.Rename, compress: cfg.compressBackup, remove: os.Remove,
 		},
 	}
-	if _, err := w.commit(nil, true); err != nil {
+	if err := w.withLock(func() error {
+		_, probeErr := w.files.probe(cfg.Path)
+		return probeErr
+	}); err != nil {
 		return nil, fmt.Errorf("audit: open %q: %w", cfg.Path, err)
 	}
 	return w, nil
@@ -97,46 +100,90 @@ func readAnchor(f io.Reader) (time.Time, error) {
 	return oldest, nil
 }
 
-func appendRecord(path string, p []byte) (int, error) {
+func (cfg FileConfig) appendRecord(path string, p []byte) (int, error) {
 	f, err := privateFile(path, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return 0, err
+	}
+	if err = cfg.check(); err != nil {
+		return 0, errors.Join(err, f.Close())
 	}
 	n, err := f.Write(p)
 	return n, errors.Join(err, f.Close())
 }
 
-func archiveFile(src, dst string, compress bool) error {
-	if err := os.Rename(src, dst); err != nil {
-		return err
+// Compress without the shared lock. A peer can retire the plain archive
+// while the copy runs. Report a missing source separately so the writer
+// can check retention without discarding an I/O or cleanup error.
+func (cfg FileConfig) compressBackup(path string, locked exclusive) (bool, error) {
+	src, err := openArchive(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
 	}
-	if !compress {
-		return nil
-	}
-	return compressBackup(dst)
-}
-
-// Keep the complete plain backup until a complete gzip file has been published.
-// Failed compression leaves the original intact and fails the append.
-func compressBackup(path string) error {
-	src, err := os.Open(path)
 	if err != nil {
-		return err
+		return false, err
+	}
+	info, err := src.Stat()
+	if err != nil {
+		return false, errors.Join(err, src.Close())
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cynative-gzip-*")
 	if err != nil {
-		return errors.Join(err, src.Close())
+		return false, errors.Join(err, src.Close())
 	}
+	return cfg.finishBackup(path, info, src, tmp, locked)
+}
+
+func (cfg FileConfig) finishBackup(path string, info os.FileInfo, src, tmp *os.File, locked exclusive) (bool, error) {
 	gz := gzip.NewWriter(tmp)
-	_, copyErr := io.Copy(gz, src)
-	if err = errors.Join(copyErr, gz.Close(), tmp.Sync(), tmp.Close(), src.Close()); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+	_, copyErr := io.Copy(gz, compressionSource{reader: src, cfg: cfg})
+	err := errors.Join(copyErr, gz.Close(), tmp.Sync(), tmp.Close(), src.Close())
+	var missing bool
+	if err == nil {
+		err = locked(func() error {
+			var publishErr error
+			missing, publishErr = cfg.publishBackup(path, tmp.Name(), info)
+			return publishErr
+		})
 	}
-	if err = os.Rename(tmp.Name(), path+".gz"); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+	if missing || err != nil {
+		return missing, errors.Join(err, removeTemp(tmp.Name()))
 	}
-	if err = os.Remove(path); err != nil {
-		return errors.Join(err, os.Remove(path+".gz"))
+	return false, nil
+}
+
+func removeTemp(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	return nil
+	return err
+}
+
+func (cfg FileConfig) publishBackup(path, tmp string, original os.FileInfo) (bool, error) {
+	current, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !os.SameFile(original, current) {
+		return false, errFileType
+	}
+	if err = cfg.check(); err != nil {
+		return false, err
+	}
+	if err = os.Rename(tmp, path+".gz"); err != nil {
+		return false, err
+	}
+	// A failure here leaves both complete copies as one generation.
+	return false, cfg.removePlain(path)
+}
+
+func (cfg FileConfig) removePlain(path string) error {
+	if err := cfg.check(); err != nil {
+		return err
+	}
+	return os.Remove(path)
 }

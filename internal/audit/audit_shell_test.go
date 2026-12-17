@@ -144,10 +144,14 @@ func TestAuditWriterProcess(t *testing.T) {
 	t.Parallel()
 
 	args := flag.Args()
-	if len(args) != 4 || args[0] != "audit-writer" {
+	if len(args) != 5 || args[0] != "audit-writer" {
 		return
 	}
 	path, actor := args[1], args[2]
+	stamp, err := time.Parse(time.RFC3339Nano, args[4])
+	if err != nil {
+		t.Fatal(err)
+	}
 	w, err := audit.Open(audit.FileConfig{
 		Path: path, MaxSizeMB: 1, MaxBackups: 10, RetentionDays: 30,
 		Compress: args[3] == "true",
@@ -160,7 +164,7 @@ func TestAuditWriterProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range processRecords {
-		line, encodeErr := json.Marshal(writerRecord(actor, i))
+		line, encodeErr := json.Marshal(writerRecord(actor, i, stamp))
 		if encodeErr != nil {
 			t.Fatal(encodeErr)
 		}
@@ -173,10 +177,10 @@ func TestAuditWriterProcess(t *testing.T) {
 	}
 }
 
-func writerRecord(actor string, i int) audit.Record {
+func writerRecord(actor string, i int, stamp time.Time) audit.Record {
 	outer := actor + "-" + strconv.Itoa(i/groupSize)
 	rec := audit.Record{
-		Seq: uint64(i + 1), Actor: actor, CallID: outer, Phase: audit.PhaseAttempt,
+		Time: stamp, Seq: uint64(i + 1), Actor: actor, CallID: outer, Phase: audit.PhaseAttempt,
 		Result: strings.Repeat(actor[:1], recordBytes),
 	}
 	if i%groupSize == 1 || i%groupSize == 2 {
@@ -196,7 +200,8 @@ func TestAuditConcurrentRotation(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "multi.audit.log")
 			actors := []string{"cli", "mcp1", "mcp2"}
-			startAuditWriters(t, path, actors, compress)
+			stamp := time.Now().UTC()
+			startAuditWriters(t, path, actors, compress, stamp)
 			backups, err := filepath.Glob(filepath.Join(filepath.Dir(path), "multi.audit-*.log*"))
 			if err != nil || len(backups) != 5 {
 				t.Fatalf("expected 5 rotations, got %d: %v", len(backups), err)
@@ -206,9 +211,9 @@ func TestAuditConcurrentRotation(t *testing.T) {
 				if strings.HasSuffix(backup, ".gz") != compress {
 					t.Fatalf("compression mismatch: %s", backup)
 				}
-				checkAuditFile(t, backup, next)
+				checkAuditFile(t, backup, next, stamp)
 			}
-			checkAuditFile(t, path, next)
+			checkAuditFile(t, path, next, stamp)
 			for _, actor := range actors {
 				if next[actor] != processRecords {
 					t.Fatalf("%s: got %d records", actor, next[actor])
@@ -218,7 +223,7 @@ func TestAuditConcurrentRotation(t *testing.T) {
 	}
 }
 
-func startAuditWriters(t *testing.T, path string, actors []string, compress bool) {
+func startAuditWriters(t *testing.T, path string, actors []string, compress bool, stamp time.Time) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -230,7 +235,7 @@ func startAuditWriters(t *testing.T, path string, actors []string, compress bool
 	var writers []*exec.Cmd
 	for _, actor := range actors {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAuditWriterProcess$", "--",
-			"audit-writer", path, actor, strconv.FormatBool(compress))
+			"audit-writer", path, actor, strconv.FormatBool(compress), stamp.Format(time.RFC3339Nano))
 		cmd.Stdin, cmd.Stderr = read, os.Stderr
 		out, pipeErr := cmd.StdoutPipe()
 		if pipeErr != nil {
@@ -254,7 +259,7 @@ func startAuditWriters(t *testing.T, path string, actors []string, compress bool
 	}
 }
 
-func checkAuditFile(t *testing.T, path string, next map[string]int) {
+func checkAuditFile(t *testing.T, path string, next map[string]int, stamp time.Time) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -281,10 +286,50 @@ func checkAuditFile(t *testing.T, path string, next map[string]int) {
 		if err = json.Unmarshal(line, &rec); err != nil || rec.Actor == "" {
 			t.Fatalf("broken record in %s: %v", path, err)
 		}
-		expected, marshalErr := json.Marshal(writerRecord(rec.Actor, next[rec.Actor]))
+		expected, marshalErr := json.Marshal(writerRecord(rec.Actor, next[rec.Actor], stamp))
 		if marshalErr != nil || !bytes.Equal(expected, line) {
 			t.Fatalf("%s record %d corrupt, missing or duplicated", rec.Actor, rec.Seq)
 		}
 		next[rec.Actor]++
+	}
+}
+
+func TestOpen_UndatedFileRotatesOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	const broken = "{\n"
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w, err := audit.Open(audit.FileConfig{Path: path, RetentionDays: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := audit.New(w)
+		if err = l.Log(audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archives, err := filepath.Glob(filepath.Join(dir, "audit-*.log"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("archives=%v err=%v", archives, err)
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(archives[0]), "audit-"), ".log")
+	// The rollback writer parses the entire suffix at millisecond precision.
+	if _, err = time.Parse("2006-01-02T15-04-05.000", stamp); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(archives[0])
+	if err != nil || string(old) != broken {
+		t.Fatalf("original not preserved: %v", err)
+	}
+	active, err := os.ReadFile(path)
+	if err != nil || bytes.Count(active, []byte("\n")) != 2 {
+		t.Fatalf("valid records lost: %v", err)
 	}
 }

@@ -156,8 +156,11 @@ credentials the operator supplies.
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.
   This relies on a private directory, one path per file, a local filesystem
-  with working advisory locks, and cooperating writers. Compression and
-  retention failures propagate through the audit failure latch.
+  with working advisory locks, and cooperating writers. Compression runs
+  outside the lock. Publication checks the archive's identity under the lock.
+  Compression and retention failures propagate through the audit failure
+  latch. Writers recheck the latch during lock waits and before committing
+  changes. Filesystem calls already in progress can still complete.
   A shutdown or audit latch stops new work commits. Work already committed
   can still finish remotely. SDK refresh can continue through its independent
   HTTP deadline. Credential helpers run under time and output limits.
