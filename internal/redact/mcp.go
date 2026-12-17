@@ -164,6 +164,15 @@ func normalizeEscapes(s, drop string, nested bool) (string, []int) {
 	return string(data), starts
 }
 
+// A path escape cannot create a word boundary before //. Still recognize
+// nested schemes and assignments even when their colon or equals sign is encoded.
+func signedURLPrefix(raw, before string, starts []int, inPath bool) string {
+	if inPath && !strings.HasSuffix(before, ":") && !strings.HasSuffix(before, "=") {
+		return raw[:sourceOffset(starts, len(before))]
+	}
+	return before
+}
+
 // A bare hostname can appear in prose or a query. Inside a URL path,
 // only a new authority can introduce another signed host.
 func (r *Redactor) signedBounds(raw, s string, starts []int) (int, int) {
@@ -173,9 +182,12 @@ func (r *Redactor) signedBounds(raw, s string, starts []int) (int, int) {
 		case '/', '\\':
 			end := len(s) - len(strings.TrimLeft(s[at:], "/\\"))
 			inPath = inURL
-			if startsURL(s[:at], s[at:end]) {
+			if startsURL(signedURLPrefix(raw, s[:at], starts, inPath), s[at:end]) {
 				inURL, inPath = true, false
-				encodedURL = raw[sourceOffset(starts, at)] == '%'
+				// A wrapper can escape just the colon or either slash.
+				first := sourceOffset(starts, max(0, at-1))
+				last := sourceOffset(starts, end-1)
+				encodedURL = strings.Contains(raw[first:last+1], "%")
 			}
 			at = end
 			continue

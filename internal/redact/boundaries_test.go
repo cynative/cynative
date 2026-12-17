@@ -221,8 +221,10 @@ func TestSignedHostInPath(t *testing.T) {
 	const suffix = "codeload.github.com/r"
 	const hidden = " [redacted Location data]"
 	for _, r := range []*redact.Redactor{redact.NewSignedText(auth.IsSignedRedirectHost), redact.NewMCP(auth.IsSignedRedirectHost)} {
-		for _, segment := range []string{"repo;", "repo+", "repo~", "repo!", "repo%3B", "repo@", "repo%3F", "repo%23"} {
-			for _, gap := range []string{"", "/", "//", "/nested;"} {
+		for _, segment := range []string{
+			"repo;", "repo+", "repo~", "repo!", "repo%3B", "repo@", "repo%3F", "repo%23", "repo%20", "repo%28",
+		} {
+			for _, gap := range []string{"", "/", "//", "/nested;", "%2F/", "/%2F"} {
 				link := host + segment + gap + suffix + "?cursor=keep"
 				assertRedaction(t, r.Redact, link, link)
 			}
@@ -232,11 +234,14 @@ func TestSignedHostInPath(t *testing.T) {
 			assertRedaction(t, r.Redact, link, link)
 		}
 		assertRedaction(t, r.Redact, `http:\\`+suffix+"?ticket=demo", `http:\\`+suffix+hidden)
-		encoded := "https%3A%2F%2Fother.example%2Frepo%3Fnext%3Dcodeload.github.com%2Fr"
-		assertRedaction(t, r.Redact, encoded+"%3Fticket%3Ddemo", encoded+hidden)
+		for _, scheme := range []string{"https%3A%2F%2F", "https%3A//", "https:%2F/", "https:/%2F"} {
+			encoded := scheme + "other.example%2Frepo%3Fnext%3Dcodeload.github.com%2Fr"
+			assertRedaction(t, r.Redact, encoded+"%3Fticket%3Ddemo", encoded+hidden)
+		}
 		for _, prefix := range []string{
 			"repo;https://", "repo;/https:/", "repo;/https://", "repo;/https%3A%2F%2F", ";url=//", "?next=//",
 			"repo%3Fhttps://", "repo%23next=//", "repo%3F?next=", "repo%23#next=",
+			"repo%20https%3A/%2F", "repo%20next%3D%2F%2F", "repo](//",
 		} {
 			link := host + prefix + suffix
 			assertRedaction(t, r.Redact, link+"?ticket=demo", link+hidden)

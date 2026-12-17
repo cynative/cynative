@@ -384,7 +384,7 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 				`"nextLink":"https://other.example/codeload.github.com/items?cursor=keep",`+
 				`"archiveLink":"https://other.example/repo;/codeload.github.com/items?cursor=keep",`+
 				`"segmentLink":"https://other.example/repo;codeload.github.com/items?cursor=keep",`+
-				`"escapedLink":"https://other.example/repo%%3F/codeload.github.com/items?cursor=keep",`+
+				`"escapedLink":"https://other.example/repo%%3F/part%%20%%2F/codeload.github.com/items?cursor=keep",`+
 				`"command":["sh","-c","app -'-'password private-command","--"],`+
 				`"run":"app --password='${{ secrets.DB_PASSWORD }}' keep",`+
 				`"mixed":"app --password=${{ x }}private-suffix keep",`+
@@ -416,7 +416,7 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 			page.nextLink === "https://other.example/codeload.github.com/items?cursor=keep",
 			page.archiveLink === "https://other.example/repo;/codeload.github.com/items?cursor=keep",
 			page.segmentLink === "https://other.example/repo;codeload.github.com/items?cursor=keep",
-			page.escapedLink === "https://other.example/repo%%3F/codeload.github.com/items?cursor=keep",
+			page.escapedLink === "https://other.example/repo%%3F/part%%20%%2F/codeload.github.com/items?cursor=keep",
 			page.command[2] === "app -'-'password [REDACTED:credential-field]",
 			page.run === "app --password='${{ secrets.DB_PASSWORD }}' keep",
 			page.mixed === "app --password=[REDACTED:credential-field] keep");
