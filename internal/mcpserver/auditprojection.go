@@ -15,6 +15,7 @@ import (
 const (
 	projectionVersion = "mcp/1"
 	maxAuditPathBytes = 512
+	maxAuditHostBytes = 253 // the longest DNS name, RFC 1035 section 2.3.4
 	unrecognized      = "unrecognized"
 	other             = "other"
 	httpRequest       = "http_request"
@@ -232,7 +233,7 @@ func hostCode(host string) string {
 		if err != nil || !ip.Is6() || ip.Zone() != "" {
 			return unrecognized
 		}
-	} else if host == "" || strings.ContainsFunc(host, func(r rune) bool {
+	} else if host == "" || len(host) > maxAuditHostBytes || strings.ContainsFunc(host, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '.'
 	}) {
 		return unrecognized

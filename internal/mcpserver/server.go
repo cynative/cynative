@@ -273,7 +273,9 @@ func (s *Server) latchAuditFailure(err error) {
 			return
 		}
 	}
-	// Any other error escaping Invoke represents a sink or child audit failure.
+	// An audit failure, or any error that is not shutdown or cancellation, latches here so later calls
+	// fail closed. A production audit failure also closes the work gate, which stops the server through
+	// the supervisor; an unexpected error only latches, and the process keeps serving refusals.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.auditFailed = true

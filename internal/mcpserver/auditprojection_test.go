@@ -143,6 +143,29 @@ func TestMCP_AuditProjectionPathBound(t *testing.T) {
 	}
 }
 
+func TestMCP_AuditProjectionHostBound(t *testing.T) {
+	t.Parallel()
+	limit := strings.Repeat("A", 249) + ".com"
+	for _, tc := range []struct{ name, host, want string }{
+		{"at limit", limit, strings.ToLower(limit)},
+		{"over limit", "A" + limit, "unrecognized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			project := mcpserver.ProjectAudit(redact.NewMCP(auth.IsSignedRedirectHost).Redact)
+			rec, _ := logProjection(t, project, audit.Record{
+				Tool: "http_request", Phase: audit.PhaseAttempt,
+				Arguments: audit.RawArgs(`{"url":"https://` + tc.host + `/a"}`),
+			})
+			want := `{"projection":"mcp/1","connector":"unrecognized","method":"other","scheme":"https","host":"` +
+				tc.want + `","path":"/a","header_count":0,"body_present":false}`
+			if string(rec.Arguments) != want {
+				t.Fatalf("host bound = %s, want %s", rec.Arguments, want)
+			}
+		})
+	}
+}
+
 func TestMCP_AuditProjectionResult(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

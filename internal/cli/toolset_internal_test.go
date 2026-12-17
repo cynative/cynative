@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"slices"
 	"strings"
@@ -82,6 +83,59 @@ func TestToolSet_SharedFactories(t *testing.T) {
 	out, err := raw[1].Run(t.Context(), `{"code":"console.log(typeof http_request, typeof api_reference)"}`)
 	if out != "function undefined\n" || err != nil {
 		t.Errorf("raw sandbox = %q, %v", out, err)
+	}
+}
+
+// TestToolSet_MCPSchemaKeywords fails when an MCP tool schema uses a keyword that
+// schema.ValidateArguments does not enforce, so a constraint never silently goes unchecked.
+func TestToolSet_MCPSchemaKeywords(t *testing.T) {
+	t.Parallel()
+	raw, err := testDeps().buildRawToolSet(
+		nil, nil, validCfg(), io.Discard, nil, tools.SurfaceMCP, redact.NewMCP(auth.IsSignedRedirectHost),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range raw {
+		data, marshalErr := json.Marshal(tool.Info().Params)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		var node any
+		if unmarshalErr := json.Unmarshal(data, &node); unmarshalErr != nil {
+			t.Fatal(unmarshalErr)
+		}
+		checkSchemaKeywords(t, tool.Info().Name, "$", node)
+	}
+}
+
+// checkSchemaKeywords reports every keyword in node, and in its subschemas, that
+// is neither enforced by schema.ValidateArguments nor a pure annotation.
+func checkSchemaKeywords(t *testing.T, tool, path string, node any) {
+	t.Helper()
+	obj, ok := node.(map[string]any)
+	if !ok {
+		return // A boolean schema has no keywords.
+	}
+	for key, child := range obj {
+		switch key {
+		case "$schema", "$id", "title", "description", "required", "enum", "const", "type",
+			"minLength", "maxLength", "pattern":
+		case "properties":
+			props, _ := child.(map[string]any)
+			for name, prop := range props {
+				checkSchemaKeywords(t, tool, path+".properties."+name, prop)
+			}
+		case "allOf", "anyOf":
+			subs, _ := child.([]any)
+			for _, sub := range subs {
+				checkSchemaKeywords(t, tool, path+"."+key, sub)
+			}
+		case "items", "additionalProperties", "if", "then", "else":
+			checkSchemaKeywords(t, tool, path+"."+key, child)
+		default:
+			t.Errorf("%s: %s uses %q, which ValidateArguments ignores", tool, path, key)
+		}
 	}
 }
 

@@ -229,7 +229,8 @@ children carry their parent's call ID on both records.
 The projection records the tool and outcome, a recognized connector, and the
 fixed names of any supplied connector argument blocks. HTTP requests record the
 method, scheme, lowercased ASCII host, optional numeric port, path, header
-count, and whether a body was supplied. The path goes through the MCP text
+count, and whether a body was supplied. A host longer than 253 bytes, the
+longest DNS name, is recorded as `unrecognized`. The path goes through the MCP text
 redactor and is limited to 512 bytes on a UTF-8 boundary with a truncation flag.
 Host-written lookup reads also record the fixed `Accept` header name. An
 unparseable request records only the projection version and `malformed: true`.
@@ -254,7 +255,8 @@ CLI's evidence.
 stderr carries fixed connector, connector warning, lifecycle, audit, and verbose call events.
 The server drains SDK, Go logger, and child-process output to discard it,
 including with `--verbose`. A config or proxy setting that cannot be loaded
-prints `config failed` or `egress failed` without the cause. For connector
+prints `config failed` or `egress failed` without the cause. An unknown flag
+or an extra argument prints only `session failed` and exits with status 1. For connector
 and configuration details, run `cynative doctor` with the same `--config`.
 
 Discovery, startup probes, credential refresh, and bootstrap outside a
