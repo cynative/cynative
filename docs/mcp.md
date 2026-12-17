@@ -363,8 +363,17 @@ directory and start a fresh one with a name such as `audit.log`.
 on rotation.** Before upgrading, archive any older CLI history you need to
 keep beyond that count. Opening the log leaves the backups alone. The first
 append and each rotation also prune backups older than `audit.retention_days`.
-An unreadable first timestamp in a nonempty active file causes the next
-append to preserve that file as a backup and start a new log.
+With age retention enabled, an unreadable first timestamp in a nonempty
+active file causes the next append to preserve the file as a backup.
+
+A short write or a stopped process can leave the last record unfinished.
+Before appending, each writer checks that a nonempty log ends in a newline.
+If the newline is missing, the writer rotates the whole file, including
+the unfinished bytes, and starts the new record in a fresh log. This also
+applies with age retention disabled. The backup can contain an incomplete
+last line and follows the usual compression and retention settings.
+Preserve a copy before investigating a failed write. If the final byte
+cannot be read or the file cannot be rotated, the writer fails the audit.
 
 Backup names use UTC with millisecond precision, in the format earlier
 releases recognize. Backups stay plain by default (`audit.compress: false`).

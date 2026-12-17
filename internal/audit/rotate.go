@@ -157,8 +157,23 @@ func (s compressionSource) Read(p []byte) (int, error) {
 }
 
 type fileState struct {
-	size   int64
-	oldest time.Time
+	size         int64
+	oldest       time.Time
+	unterminated bool
+}
+
+// The logger emits a single line ending in LF. A short write or process
+// exit can leave any prefix of it, even a whole object without its LF.
+// Inspect the last byte under the same lock as the next append.
+func unfinishedLine(r io.ReaderAt, size int64) (bool, error) {
+	if size == 0 {
+		return false, nil
+	}
+	var last [1]byte
+	if _, err := r.ReadAt(last[:], size-1); err != nil {
+		return false, fmt.Errorf("audit: read final byte: %w", err)
+	}
+	return last[0] != '\n', nil
 }
 
 // The job holds the source, stage and retirement record open until the
@@ -442,7 +457,10 @@ func (w *fileWriter) locked(p []byte) (int, backup, error) {
 	// A nonempty file with no usable first timestamp would otherwise
 	// disable age rotation for every future writer. Preserve it once.
 	unknown := state.size > 0 && state.oldest.IsZero() && retention > 0
-	rotate := state.size > limit-int64(len(p)) || unknown || rotateDueByAge(state.oldest, now, retention)
+	// Preserve a short append intact. Never join another writer's record
+	// to it, even if age-based retention is disabled.
+	rotate := state.unterminated || state.size > limit-int64(len(p)) || unknown ||
+		rotateDueByAge(state.oldest, now, retention)
 	if rotate || !w.started && retention > 0 {
 		rotated, err = w.maintain(now, retention, rotate)
 		if err != nil {

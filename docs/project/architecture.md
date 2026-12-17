@@ -98,6 +98,12 @@ checks. A delayed timer callback cannot extend the deadline. A filesystem
 operation already underway can still finish late. The research CLI has
 only the lock acquisition limit.
 
+Every append probes the final byte of a nonempty log under its path lock.
+If an earlier append stopped before the line feed, the writer rotates the
+entire file before starting a new record. The backup retains the unfinished
+bytes and any complete records. Failure to read the byte or to isolate the
+file fails the append.
+
 With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
 empty `.gz.job` file. The writer keeps both open with the plain backup
 while it compresses outside the lock. A peer pruning that generation

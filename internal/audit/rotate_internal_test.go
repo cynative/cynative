@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -116,6 +117,7 @@ func TestSharedFileWriter(t *testing.T) {
 		{"disabled", fileState{oldest: now.Add(-oneDay)}, 0, false},
 		{"unknown age", fileState{size: 2}, 1, true},
 		{"unknown age disabled", fileState{size: 2}, 0, false},
+		{"partial record", fileState{size: 2, oldest: now, unterminated: true}, 0, true},
 		{"exact fit", fileState{size: size - 2, oldest: now}, 1, false},
 		{"size", fileState{size: size - 1, oldest: now}, 1, true},
 	} {
@@ -1542,5 +1544,95 @@ func TestSharedFileWriter_BackupOnlyHistory(t *testing.T) {
 				t.Fatalf("backup-only history changed: %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestSharedFileWriter_PartialAppend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		days        int
+		gzip        bool
+		newlineOnly bool
+	}{
+		{"partial JSON", 30, false, false},
+		{"partial JSON with gzip", 0, true, false},
+		{"missing newline", 0, false, true},
+		{"missing newline with gzip", 30, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testPartialAppend(t, tc.days, tc.gzip, tc.newlineOnly)
+		})
+	}
+}
+
+func testPartialAppend(t *testing.T, days int, compress, missingNewline bool) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := FileConfig{Path: filepath.Join(dir, "audit.log"), RetentionDays: days, Compress: compress}
+	peer, broken := openTestWriter(t, cfg), openTestWriter(t, cfg)
+	logger := New(peer, WithActor("mcp"))
+	if err := logger.Log(Record{CallID: "earlier", Phase: PhaseAttempt}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Leave a short second line after a recent, valid timestamp. The
+	// already running peer must check the boundary again on each append.
+	write := broken.files.append
+	broken.files.append = func(path string, line []byte) (int, error) {
+		end := len(line) / 2
+		if missingNewline {
+			end = len(line) - 1
+		}
+		return write(path, line[:end])
+	}
+	failed := New(broken, WithActor("other"))
+	if err := failed.Log(Record{CallID: "short"}); !errors.Is(err, io.ErrShortWrite) || !errors.Is(err, ErrLog) {
+		t.Fatalf("expected a latched short write, got %v", err)
+	}
+	damaged, err := os.ReadFile(cfg.Path)
+	if err != nil || bytes.HasSuffix(damaged, []byte("\n")) || bytes.Count(damaged, []byte("\n")) != 1 {
+		t.Fatalf("expected one record and an unfinished line: %v", err)
+	}
+	if err = logger.Log(Record{CallID: "next", Phase: PhaseAttempt}); err != nil {
+		t.Fatal(err)
+	}
+	active, err := os.ReadFile(cfg.Path)
+	var next Record
+	if err != nil || !bytes.HasSuffix(active, []byte("\n")) || json.Unmarshal(active, &next) != nil ||
+		next.Actor != "mcp" || next.CallID != "next" || next.Phase != PhaseAttempt || next.Seq != 2 {
+		t.Fatalf("peer acknowledged an unreadable attempt: %v, %q", err, active)
+	}
+	archives, err := filepath.Glob(filepath.Join(dir, "audit-*.log*"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("expected one archive, got %v, %v", archives, err)
+	}
+	if compress {
+		checkSuccessor(t, archives[0], damaged)
+	} else if data, readErr := os.ReadFile(archives[0]); readErr != nil || !bytes.Equal(data, damaged) {
+		t.Fatalf("partial line or prior records lost: %v", readErr)
+	}
+}
+
+func TestSharedFileWriter_UnfinishedLineFailure(t *testing.T) {
+	t.Parallel()
+	if _, err := unfinishedLine(bytes.NewReader(nil), 1); !errors.Is(err, io.EOF) {
+		t.Fatalf("unreadable final byte: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "audit.log")
+	if err := os.WriteFile(path, []byte("{"), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	w := openTestWriter(t, FileConfig{Path: path})
+	w.files.archive = func(string, string) error { return fs.ErrPermission }
+	logger := New(w)
+	err := logger.Log(Record{CallID: "blocked", Phase: PhaseAttempt})
+	if !errors.Is(err, ErrLog) || !errors.Is(err, fs.ErrPermission) || !errors.Is(logger.Err(), err) {
+		t.Fatalf("failed rotation did not latch: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "{" {
+		t.Fatalf("unfinished line changed after rotation failure: %v, %q", err, got)
 	}
 }

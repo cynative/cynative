@@ -109,7 +109,9 @@ func probeActive(path string) (fileState, error) {
 		return fileState{}, errors.Join(err, f.Close())
 	}
 	oldest, err := readAnchor(f)
-	return fileState{size: info.Size(), oldest: oldest}, errors.Join(err, f.Close())
+	partial, tailErr := unfinishedLine(f, info.Size())
+	state := fileState{size: info.Size(), oldest: oldest, unterminated: partial}
+	return state, errors.Join(err, tailErr, f.Close())
 }
 
 func readAnchor(f io.Reader) (time.Time, error) {
