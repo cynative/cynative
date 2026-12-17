@@ -351,12 +351,18 @@ appending any records.
 
 An extensionless log such as `audit` and a log named `audit.gz` would use
 the same backup names. Cynative treats all case variants of this pair as
-conflicting. At startup they share a lock called `audit.lock.lock` and have
-5 seconds in total to acquire both locks. MCP also checks its audit
-startup deadline after probing the log, just before marking the lock.
-The mark on the log's own lock reserves the names across rotations.
-A failed or expired probe can leave an empty lock without claiming
-the names. Leave both lock files in place.
+conflicting. At startup they share a lock called `audit.lock.lock`.
+Pairs whose names have no equivalent ASCII lock name share
+`.unicode.lock.lock` in the same directory during startup. Each log
+keeps its own lock for appends and rotation.
+
+The writer has 5 seconds in total to acquire both locks. After probing
+the log, MCP checks its startup deadline before writing a one-byte mark
+on the log's own lock. This mark reserves the names across rotations.
+A failed or expired probe can leave an empty lock. A write that starts
+before the deadline can finish late and reserve the names even if
+startup fails. Leave both locks in place and reopen the same log or
+use a fresh private directory.
 
 An older writer can stop between rotation and creation of a new log.
 A plain backup such as `audit-2026-06-22T12-00-00.000` belongs to

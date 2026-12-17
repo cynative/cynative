@@ -88,11 +88,13 @@ that the configured name resolves to the same file before grouping it
 with the other backups.
 A lock on a backup name indicates another writer's history and stops
 maintenance before rotation. An extensionless log and its `.gz` sibling
-would produce overlapping backup names. Both use the same startup lock,
-`<folded stem>.lock.lock`. The guard uses the lowercase form of the
-uppercase key used to compare competing names. Startup checks the other
-log and its lock directly as well as scanning for alternate spellings
-and backups unique to that log.
+would produce overlapping backup names. Both use the same startup lock.
+When the uppercase stem has an ASCII equivalent, its lowercase spelling
+gives the lock name `<stem>.lock.lock`. Other pairs share the directory's
+`.unicode.lock.lock` during startup because case conversion can give
+different results for canonically equivalent filenames. Startup checks
+the other log and its lock directly as well as scanning for alternate
+spellings and backups unique to that log.
 A legacy backup with a single `.gz` suffix is ambiguous without a claim
 or active records. The two lock waits share one five-second deadline.
 After a successful probe, the writer marks the log's own path lock with
@@ -102,8 +104,9 @@ path lock without reserving the backups. Neither lock is unlinked.
 MCP checks pending open and append deadlines against the work gate's
 clock before starting the claim write and at the writer's other failure
 checks. A delayed timer callback cannot extend the deadline. A filesystem
-operation already underway can still finish late. The research CLI has
-only the lock acquisition limit.
+claim write already underway can still finish late and reserve the names
+even when startup fails. The research CLI has only the lock acquisition
+limit.
 
 Every append probes the final byte of a nonempty log under its path lock.
 If an earlier append stopped before the line feed, the writer rotates the
@@ -116,10 +119,11 @@ empty `.gz.job` file. The writer keeps both open with the plain backup
 while it compresses outside the lock. A peer pruning that generation
 marks the job with one byte under the lock before removing the partial
 file, job and plain backup in that order. On Windows a pruned file can
-remain visible until the last handle closes. On an access denial or a
-missing file, a later prune checks the native status of that individual
-name within the open directory. It proceeds only if deletion is pending
-or the name has already disappeared.
+remain visible until the last handle closes. If an alternate spelling
+lookup or a later prune gets an access denial, the writer queries the
+native status of the exact name listed in the open directory. It ignores
+the denial only if deletion is pending or the name has disappeared.
+A prune also confirms a missing file this way.
 
 On reacquiring the lock, the compressor reads the mark through its original
 handle. The mark survives removal of the name and belongs to that job even

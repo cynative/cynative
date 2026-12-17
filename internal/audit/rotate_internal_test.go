@@ -416,8 +416,21 @@ func TestSharedFileWriter_MixedCaseGeneration(t *testing.T) {
 		t.Fatalf("missed competing lock: %v", err)
 	}
 	w.files.match = func(string, fs.DirEntry) error { return fs.ErrPermission }
+	w.files.removedOrPending = func(string) bool { return false }
 	if _, err := w.backups(); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("ignored identity check failure: %v", err)
+	}
+	// The native query must use the actual spelling from the directory,
+	// including the stage, job and both complete copies.
+	delete(files, stage+".LOCK")
+	var checked []string
+	w.files.removedOrPending = func(name string) bool {
+		checked = append(checked, name)
+		return files[name] != nil
+	}
+	if backups, err := w.backups(); err != nil || len(backups) != 0 ||
+		!slices.Equal(checked, []string{stage, gzip, job, plain}) {
+		t.Fatalf("delete-pending aliases: %v, %v, %v", checked, backups, err)
 	}
 }
 
@@ -1388,6 +1401,22 @@ func normalizedWriter(path, existing string) *fileWriter {
 
 func TestSharedFileWriter_NormalizedSibling(t *testing.T) {
 	t.Parallel()
+	// Uppercasing before normalization can turn a combining Greek
+	// subscript into a separate iota. Both spellings need one guard.
+	for _, pair := range [][2]string{
+		{"\u1fb3", "\u03b1\u0345.gz"},
+		{"café", "cafe\u0301.gz"},
+		{"İ", "I\u0307.gz"},
+		{"K", "k.gz"},
+		{"log\u037e", "log;.gz"},
+		{"log\u1fef", "log\x60.gz"},
+	} {
+		guard, _ := startupLocks(pair[0])
+		peer, _ := startupLocks(pair[1])
+		if guard == "" || guard != peer {
+			t.Fatalf("different startup guards for %q: %q and %q", pair, guard, peer)
+		}
+	}
 	const plain = "café-2001-01-02T15-04-05.123"
 	for _, pair := range [][2]string{
 		{"café", "café.gz.lock"},
@@ -1412,6 +1441,7 @@ func TestSharedFileWriter_NormalizedSibling(t *testing.T) {
 	}
 	w = normalizedWriter("café", plain+".gz")
 	w.files.match = func(string, fs.DirEntry) error { return fs.ErrPermission }
+	w.files.removedOrPending = func(string) bool { return false }
 	if err = w.open(); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("ignored backup lookup failure during startup: %v", err)
 	}

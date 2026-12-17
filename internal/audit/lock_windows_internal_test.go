@@ -87,6 +87,10 @@ func TestSharedFileWriter_WindowsLastClose(t *testing.T) {
 	if err = prune(); err != nil {
 		t.Fatal(err)
 	}
+	alias := &fileWriter{cfg: FileConfig{Path: filepath.Join(dir, "audit.LOG")}, files: w.files}
+	if _, err = alias.backups(); err != nil {
+		t.Fatalf("pending generation stopped the peer's mixed-case scan: %v", err)
+	}
 	w.files.retire = func(name string) error {
 		openErr := retire(name)
 		if !errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {

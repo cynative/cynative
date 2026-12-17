@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // oneDay is the retention unit; audit.retention_days is expressed in whole days.
@@ -152,10 +153,23 @@ func startupLocks(path string) (string, string) {
 	if ext == "" {
 		other += gzipSuffix
 	}
-	// Sibling matching uses uppercase. Lowercase that same key to keep
-	// existing guard names, including when ſ and s both map to S.
-	key := strings.ToLower(strings.ToUpper(stem))
-	return filepath.Join(filepath.Dir(path), key+".lock.lock"), other
+	return filepath.Join(filepath.Dir(path), startupGuard(stem)), other
+}
+
+// Keep the existing ASCII locks, including when ſ and s both map to S.
+// A filesystem can normalize Unicode differently from Go's case mapping.
+// Serialize the remaining pairs only during startup in this directory.
+func startupGuard(stem string) string {
+	folded := strings.ToUpper(stem)
+	// The Greek question mark, Greek varia and Kelvin sign have
+	// canonical decompositions consisting entirely of ASCII.
+	folded = strings.ReplaceAll(folded, "\u037e", ";")
+	folded = strings.ReplaceAll(folded, "\u1fef", "\x60")
+	folded = strings.ReplaceAll(folded, "\u212a", "K")
+	if len(folded) == utf8.RuneCountInString(folded) {
+		return strings.ToLower(folded) + ".lock.lock"
+	}
+	return ".unicode.lock.lock"
 }
 
 type backupPattern struct {
@@ -569,8 +583,9 @@ func (w *fileWriter) lookupBackup(entry fs.DirEntry, pattern backupPattern) (bac
 		if expected == entry.Name() || (pattern.foldCase && strings.ToUpper(expected) == folded) {
 			return file, nil
 		}
-		err := w.files.match(filepath.Join(filepath.Dir(w.cfg.Path), expected), entry)
-		if !archiveGone(err) {
+		dir := filepath.Dir(w.cfg.Path)
+		err := w.files.match(filepath.Join(dir, expected), entry)
+		if !archiveGone(err) && !w.deletionConfirmed(filepath.Join(dir, entry.Name()), err) {
 			return file, err
 		}
 	}
@@ -682,18 +697,21 @@ func (w *fileWriter) prune(b backup) error {
 	return nil
 }
 
-// On Windows an earlier prune can leave names visible until a failed
-// compressor closes its handles outside the lock. That can happen before
-// the operation or before its status check. Verify each name separately.
 func (w *fileWriter) pruneFile(path string, action func(string) error) error {
 	if err := w.cfg.check(); err != nil {
 		return err
 	}
 	err := action(path)
-	if (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path) {
+	if w.deletionConfirmed(path, err) {
 		return nil
 	}
 	return err
+}
+
+// On Windows a pruned file can stay visible until the compressor closes
+// its handles. Check the actual directory name for each lookup or removal.
+func (w *fileWriter) deletionConfirmed(path string, err error) bool {
+	return (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path)
 }
 
 func parseBackupStamp(stamp string) (time.Time, bool) {
