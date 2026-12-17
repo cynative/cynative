@@ -104,6 +104,48 @@ func stubDeps() *registrationDeps {
 	}
 }
 
+func TestRegisterAWS_MCPRefreshRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		cause error
+		calls int
+	}{
+		{"server error", statusError{http.StatusServiceUnavailable}, 2},
+		{"rate limited", statusError{http.StatusTooManyRequests}, 2},
+		{"timeout", timeoutError{}, 2},
+		{"denied", statusError{http.StatusForbidden}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := stubDeps()
+			d.egress = d.egress.WithWorkGate(workgate.New(t.Context(), workgate.Config{}))
+			var calls int
+			firstErr := fmt.Errorf("private endpoint text: %w", tc.cause)
+			inner := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				calls++
+				if calls == 1 {
+					return aws.Credentials{AccessKeyID: "partial"}, firstErr
+				}
+				return aws.Credentials{}, nil
+			})
+			provider := d.egress.boundAWSCredentials(inner)
+			d.retrieveAWS = func(ctx context.Context, _ aws.Config) error {
+				creds, err := provider.Retrieve(ctx)
+				if calls == 1 && (creds.AccessKeyID != "" || err == nil || err.Error() != errMCPAWSRefresh.Error() ||
+					errors.Is(err, tc.cause)) {
+					t.Fatalf("failed refresh exposed credentials or provider diagnostics")
+				}
+				return err
+			}
+			out := d.registerAWS(t.Context(), false)
+			if calls != tc.calls || out.statuses[0].Available != (tc.calls == 2) {
+				t.Fatalf("retrieved %d times, outcome %+v", calls, out)
+			}
+		})
+	}
+}
+
 func TestRegisterAWS_Success(t *testing.T) {
 	t.Parallel()
 	out := stubDeps().registerAWS(context.Background(), false)

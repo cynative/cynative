@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -328,6 +329,95 @@ func TestSharedFileWriter_BackupSelection(t *testing.T) {
 	files[newName].Mode = fs.ModeDir
 	if _, err := w.maintain(now, 0, false); !errors.Is(err, errFileType) {
 		t.Fatalf("directory in backups: %v", err)
+	}
+}
+
+func TestSharedFileWriter_BackupCase(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const stamp = "2001-01-02T15-04-05.123"
+	first := filepath.Join(dir, "audit.log")
+	next := filepath.Join(dir, "AUDIT.LOG")
+	old := filepath.Join(dir, "audit-"+stamp+".log")
+	writeAuditFixture(t, old, []byte("old history\n"))
+	openTestWriter(t, FileConfig{Path: first})
+	w := openTestWriter(t, FileConfig{Path: next, MaxBackups: 1})
+	// A case-sensitive directory can contain two genuinely distinct
+	// histories. In a case-insensitive one this is the same writer.
+	a, err := os.Stat(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	separate := !os.SameFile(a, b)
+	if separate {
+		writeAuditFixture(t, filepath.Join(dir, "AUDIT-"+stamp+".LOG"), []byte("second history\n"))
+	}
+	// Leave the first compressor's handles open while its peer checks
+	// the directory. Only a writer sharing this history may retire it.
+	job, err := w.cfg.reserveBackup(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeJob := sync.OnceValue(job.close)
+	t.Cleanup(func() { _ = closeJob() })
+	writeAuditFixture(t, next, []byte("unfinished"))
+	appendAuditRecord(t, w, []byte("current\n"))
+	retired, err := job.retired()
+	if err = errors.Join(err, closeJob()); err != nil || retired == separate {
+		t.Fatalf("separate histories: %t, retired: %t, error: %v", separate, retired, err)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "AUDIT-"+stamp+".LOG")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("did not prune oldest backup: %v", err)
+	}
+	if separate {
+		if data, readErr := os.ReadFile(old); readErr != nil || string(data) != "old history\n" {
+			t.Fatalf("separate history changed: %q, %v", data, readErr)
+		}
+	}
+}
+
+func TestSharedFileWriter_MixedCaseGeneration(t *testing.T) {
+	t.Parallel()
+	const plain = "audit-2001-01-02T15-04-05.123.log"
+	const gzip = "Audit-2001-01-02T15-04-05.123.Log.Gz"
+	const job = "audit-2001-01-02T15-04-05.123.LOG.GZ.job"
+	const stage = "AUDIT-2001-01-02T15-04-05.123.log.gz.part"
+	files := fstest.MapFS{plain: {}, gzip: {}, job: {}, stage: {}}
+	var operations []string
+	record := func(name string) error { operations = append(operations, name); return nil }
+	w := &fileWriter{
+		cfg: FileConfig{Path: "audit.LOG"},
+		files: fileOps{
+			list: func(dir string) ([]fs.DirEntry, error) { return fs.ReadDir(files, dir) },
+			match: func(path string, entry fs.DirEntry) error {
+				if !strings.EqualFold(path, entry.Name()) {
+					t.Fatalf("unexpected lookup: %q for %q", path, entry.Name())
+				}
+				return nil
+			},
+			retire: record, remove: record,
+		},
+	}
+	now := time.Date(2026, 6, 22, 12, 0, 0, 0, time.UTC)
+	if _, err := w.maintain(
+		now,
+		oneDay,
+		false,
+	); err != nil ||
+		!slices.Equal(operations, []string{job, stage, job, gzip, plain}) {
+		t.Fatalf("unexpected retention order or spelling: %v, %v", operations, err)
+	}
+	files[stage+".LOCK"] = &fstest.MapFile{}
+	if _, err := w.backups(); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("missed competing lock: %v", err)
+	}
+	w.files.match = func(string, fs.DirEntry) error { return fs.ErrPermission }
+	if _, err := w.backups(); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("ignored identity check failure: %v", err)
 	}
 }
 
@@ -678,10 +768,14 @@ func testLockWait(t *testing.T, name string, want error) {
 	}
 }
 
+func compressingBackup(path string) backup {
+	return backup{files: map[string]string{"": path, jobSuffix: path + jobSuffix, stagingSuffix: path + stagingSuffix}}
+}
+
 func TestSharedFileWriter_PruneStageFirst(t *testing.T) {
 	t.Parallel()
 	const path = "audit-2026-06-22T01-00-00.000.log"
-	b := backup{path: path, files: []string{path, path + stagingSuffix}}
+	b := backup{files: map[string]string{"": path, stagingSuffix: path + stagingSuffix}}
 	var removed []string
 	w := &fileWriter{files: fileOps{remove: func(name string) error {
 		removed = append(removed, name)
@@ -1050,7 +1144,7 @@ func TestSharedFileWriter_RetirementRecordFailure(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "audit.log")
 	plain := filepath.Join(filepath.Dir(path), "audit-2026-06-22T12-00-00.000.log")
-	b := backup{path: plain, files: []string{plain, plain + jobSuffix, plain + stagingSuffix}}
+	b := compressingBackup(plain)
 	for _, p := range b.files {
 		writeAuditFixture(t, p, []byte("malformed"))
 	}
@@ -1091,7 +1185,7 @@ func TestSharedFileWriter_ReservedNames(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"a.log.lock", "a.LOCK", "-2001-01-02T15-04-05.123.log.GZ.PART"} {
+	for _, name := range []string{"a.log.", "a.log ", "a.log.lock", "a.LOCK", "-2001-01-02T15-04-05.123.log.GZ.PART"} {
 		assertReservedName(t, dir, name)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -1157,7 +1251,7 @@ func TestSharedFileWriter_DeletePending(t *testing.T) {
 	const path = "audit-2026-06-22T12-00-00.000.log"
 	const note = path + jobSuffix
 	const stage = path + stagingSuffix
-	b := backup{path: path, files: []string{path, note, stage}}
+	b := compressingBackup(path)
 	for _, tc := range []struct {
 		name, denied string
 		probes       []string
@@ -1191,8 +1285,10 @@ func TestSharedFileWriter_DeletePending(t *testing.T) {
 
 func TestSharedFileWriter_OverlappingBackups(t *testing.T) {
 	t.Parallel()
-	for _, pair := range [][2]string{{"audit", "audit.gz"}, {"audit.gz", "audit"}} {
-		t.Run(pair[0], func(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"audit", "audit.gz"}, {"audit.gz", "audit"}, {"audit.GZ", "audit"}, {"audit", "audit.Gz"},
+	} {
+		t.Run(pair[0]+" before "+pair[1], func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			first := openTestWriter(t, FileConfig{Path: filepath.Join(dir, pair[0]), RetentionDays: 1})
@@ -1222,8 +1318,18 @@ func TestSharedFileWriter_PriorLog(t *testing.T) {
 
 func TestSharedFileWriter_ConcurrentFirstOpen(t *testing.T) {
 	t.Parallel()
+	for _, sibling := range []string{"audit.gz", "AuDit.Gz"} {
+		t.Run(sibling, func(t *testing.T) {
+			t.Parallel()
+			testConcurrentFirstOpen(t, sibling)
+		})
+	}
+}
+
+func testConcurrentFirstOpen(t *testing.T, sibling string) {
+	t.Helper()
 	dir := t.TempDir()
-	names := []string{"audit", "audit.gz"}
+	names := []string{"audit", sibling}
 	type result struct {
 		path string
 		err  error
@@ -1262,7 +1368,7 @@ func TestSharedFileWriter_ConcurrentFirstOpen(t *testing.T) {
 func TestSharedFileWriter_PruneAfterLastClose(t *testing.T) {
 	t.Parallel()
 	const path = "audit-2026-06-22T12-00-00.000.log"
-	b := backup{path: path, files: []string{path, path + jobSuffix, path + stagingSuffix}}
+	b := compressingBackup(path)
 	var probes []string
 	w := &fileWriter{files: fileOps{
 		retire: func(string) error { return fs.ErrPermission },
@@ -1280,6 +1386,11 @@ func TestSharedFileWriter_PruneAfterLastClose(t *testing.T) {
 
 func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 	t.Parallel()
+	files := fstest.MapFS{
+		"audit.lock":                       {},
+		"audit.gz":                         {Data: []byte("owner\n")},
+		"audit-2001-01-02T15-04-05.123.gz": {},
+	}
 	now := time.Now()
 	var locks, inspected []string
 	var released bool
@@ -1292,9 +1403,11 @@ func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 				if released || len(locks) != 1 {
 					t.Fatalf("conflict check for %q with locks %v after release=%v", name, locks, released)
 				}
-				return nil, fs.ErrNotExist
+				return fs.Stat(files, name)
 			},
-			list:  func(string) ([]fs.DirEntry, error) { return nil, nil },
+			list: func(string) ([]fs.DirEntry, error) {
+				return fs.ReadDir(files, ".")
+			},
 			pause: func(d time.Duration) { now = now.Add(d) },
 			lock: func(path string) (pathLock, error) {
 				locks = append(locks, path)
@@ -1309,7 +1422,7 @@ func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 	err := w.open()
 	if !errors.Is(err, context.DeadlineExceeded) || !released ||
 		!slices.Equal(locks, []string{"audit.lock.lock", "audit.gz.lock"}) ||
-		!slices.Equal(inspected, []string{"audit.lock", "audit", "audit.gz.lock", "audit.gz"}) {
+		!slices.Equal(inspected, []string{"audit.lock", "audit.gz.lock", "audit.gz"}) {
 		t.Fatalf("startup locks %v, inspected %v, released %v, error %v", locks, inspected, released, err)
 	}
 }
@@ -1445,7 +1558,11 @@ func TestSharedFileWriter_ClaimErrors(t *testing.T) {
 						if fail == "list" {
 							return nil, fs.ErrPermission
 						}
-						return nil, nil
+						files := fstest.MapFS{"audit.lock": {}}
+						if fail == "audit.gz" {
+							files["audit-2001-01-02T15-04-05.123.gz"] = &fstest.MapFile{}
+						}
+						return fs.ReadDir(files, ".")
 					},
 					probe: func(string) (fileState, error) { return fileState{}, nil },
 				},

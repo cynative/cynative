@@ -333,11 +333,20 @@ records. For independent histories, give each client a private directory,
 for example `CYNATIVE_AUDIT_PATH=/home/me/.cynative/client-a/audit.log`.
 
 Leave the lock, timestamped backups and their compression files exclusively
-to the writer. Cynative refuses active log names ending in `.lock` or
-matching a backup name such as `audit-2026-06-22T12-00-00.000.log`,
-including its `.gz`, `.gz.part` and `.gz.job` variants. An extensionless
-log such as `audit` and a log named `audit.gz` would use the same backup
-names. At startup they share a lock called `audit.lock.lock` and have
+to the writer. Cynative refuses active log names ending in a dot, a space
+or `.lock`. It also reserves backup names such as
+`audit-2026-06-22T12-00-00.000.log` and the corresponding `.gz`,
+`.gz.part` and `.gz.job` names.
+
+**Before upgrading**, check for older logs that used these reserved names.
+For example, a log named `audit-2026-06-22T12-00-00.000.log.gz.part` beside
+the matching plain backup can be pruned with it, even with compression off.
+Preserve that directory and start the new writer in a fresh one before
+appending any records.
+
+An extensionless log such as `audit` and a log named `audit.gz` would use
+the same backup names. Cynative treats all case variants of this pair as
+conflicting. At startup they share a lock called `audit.lock.lock` and have
 5 seconds in total to acquire both locks. MCP also checks its audit
 startup deadline after probing the log, just before marking the lock.
 The mark on the log's own lock reserves the names across rotations.
@@ -360,7 +369,9 @@ single log with a reserved name or ambiguous backups, preserve its
 directory and start a fresh one with a name such as `audit.log`.
 
 **Both the research CLI and MCP keep up to 10 backup generations per path
-on rotation.** Before upgrading, archive any older CLI history you need to
+on rotation.** A change from `audit.log` to `audit.LOG` keeps the same
+history on a case-insensitive filesystem. On a case-sensitive filesystem
+they are separate histories. Archive any older CLI history you need to
 keep beyond that count. Opening the log leaves the backups alone. The first
 append and each rotation also prune backups older than `audit.retention_days`.
 With age retention enabled, an unreadable first timestamp in a nonempty

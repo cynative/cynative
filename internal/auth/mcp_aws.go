@@ -267,5 +267,8 @@ func (c mcpAWSCredentials) Retrieve(ctx context.Context) (aws.Credentials, error
 			return aws.Credentials{}, reason
 		}
 	}
+	if isTransientProbeErr(err) {
+		return aws.Credentials{}, transientProbeError{errMCPAWSRefresh}
+	}
 	return aws.Credentials{}, errMCPAWSRefresh
 }

@@ -73,6 +73,8 @@ const (
 	defaultSizeMB      = 100
 	lockRetry          = 10 * time.Millisecond
 	lockTimeout        = 5 * time.Second
+	plainSuffix        = ""
+	gzipSuffix         = ".gz"
 	stagingSuffix      = ".gz.part"
 	jobSuffix          = ".gz.job"
 	retiredFlag   byte = 1
@@ -91,15 +93,26 @@ var (
 	errSettlement     = errors.New("audit: settlement failed")
 )
 
+// Prune in this order, regardless of directory sorting. Removing the
+// stage first keeps a complete copy available if pruning stops early.
+func backupSuffixes() []string {
+	return []string{stagingSuffix, jobSuffix, gzipSuffix, plainSuffix}
+}
+
 // A writer locks its own path only. Keep active logs out of every writer's
 // lock and rotation names, including archives of extensionless logs. Fold
 // case for filesystems where the same name has multiple spellings.
 func validateLogName(name string) error {
-	name = strings.ToUpper(strings.TrimRight(name, " ."))
+	// Windows can drop a trailing dot or space from the active name
+	// while keeping it inside the lock name.
+	if name != strings.TrimRight(name, " .") {
+		return fmt.Errorf("audit: trailing dot or space in log name: %w", fs.ErrInvalid)
+	}
+	name = strings.ToUpper(name)
 	if strings.HasSuffix(name, ".LOCK") {
 		return fmt.Errorf("audit: reserved lock name: %w", fs.ErrInvalid)
 	}
-	for _, suffix := range []string{"", ".gz", stagingSuffix, jobSuffix} {
+	for _, suffix := range backupSuffixes() {
 		plain, ok := strings.CutSuffix(name, strings.ToUpper(suffix))
 		if ok && (hasBackupStamp(plain) || hasBackupStamp(strings.TrimSuffix(plain, filepath.Ext(plain)))) {
 			return fmt.Errorf("audit: reserved backup name: %w", fs.ErrInvalid)
@@ -112,7 +125,7 @@ func hasBackupStamp(stem string) bool {
 	for _, layout := range []string{backupLayout, preciseLayout} {
 		i := len(stem) - len(layout)
 		if i > 0 && stem[i-1] == '-' {
-			if _, ok := backupTime(stem, stem[:i], ""); ok {
+			if _, ok := parseBackupStamp(stem[i:]); ok {
 				return true
 			}
 		}
@@ -121,19 +134,21 @@ func hasBackupStamp(stem string) bool {
 }
 
 // For "audit" the compressed backup and for "audit.gz" the plain backup
-// both use audit-<timestamp>.gz. Return the shared startup lock and the
-// competing active path. A .lock.lock cannot itself be a path
-// lock because active names ending in .lock are reserved.
+// both use audit-<timestamp>.gz. Serialize all spellings of this pair
+// under one guard. Active names ending in .lock are already reserved.
 func startupLocks(path string) (string, string) {
-	ext := filepath.Ext(path)
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" || filepath.Ext(stem) != "" || (ext != "" && !strings.EqualFold(ext, gzipSuffix)) {
+		return "", ""
+	}
+	other := stem
 	if ext == "" {
-		return path + ".lock.lock", path + ".gz"
+		other += gzipSuffix
 	}
-	stem := strings.TrimSuffix(path, ext)
-	if strings.EqualFold(ext, ".gz") && filepath.Base(path) != ext && filepath.Ext(stem) == "" {
-		return stem + ".lock.lock", stem
-	}
-	return "", ""
+	guard := filepath.Join(filepath.Dir(path), strings.ToLower(stem)+".lock.lock")
+	return guard, strings.ToUpper(other)
 }
 
 // backupPattern returns the parts surrounding the timestamp in a plain archive name.
@@ -212,6 +227,7 @@ type pathLock interface {
 type fileOps struct {
 	lock             func(path string) (pathLock, error)
 	stat             func(path string) (fs.FileInfo, error)
+	match            func(path string, entry fs.DirEntry) error
 	pause            func(time.Duration)
 	probe            func(path string) (fileState, error)
 	append           func(path string, p []byte) (int, error)
@@ -362,60 +378,73 @@ func (w *fileWriter) open() error {
 	})
 }
 
-// A failed probe can leave an empty lock or even an empty active file.
-// A nonempty lock reserves the names across rotation. A nonempty active
-// file protects records from versions that did not mark their locks.
-func (w *fileWriter) occupied(path string) (bool, error) {
-	for _, name := range []string{path + ".lock", path} {
-		info, err := w.files.stat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if !info.Mode().IsRegular() || info.Size() != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func (w *fileWriter) checkConflict(other string) error {
-	taken, err := w.occupied(other)
-	if err != nil {
-		return err
-	}
-	if taken {
-		return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
-	}
-	owned, err := w.occupied(w.cfg.Path)
+	dir := filepath.Dir(w.cfg.Path)
+	entries, err := w.files.list(dir)
 	if err != nil {
 		return err
 	}
 	// A legacy writer could stop between rotation and recreation. The
 	// extensionless log alone produces plain, unsuffixed backups. Only
 	// its gzip sibling produces doubly suffixed compressed backups.
-	entries, err := w.files.list(filepath.Dir(w.cfg.Path))
-	if err != nil {
-		return err
-	}
 	prefix, ext := w.cfg.backupPattern()
 	prefix = strings.ToUpper(prefix)
 	otherSuffix := ".GZ.GZ"
 	if ext != "" {
 		otherSuffix = ""
 	}
+	var ambiguous bool
 	for _, entry := range entries {
 		name := strings.ToUpper(entry.Name())
+		// Reserve every spelling of the competing .gz name, in either
+		// startup order, even on a case-sensitive filesystem.
+		if name == other || name == other+".LOCK" {
+			if err = w.checkSibling(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
 		if _, ok := backupTime(name, prefix, otherSuffix); ok {
 			return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
 		}
-		if _, ok := backupTime(name, prefix, ".GZ"); ok && !owned {
-			return fmt.Errorf("audit: ambiguous backup owner: %w", fs.ErrInvalid)
+		if _, ok := backupTime(name, prefix, ".GZ"); ok {
+			ambiguous = true
 		}
 	}
+	if ambiguous {
+		return w.requireOwner()
+	}
 	return nil
+}
+
+func (w *fileWriter) checkSibling(path string) error {
+	taken, err := w.occupied(path)
+	if taken {
+		return fmt.Errorf("audit: conflicting log name: %w", fs.ErrInvalid)
+	}
+	return err
+}
+
+func (w *fileWriter) requireOwner() error {
+	for _, path := range []string{w.cfg.Path + ".lock", w.cfg.Path} {
+		if owned, statErr := w.occupied(path); owned || statErr != nil {
+			return statErr
+		}
+	}
+	return fmt.Errorf("audit: ambiguous backup owner: %w", fs.ErrInvalid)
+}
+
+// A failed probe can leave an empty lock or active file. A nonempty
+// lock reserves the names across rotation, and a nonempty log protects
+// records from versions that did not mark their locks.
+func (w *fileWriter) occupied(path string) (bool, error) {
+	info, err := w.files.stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !info.Mode().IsRegular() || info.Size() != 0, nil
 }
 
 // Lock acquisition has its own bound even when no MCP settlement is active.
@@ -487,13 +516,38 @@ func (w *fileWriter) prepareAppend(size int64) (string, error) {
 // A crash between gzip publication and removal of the plain archive can
 // leave both. They occupy a single position in the retention order.
 type backup struct {
-	path  string
 	at    time.Time
-	files []string
+	files map[string]string // Archive suffix to actual path, preserving directory spelling.
 }
 
-func (b backup) has(suffix string) bool {
-	return slices.Contains(b.files, b.path+suffix)
+type backupFile struct {
+	name, stamp, suffix string
+	at                  time.Time
+	locked              bool
+}
+
+// Fold case only to find candidates. A different spelling still has to
+// resolve to this directory entry before it can join the log's history.
+func matchBackup(name, prefix, ext string) (backupFile, bool) {
+	name, locked := strings.CutSuffix(strings.ToUpper(name), ".LOCK")
+	rest, ok := strings.CutPrefix(name, strings.ToUpper(prefix))
+	if !ok {
+		return backupFile{}, false
+	}
+	for _, suffix := range backupSuffixes() {
+		stamp, found := strings.CutSuffix(rest, strings.ToUpper(ext+suffix))
+		if !found {
+			continue
+		}
+		if at, valid := parseBackupStamp(stamp); valid {
+			expected := prefix + stamp + ext + suffix
+			if locked {
+				expected += ".lock"
+			}
+			return backupFile{name: expected, stamp: stamp, suffix: suffix, at: at, locked: locked}, true
+		}
+	}
+	return backupFile{}, false
 }
 
 func (w *fileWriter) backups() ([]backup, error) {
@@ -506,27 +560,34 @@ func (w *fileWriter) backups() ([]backup, error) {
 	var backups []backup
 	group := make(map[string]int)
 	for _, entry := range entries {
-		// A lock left by a previous writer identifies a separate audit
-		// history even when its basename looks like one of our backups.
-		name, locked := strings.CutSuffix(entry.Name(), ".lock")
-		plain := archiveBase(name, ext)
-		at, ok := backupTime(plain, prefix, ext)
+		file, ok := matchBackup(entry.Name(), prefix, ext)
 		if !ok {
 			continue
 		}
-		if locked {
+		if file.name != entry.Name() {
+			err = w.files.match(filepath.Join(dir, file.name), entry)
+			if archiveGone(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		// A lock left by a previous writer identifies a separate audit
+		// history even when its basename looks like one of our backups.
+		if file.locked {
 			return nil, fmt.Errorf("audit: backup name reserved by another log: %w", fs.ErrInvalid)
 		}
 		if !entry.Type().IsRegular() {
 			return nil, errFileType
 		}
-		idx, found := group[plain]
+		idx, found := group[file.stamp]
 		if !found {
 			idx = len(backups)
-			group[plain] = idx
-			backups = append(backups, backup{path: filepath.Join(dir, plain), at: at})
+			group[file.stamp] = idx
+			backups = append(backups, backup{at: file.at, files: make(map[string]string)})
 		}
-		backups[idx].files = append(backups[idx].files, filepath.Join(dir, name))
+		backups[idx].files[file.suffix] = filepath.Join(dir, entry.Name())
 	}
 	slices.SortStableFunc(backups, func(a, b backup) int { return b.at.Compare(a.at) })
 	return backups, nil
@@ -565,7 +626,7 @@ func (w *fileWriter) pruneBackups(backups []backup, now time.Time, retention tim
 	// ownership. Neither prune it nor charge it against actual backups.
 	count := 0
 	for _, b := range backups {
-		if !b.has("") && !b.has(".gz") {
+		if b.files[plainSuffix] == "" && b.files[gzipSuffix] == "" {
 			continue
 		}
 		count++
@@ -583,14 +644,16 @@ func (w *fileWriter) prune(b backup) error {
 	// Record the decision before the first unlink. The compressor can
 	// observe it even after the last name is removed and the clock rolls
 	// back. Never attest to retirement of an already incomplete pair.
-	if b.has("") && b.has(jobSuffix) && b.has(stagingSuffix) {
-		if err := w.pruneFile(b.path+jobSuffix, w.files.retire); err != nil {
+	if b.files[plainSuffix] != "" && b.files[jobSuffix] != "" && b.files[stagingSuffix] != "" {
+		if err := w.pruneFile(b.files[jobSuffix], w.files.retire); err != nil {
 			return err
 		}
 	}
-	// ReadDir sorts by name. Remove the stage before either complete
-	// copy so an interrupted prune cannot strand only a partial file.
-	for _, path := range slices.Backward(b.files) {
+	for _, suffix := range backupSuffixes() {
+		path := b.files[suffix]
+		if path == "" {
+			continue
+		}
 		if err := w.pruneFile(path, w.files.remove); err != nil {
 			return err
 		}
@@ -612,17 +675,6 @@ func (w *fileWriter) pruneFile(path string, action func(string) error) error {
 	return err
 }
 
-// The retirement record, stage and completed copies form one generation. The
-// configured extension itself may be .gz, or empty.
-func archiveBase(name, ext string) string {
-	for _, suffix := range []string{stagingSuffix, jobSuffix, ".gz"} {
-		if strings.HasSuffix(name, ext+suffix) {
-			return strings.TrimSuffix(name, suffix)
-		}
-	}
-	return name
-}
-
 func backupTime(name, prefix, ext string) (time.Time, bool) {
 	stamp, ok := strings.CutPrefix(name, prefix)
 	if !ok {
@@ -632,6 +684,10 @@ func backupTime(name, prefix, ext string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
+	return parseBackupStamp(stamp)
+}
+
+func parseBackupStamp(stamp string) (time.Time, bool) {
 	if at, err := time.Parse(backupLayout, stamp); err == nil {
 		return at, at.Format(backupLayout) == stamp
 	}

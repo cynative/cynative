@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,6 +30,7 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 		files: fileOps{
 			lock:             lockFile,
 			stat:             os.Lstat,
+			match:            matchArchive,
 			pause:            time.Sleep,
 			probe:            probeActive,
 			append:           cfg.appendRecord,
@@ -205,6 +207,14 @@ func (cfg FileConfig) compressBackup(src, tmp *os.File) error {
 	return errors.Join(err, gz.Close(), tmp.Sync())
 }
 
+func matchArchive(path string, entry fs.DirEntry) error {
+	info, err := entry.Info()
+	if err != nil {
+		return err
+	}
+	return sameArchive(path, info)
+}
+
 func sameArchive(path string, original os.FileInfo) error {
 	current, err := os.Lstat(path)
 	if err != nil {
@@ -226,7 +236,7 @@ func (cfg FileConfig) publishBackup(path string, record os.FileInfo) error {
 	if err := cfg.check(); err != nil {
 		return err
 	}
-	if err := os.Rename(path+stagingSuffix, path+".gz"); err != nil {
+	if err := os.Rename(path+stagingSuffix, path+gzipSuffix); err != nil {
 		return err
 	}
 	// A failure here leaves both complete copies as one generation.

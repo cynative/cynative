@@ -66,7 +66,7 @@ func TestSharedFileWriter_WindowsLastClose(t *testing.T) {
 	cfg := FileConfig{Path: filepath.Join(dir, "audit.log")}
 	w := openTestWriter(t, cfg)
 	path := filepath.Join(dir, "audit-2026-06-22T12-00-00.000.log")
-	b := backup{path: path, files: []string{path, path + jobSuffix, path + stagingSuffix}}
+	b := compressingBackup(path)
 	if err := os.WriteFile(path, []byte("record\n"), fileMode); err != nil {
 		t.Fatal(err)
 	}

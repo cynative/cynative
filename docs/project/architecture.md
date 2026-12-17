@@ -80,12 +80,16 @@ waits for call settlement and reaps the process before releasing the slot.
 CLI and MCP audit writers lock a persistent sibling of the log around
 appends, rotation and retention. Each lock wait has a five-second limit.
 Both writers keep up to 10 backup generations on rotation. Backups stay
-plain by default. Each log reserves its lock and timestamped backup names,
-including compression files. A lock on a backup name indicates another
-writer's history and stops maintenance before rotation. An extensionless
-log and its `.gz` sibling would produce overlapping backup names. Both
-use the same startup lock, `<stem>.lock.lock`, before checking the other
-log for a claim, existing records or backups unique to that log.
+plain by default. A final dot or space can make the active log and its lock
+resolve differently on Windows, so both writers reject those names. Each
+log reserves its lock and timestamped backup names, including compression
+files. For a case variant, retention verifies that the configured spelling
+resolves to the same file before grouping it with the other backups.
+A lock on a backup name indicates another writer's history and stops
+maintenance before rotation. An extensionless log and its `.gz` sibling
+would produce overlapping backup names. Both use the same startup lock,
+`<lowercase stem>.lock.lock`, before checking the other log for a claim,
+existing records or backups unique to that log.
 A legacy backup with a single `.gz` suffix is ambiguous without a claim
 or active records. The two lock waits share one five-second deadline.
 After a successful probe, the writer marks the log's own path lock with
