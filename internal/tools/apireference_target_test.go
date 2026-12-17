@@ -708,3 +708,35 @@ func TestAPIReferenceTargeted_RoutesTheManagedBlocks(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIReferenceTargeted_RedactionRefusal(t *testing.T) {
+	t.Parallel()
+
+	// The metadata reader must never deliver a repaired document under the
+	// hash of the original bytes. Exercise the real HTTP client and redactor.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"a\xffb\"},\"paths\":{}}"))
+	}))
+	t.Cleanup(srv.Close)
+	lookup := &fakeLookup{target: auth.Target{Endpoint: srv.URL}}
+	lookup.answer = func(ctx context.Context, rd auth.MetadataReader) apiref.Result {
+		_, err := rd.Read(ctx, auth.MetadataRead{
+			Path: "/openapi/v3/apis/apps/v1?hash=AB", MaxBytes: 1 << 20, Timeout: 5 * time.Second,
+		})
+		if err == nil {
+			return foundRef()
+		}
+		return apiref.Result{Outcome: apiref.OutcomeUnavailable, Reason: err.Error()}
+	}
+	p := &loopTarget{
+		LoopbackProvider: &authtest.LoopbackProvider{ProviderName: "kubernetes", CACert: tlsCertBase64(t, srv)},
+		lookup:           lookup,
+	}
+	sink := &refSink{}
+	out, err := tools.NewAPIReferenceTool([]auth.Provider{p}, nil, sink).Run(t.Context(), k8sArgs)
+	if err != nil || !strings.Contains(out, `"outcome":"unavailable"`) || !strings.Contains(out, "redaction") ||
+		len(sink.recs) != 2 || sink.recs[1].Facts.Status != 200 || !sink.recs[1].Facts.Truncated {
+		t.Fatalf("metadata refusal = %s (%v), audit = %+v", out, err, sink.recs)
+	}
+}

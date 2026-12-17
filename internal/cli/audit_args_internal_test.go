@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/config"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
 )
@@ -18,12 +19,23 @@ import (
 func TestAuditRedactors_Arguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, in, want string }{
-		{"cut inside Authorization", `{"headers":[{"key":"Authorization","value":"fixture-op`, `"{\"headers\":[[REDACTED:header]"`},
+		{"cut inside Authorization", `{"headers":[{"key":"Authorization","value":"fixture-op`, `"[REDACTED:incomplete-json]"`},
 		{"codeload no path", `{"url":"https://codeload.github.com?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/ [redacted Location data]"}`},
 		{"codeload with path", `{"url":"https://codeload.github.com/o/r/tar.gz/main?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/o/r/tar.gz/main [redacted Location data]"}`},
 		{"space in path", `{"url":"https://codeload.github.com/a b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a b [redacted Location data]"}`},
 		{"angle bracket in path", `{"url":"https://codeload.github.com/a<b?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a\u003cb [redacted Location data]"}`},
-		{"escaped spelling", `{"url":"https:\/\/codeload.github.com\/a?token=fixture-opaque"}`, `{"url":"https:\/\/codeload.github.com\/a [redacted Location data]"}`},
+		{"escaped spelling", `{"url":"https:\/\/codeload.github.com\/a?token=fixture-opaque"}`, `{"url":"https://codeload.github.com/a [redacted Location data]"}`},
+		{"wrapped authority", `{"url":"https%3A%2F%2Fu%3Apa%252Fss%40h.test%2Fx"}`, `{"url":"https%3A%2F%2Fredacted-userinfo@h.test%2Fx"}`},
+		{"opaque authority", `{"url":"https:u:fixture@h.test/x"}`, `{"url":"[REDACTED:unparsed]"}`},
+		{"space in password", `{"url":"https://u:fi xture@h.test/x"}`, `{"url":"[REDACTED:unparsed]"}`},
+		{"quote in password", `{"url":"https://u:fi\"xture@h.test/x"}`, `{"url":"[REDACTED:unparsed]"}`},
+		{"partial authority", `{"url":"https://u:fixture"}`, `{"url":"[REDACTED:unparsed]"}`},
+		{"script header", `{"code":"f({headers:{Authorization:'fixture'}})"}`, `{"code":"[REDACTED:unparsed]"}`},
+		{"script public header", `{"code":"f({headers:{Accept:'text/plain'}})"}`, ""},
+		{"script list and public label", `{"code":"f({headers:[{key:'Accept',value:'text/plain'}]});log('cookie')"}`, ""},
+		{"script quoted closer", `{"code":"f({headers:{A:'}',Cookie:'fixture'}})"}`, `{"code":"[REDACTED:unparsed]"}`},
+		{"script header comment", `{"code":"f({headers:{/* } */Cookie:'fixture'}})"}`, `{"code":"[REDACTED:unparsed]"}`},
+		{"script multiple headers", `{"code":"f({headers:{}});g({headers:{Cookie:'fixture'}})"}`, `{"code":"[REDACTED:unparsed]"}`},
 		{"other host", `{"url":"https://example.com/a?token=fixture-opaque"}`, ""},
 		{"not a URL", `{"note":"fixture-opaque"}`, ""},
 		{"api_reference parent", `{"connector":"gke","operation":"list pods","gke_auth":{"cluster":"fixture-cluster"}}`, ""},
@@ -150,7 +162,7 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 		{
 			name:    "escaped key",
 			out:     `x ` + signed + `,{` + escapedKey + `:"fixture-secret"}`,
-			want:    "[REDACTED:audit-result]",
+			want:    "x https://codeload.github.com/o/r/tar.gz/main" + hidden + `{` + escapedKey + `:"[REDACTED:credential-field]"}`,
 			outcome: audit.OutcomeOK,
 		},
 		{
@@ -159,9 +171,10 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 			outcome: audit.OutcomeOK,
 		},
 		{
-			name: "withheld",
-			out:  `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
-			want: "[REDACTED:audit-result]", outcome: audit.OutcomeOK, keep: escapedURL,
+			name:    "decoded URL beside a Unicode escape",
+			out:     `{"message":"` + backslash + `u002eyJfoo.eyJbar ` + escapedURL + `"}`,
+			want:    `{"message":".yJfoo.eyJbar https://codeload.github.com/o/r` + hidden + `"}`,
+			outcome: audit.OutcomeOK, keep: escapedURL,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +192,39 @@ func TestAuditSink_SignedRedirectResults(t *testing.T) {
 				t.Errorf("reply = %q, want it to keep %s", reply, tc.keep)
 			}
 		})
+	}
+}
+
+// Exercise each boundary with the original input. The response filter must
+// not be able to hide a missing redactor on the audit or model path.
+func TestResearch_SignedURLsAndWorkflowReferences(t *testing.T) {
+	t.Parallel()
+
+	const command = `"run":"app --password='${{ secrets.DB_PASSWORD }}' keep"`
+	const raw = `{"one":"https://codeload\uff0egithub.com/o?one=codeload.github.com/o\u005d\u0020?zzq=fixture",` +
+		`"two":"https://codeload.github.com/o\u0020https://codeload．github.com/o?zzq=a\nsecretTAIL",` +
+		`"literal":"app --password=${{ x }}fixture keep",` + command + `}`
+	const safe = `{"one":"https://codeload．github.com/o [redacted Location data]",` +
+		`"two":"https://codeload.github.com/o https://codeload．github.com/o [redacted Location data]",` +
+		`"literal":"app --password=[REDACTED:credential-field] keep",` + command + `}`
+	const header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+	record, _ := sinkResult(t, resultTool{out: header + raw})
+	if record.Result != header+safe {
+		t.Errorf("audit result = %q, want %q", record.Result, header+safe)
+	}
+	var delivered string
+	d := testDeps()
+	d.newChatModel = func(context.Context, config.Config, func(schema.Usage)) (chatModel, error) {
+		return transcriptModel(func(msgs []*schema.Message) *schema.Message {
+			delivered = msgs[len(msgs)-1].Text()
+			return assistantMsg("done")
+		}), nil
+	}
+	if err := d.runResearch(t.Context(), taskReq(raw), validCfg(), researchFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if delivered != safe {
+		t.Errorf("model input = %q, want %q", delivered, safe)
 	}
 }
 

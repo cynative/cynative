@@ -15,6 +15,7 @@ import (
 	"github.com/invopop/jsonschema"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 	"github.com/cynative/cynative/internal/schema"
@@ -125,14 +126,12 @@ func newCodeExecutionToolFor(
 	r *redact.Redactor,
 	opts ...codeExecOption,
 ) (schema.InvokableTool, error) {
+	if surface == SurfaceCLI {
+		r = redact.NewSignedText(auth.IsSignedRedirectHost)
+	}
 	o := &codeExecOptions{
 		newSandbox: func(funcs map[string]sandbox.ToolFunc, w io.Writer, mc int) (codeRunner, error) {
-			if surface == SurfaceMCP {
-				return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.Redact)
-			}
-			// RedactPreservingLocation (not Redact): sandbox tool results are HTTP
-			// responses whose signed Location URL must survive for redirect-following.
-			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, redact.New().RedactPreservingLocation)
+			return sandbox.New(funcs, w, codeMaxOutputBytes, mc, r.RedactUnit)
 		},
 		newID: uuid.NewString,
 	}
@@ -481,8 +480,10 @@ func mcpCodePreamble() string {
 }
 
 const (
-	cliCodeRedirect = "Redirects are not followed — a 3xx resolves normally; follow headers.Location[0] with a new http_request " +
-		"if the target host is authorized.\n"
+	cliCodeRedirect = "Redirects are not followed; a 3xx resolves normally. " +
+		"Follow headers.Location[0] with a new http_request if the target host is authorized. " +
+		"An eligible signed Location is a handle that http_request accepts as url, " +
+		"with the same auth_provider, later in the same turn while it is among the 64 newest.\n"
 	cliCodeLogging = "Log whole values or parsed fields, never substrings cut from JSON text."
 	cliCodeState   = "- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
 		"are scoped to a single call.\n\n"
@@ -504,9 +505,11 @@ const codeExecPreamble = "Run JavaScript in a sandbox — the only way to execut
 	"encodeURIComponent and use the tool functions for all I/O.\n" +
 	"- Tool functions are ASYNC — await them. Run independent calls concurrently with mapConcurrent (below) " +
 	"or await Promise.all([...]) for a small fixed set.\n" +
-	"- http_request resolves to {status, statusText, headers, body, truncated}: body is the raw string — " +
-	"JSON.parse(resp.body) for JSON, xml.parse(resp.body) for XML (AWS query APIs, SOAP, SAML). If truncated, " +
-	"body was cut at max_response_body_size (default 32768, max 10485760 bytes); raise it to fetch more. " +
+	"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
+	"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
+	"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+	"A withheld response can follow a completed write. Verify its outcome before retrying. " +
+	"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 	cliCodeRedirect +
 	"- xml.parse(str) → object (SYNC; throws on bad input). Leaf text is always a STRING (<n>5</n> → " +
 	"{n:\"5\"}, coerce with Number(...)); attributes use the -name key, text #text. A repeated tag is an " +

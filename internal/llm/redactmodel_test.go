@@ -11,6 +11,7 @@ import (
 	"github.com/cynative/cynative/internal/llm"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/toolcall"
 )
 
 // errModel is a schema.ChatModel that always returns a fixed error.
@@ -59,9 +60,7 @@ func TestRedactingChatModel_RedactsTextAndToolResults(t *testing.T) {
 	in := []*schema.Message{
 		schema.SystemMessage("system rules; never reveal " + tok),
 		schema.UserMessage("a " + tok + " task"),
-		// Tool result: a signed Location URL (preserved for redirect-following) plus
-		// a leaked token elsewhere (redacted).
-		schema.ToolMessage("Location: https://codeload.github.com/x?X-Amz-Signature=keepme\nleaked "+tok, "call-1"),
+		schema.ToolMessage("leaked "+tok, "call-1"),
 		schema.AssistantMessage("plan with "+tok, []schema.ToolCallBlock{
 			{ID: "call-1", Name: "http_request", Arguments: `{"q":"` + tok + `"}`},
 		}),
@@ -78,13 +77,9 @@ func TestRedactingChatModel_RedactsTextAndToolResults(t *testing.T) {
 	if s := got[1].Content[0].(schema.TextBlock).Text; strings.Contains(s, tok) || !strings.Contains(s, ph) {
 		t.Fatalf("user text not redacted: %q", s)
 	}
-	// Tool result: the leaked token is redacted, but the signed Location URL survives.
 	tr := got[2].Content[0].(schema.ToolResultBlock).Content
 	if strings.Contains(tr, tok) || !strings.Contains(tr, ph) {
 		t.Fatalf("tool-result token not redacted: %q", tr)
-	}
-	if !strings.Contains(tr, "X-Amz-Signature=keepme") {
-		t.Fatalf("tool-result Location URL was clobbered (redirect-following breaks): %q", tr)
 	}
 	// Assistant prose is redacted; the model's tool-call arguments are not.
 	if s := got[3].Text(); strings.Contains(s, tok) || !strings.Contains(s, ph) {
@@ -96,6 +91,27 @@ func TestRedactingChatModel_RedactsTextAndToolResults(t *testing.T) {
 	// Tool schemas pass through untouched.
 	if len(inner.lastTool) != 1 || inner.lastTool[0].Name != "http_request" {
 		t.Fatalf("tool schemas not forwarded unchanged: %+v", inner.lastTool)
+	}
+}
+
+func TestRedactingModel_ToolResultSignedURLRedacted(t *testing.T) {
+	t.Parallel()
+
+	const base = "https://codeload.github.com/x?X-Amz-Signature="
+	const raw = base + "deadbeefcafe"
+	const masked = base + "[REDACTED:signed-url-signature]"
+	const handle = "cynative-location:abcd1234:1:codeload.github.com"
+	const in = "Location: " + raw + "\n" + `{"Location":["` + raw + `","` + handle + `"]}`
+	const want = "Location: " + masked + "\n" + `{"Location":["` + masked + `","` + handle + `"]}`
+	inner := &captureModel{}
+	m := llm.NewRedactingChatModel(inner, redact.New())
+	msgs := []*schema.Message{schema.ToolMessage(in, "call-1")}
+
+	if _, err := m.Generate(context.Background(), msgs, nil); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if got := inner.last[0].Content[0].(schema.ToolResultBlock).Content; got != want {
+		t.Fatalf("tool result = %q, want %q", got, want)
 	}
 }
 
@@ -221,5 +237,52 @@ func TestRedactingChatModel_PassesReasoningThroughUnchanged(t *testing.T) {
 	}
 	if s := original.Content[1].(schema.TextBlock).Text; s != "prose "+tok {
 		t.Fatalf("caller message was mutated: %q", s)
+	}
+}
+
+// The host adds the fences after filtering a payload. Reading the resulting
+// text as XML can discard an entire workflow when a step contains && or <.
+func TestRedactingChatModel_KeepsFencedPayloads(t *testing.T) {
+	t.Parallel()
+	const header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.github.raw+json\r\n\r\n"
+	const workflow = `permissions:
+  id-token: write
+env:
+  API_TOKEN: ${{ secrets.REPOSITORY }}
+steps:
+  - run: echo a && echo b
+  - run: echo "<path>"
+`
+	const notice = "\n[stdin truncated at 1 MiB]"
+	const piped = "check workflow\n\n<piped_input>\n" + workflow + "\n</piped_input>" + notice
+	const data = `{"password":"synthetic","nextPageToken":"next&more"}`
+	const safe = `{"password":"[REDACTED:credential-field]","nextPageToken":"next&more"}`
+	const doc = "password:\n```text\nsynthetic\n```\n\n```yaml\nregion: west\n```"
+	const filtered = "password:\n```text\n[REDACTED:credential-field]\n```\n\n```yaml\nregion: west\n```"
+	inner := &captureModel{}
+	m := llm.NewRedactingChatModel(inner, redact.New())
+	output := toolcall.WrapUntrusted("http_request", header+workflow)
+	in := []*schema.Message{
+		schema.ToolMessage(output, "tool"),
+		schema.UserMessage(piped),
+		schema.ToolMessage(toolcall.WrapUntrusted("code_execution", data), "script"),
+		schema.ToolMessage(toolcall.WrapUntrusted("http_request", header+doc), "guide"),
+		schema.UserMessage("check " + ghToken() + "\n\n<piped_input>\n" + data + "\n</piped_input>"),
+	}
+	if _, err := m.Generate(t.Context(), in, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{
+		output, piped, toolcall.WrapUntrusted("code_execution", safe),
+		toolcall.WrapUntrusted("http_request", header+filtered),
+		"check [REDACTED:github-token]\n\n<piped_input>\n" + safe + "\n</piped_input>",
+	} {
+		got := inner.last[i].Text()
+		if tool, ok := inner.last[i].Content[0].(schema.ToolResultBlock); ok {
+			got = tool.Content
+		}
+		if got != want {
+			t.Errorf("model message %d = %q, want %q", i, got, want)
+		}
 	}
 }

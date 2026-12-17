@@ -7,6 +7,7 @@ import (
 
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/tools"
 )
 
 const (
@@ -76,6 +77,17 @@ func TestApprovalPrompt_CodeExecution(t *testing.T) {
 			foot:   true,
 		},
 		{name: "question lookalike", script: "Execute? [y]es once", block: "│ Execute? [y]es once\n"},
+		{
+			name:   "public header and unrelated cookie label",
+			script: "const options={headers:{Accept:'application/json'}};\nconsole.log('cookie', options);",
+			block:  "│ const options={headers:{Accept:'application/json'}};\n│ console.log('cookie', options);\n",
+		},
+		{
+			name:   "credential header in second list entry",
+			script: `f({headers:[{key:'Accept',value:'*/*'},{value:'fixture-opaque-token',key:'Private_Token'}]})`,
+			block:  "│ [REDACTED:unparsed]\n",
+			note:   true,
+		},
 		{
 			name:   "signed url in call",
 			script: "console.log('" + fixtureSignedURL + "');f()",
@@ -266,10 +278,9 @@ func TestRequestView(t *testing.T) {
 			event: "🔧 http_request\n",
 		},
 		{
-			name: "percent-encoded and empty query keys",
-			args: `{"url":"https://api.github.com/x?a%3Db=1&&c"}`,
-			block: prefixLines("{\n  \"method\": \"GET\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/x\",\n" +
-				"  \"query_keys\": [\n    \"a%3Db\",\n    \"c\"\n  ],\n  \"header_names\": []\n}"),
+			name:  "percent-encoded and empty query keys",
+			args:  `{"url":"https://api.github.com/x?a%3Db=1&&c"}`,
+			block: prefixLines(previewJSON("GET", "api.github.com", "/x", `"[query keys withheld]"`)),
 			event: "🔧 http_request GET api.github.com\n",
 		},
 		{name: "opaque url", args: `{"url":"https:opaque"}`, block: notShownBlock, event: "🔧 http_request\n"},
@@ -350,5 +361,81 @@ func TestApprovalEvent_OtherTools(t *testing.T) {
 	args := scriptArgs(t, "console.log('"+fixtureSignedURL+"')")
 	if got := approvalEvent("code_execution", args, sanitizeArgs(args)); got != "🔧 code_execution\n" {
 		t.Errorf("approvalEvent = %q", got)
+	}
+}
+
+const (
+	approvalHandleHost = "objects.githubusercontent.com"
+	approvalHandle     = "cynative-location:abcdefghijklmnopqrstuvwxyz:1:" + approvalHandleHost
+)
+
+func TestApprovalPrompt_Handle(t *testing.T) {
+	t.Parallel()
+	checkHandleApproval(t, "GET", approvalHandle, sanitizeArgs, true)
+}
+
+func TestApprovalPrompt_HandleMethods(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"POST", "DELETE", "BREW"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			checkHandleApproval(t, method, approvalHandle, sanitizeArgs, true)
+		})
+	}
+}
+
+func TestApprovalView_HandleFallsBack(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{
+		"N:1:::1", "N:1:h:8443", "N:1:h/x", "N:1:h x", "N:1:", "N:1:h%41", "N:1:h_x",
+		"N:1", "N:1:h:extra", ":1:h", "N:x:h", "N:1:[h", "N:1:[h]",
+	} {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			checkHandleApproval(t, "GET", "cynative-location:"+suffix, sanitizeArgs, false)
+		})
+	}
+	rewrite := func(args string) string { return strings.Replace(args, approvalHandleHost, "other.example.com", 1) }
+	checkHandleApproval(t, "GET", approvalHandle, rewrite, false)
+}
+
+func checkHandleApproval(t *testing.T, method, url string, sanitize func(string) string, show bool) {
+	t.Helper()
+	block, event := notShownBlock, "🔧 http_request\n"
+	if show {
+		block = jsonBlock(`{"method":"`+method+`","host":"`+approvalHandleHost+
+			`","path":"[redirect handle]","query_keys":"[query keys withheld]","header_names":["Accept"]}`) +
+			"│ host not verified until the request runs: redirect handle\n"
+		if method != "BREW" {
+			event = "🔧 http_request " + method + " " + approvalHandleHost +
+				" (redirect handle, host not verified until the request runs)\n"
+		}
+	}
+	args := `{"url":"` + url + `","method":"` + method + `","headers":[{"key":"Accept","value":"text/plain"}]}`
+	for unattended, want := range map[bool]string{false: "🔧 Tool Call: http_request\n\n" + block + "\n", true: event} {
+		var got string
+		p := wrapPrompter(func(_, shown, _ string, _ bool) tools.Decision {
+			got = shown
+			return tools.ApproveOnce
+		}, sanitize, unattended)
+		p("http_request", args, "", false)
+		if got != want {
+			t.Errorf("unattended=%t: got %q, want %q", unattended, got, want)
+		}
+	}
+}
+
+func TestRequestViewRejectsChangedDestination(t *testing.T) {
+	t.Parallel()
+	const run = `{"method":"GET","url":"https://api.github.com/x"}`
+	for _, shown := range []string{
+		`{"method":"PUT","url":"https://api.github.com/x"}`,
+		`{"method":"GET","url":"https://example.com/x"}`,
+		`{"method":"GET","url":"https://api.github.com:8443/x"}`,
+		`{"method":"GET","url":"http://api.github.com/x"}`,
+	} {
+		if _, ok := requestView(run, shown); ok {
+			t.Errorf("accepted changed request %s", shown)
+		}
 	}
 }

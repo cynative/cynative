@@ -113,9 +113,29 @@ credentials the operator supplies.
   line the LLM SDK logs. Reasoning a model returns goes back unredacted to the
   backend that produced it on later turns of the same session, because replay
   formats can require it byte for byte. cynative never displays, audits or
-  logs it itself; an SDK warning or upstream error message that echoes it is
+  logs it itself. An SDK warning or upstream error message that echoes it is
   redacted for secrets like any other line, but its ordinary text can still
   print.
+  [Credential redaction](architecture.md#credential-redaction) covers known
+  token shapes, credential fields, headers, URL credentials and command
+  arguments. It cannot identify every arbitrary secret. In particular,
+  prose, embedded snippets and malformed data without a declared format
+  use heuristics. Independent strings are never joined to infer a secret,
+  so an opening XML tag in one string cannot protect text in another.
+  Treat returned data as sensitive even after filtering.
+  When scanning prose in model text, script previews and audit records,
+  the signed URL rule stops at ASCII spaces, control bytes, double quotes
+  and angle brackets.
+  Other rules can still mask later tokens. A nonbreaking space, U+2028 or
+  U+2029 can cause the next word to be masked too. Keep URLs in separate fields.
+  When HTTP/2 frame tracing is enabled, guarded requests use HTTP/1 to keep
+  paths and headers out of the trace. SDK debug logs can still contain secrets.
+  The CLI's `requestView` checks that masking preserved the method and
+  destination. A script preview can omit code near a masked value.
+  The document walk is limited to depth 128 and 262,144 nodes per scan.
+  YAML inputs are capped at 1 MiB before decoding. A failed limit, an
+  invalid declared document or a cut structured response can withhold the
+  whole input. A partial object may omit the key that identifies a secret.
 - **MCP stop and audit.** Discovery can use credentials before calls are
   admitted. Per-call audit covers admitted calls and their recorded children
   and attributes them to the server process. Startup probes, credential

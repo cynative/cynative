@@ -1,4 +1,4 @@
-package auth //nolint:testpackage // Exercises GitHub's internal cache and the provider's authorization lifecycle.
+package auth
 
 import (
 	"context"
@@ -28,6 +28,30 @@ type redirectFixture struct {
 }
 
 const redirectIssuerURL = "https://api.github.com"
+
+func TestGitHub_EligibleRedirectHostGate(t *testing.T) {
+	t.Parallel()
+	fixtures := readRedirectFixtures(t)
+	p := redirectProvider(t, fixtures, "", githubhardening.BaselineExposure())
+	for family, admitted := range map[string]bool{"actions-artifact": false, "job-logs": false, "repo-tarball": true} {
+		t.Run(family, func(t *testing.T) {
+			t.Parallel()
+			index := slices.IndexFunc(fixtures, func(f redirectFixture) bool { return f.Family == family })
+			if index < 0 {
+				t.Fatalf("missing %s fixture", family)
+			}
+			fixture := fixtures[index]
+			ctx, req := authorizeRedirectFixture(t, p, fixture)
+			if !EligibleRedirect(ctx, p.Name(), []Provider{p}, req, fixture.Status, fixture.Location) {
+				t.Fatal("fixture redirect is ineligible")
+			}
+			host := actionView(t, http.MethodGet, fixture.Location).Hostname
+			if got, err := p.AuthorizesHost(ctx, host, authreq.ProviderArgs{}); err != nil || got != admitted {
+				t.Fatalf("host gate for %s = %t, %v, want %t", host, got, err, admitted)
+			}
+		})
+	}
+}
 
 func TestGitHub_SignedRedirectEligibility(t *testing.T) {
 	t.Parallel()

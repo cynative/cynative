@@ -12,11 +12,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/cynative/cynative/internal/apiref"
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/auth/authtest"
 	"github.com/cynative/cynative/internal/mcpserver"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/tools"
 	"github.com/cynative/cynative/internal/transport"
 )
 
@@ -255,4 +258,27 @@ func TestMCP_ClosedBySelf(t *testing.T) {
 			}
 		})
 	}
+}
+
+type rejectedLookup struct {
+	authtest.FailingProvider
+}
+
+func (*rejectedLookup) Name() string { return "kubernetes" }
+
+func (*rejectedLookup) PrepareLookup(apiref.Query, json.RawMessage) (auth.TargetLookup, error) {
+	return nil, errors.New("lookup refused ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}
+
+func TestMCP_ReferenceRejection(t *testing.T) {
+	t.Parallel()
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	tool := tools.NewAPIReferenceToolFor([]auth.Provider{&rejectedLookup{}}, nil, nil, tools.SurfaceMCP, r)
+	cfg := configFor(t, tool)
+	cfg.Redact = r.Redact
+	p := connect(t, mcpserver.New(cfg), nil)
+	p.tool(t, "ref", refToolName, `{"connector":"kubernetes","model":"v1","operation":"listPods","kubernetes_auth":{}}`)
+	const want = "<tool_output tool=\"api_reference\">\n" +
+		`{"outcome":"not_found","reason":"lookup refused [REDACTED:github-token]"}` + "\n</tool_output>"
+	requireReply(t, p.response(t, "ref"), want, true)
 }

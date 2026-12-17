@@ -920,7 +920,7 @@ func TestRegisterAWS_CeilingValidationFails_Skips(t *testing.T) {
 
 	d := stubDeps()
 	d.validateAWSPolicy = func(context.Context, aws.Config, string) error {
-		return errors.New("AccessDenied: not authorized to perform iam:GetPolicy")
+		return errors.New("AccessDenied: iam:GetPolicy echoed ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	}
 
 	out := d.registerAWS(context.Background(), true)
@@ -928,7 +928,7 @@ func TestRegisterAWS_CeilingValidationFails_Skips(t *testing.T) {
 	if len(out.providers) != 0 {
 		t.Fatalf("expected no providers on ceiling-validation failure, got %d", len(out.providers))
 	}
-	if got := out.statuses[0].Reason; !strings.Contains(got, "policy") {
+	if got := out.statuses[0].Reason; got != "aws_hardening: skipped (policy validation failed)" {
 		t.Errorf("reason = %q, want a policy-validation reason", got)
 	}
 	if out.statuses[0].Available {

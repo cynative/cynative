@@ -10,6 +10,14 @@ import (
 	"github.com/cynative/cynative/internal/redact"
 )
 
+func checkMCPRedactions(t *testing.T, cases map[string][2]string) {
+	t.Helper()
+	r := redact.NewMCP(auth.IsSignedRedirectHost)
+	for name, values := range cases {
+		redactionCase{name, values[0], values[1]}.check(t, r.Redact)
+	}
+}
+
 func TestMCP_SignedHostRedaction(t *testing.T) {
 	t.Parallel()
 
@@ -28,9 +36,7 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 	const jsonSuffix = `","other":"unchanged"}`
 	inner := jsonPrefix + raw + jsonSuffix
 	wantInner := jsonPrefix + safe + jsonSuffix
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
 		"arguments": {inner, wantInner},
 		"encoded ampersand": {
 			jsonPrefix + base + `?unknown=fixture-value\u0026another=fixture-tail` + jsonSuffix,
@@ -39,7 +45,7 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 		"nested JSON": {jsonString(inner), jsonString(wantInner)},
 		"encoded URL": {
 			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb\u003funknown=fixture-value\u0023fixture-fragment"}`,
-			`{"url":"https:\/\/codeload.github.com:443\/a%2Fb [redacted Location data]"}`,
+			`{"url":"https://codeload.github.com:443/a%2Fb [redacted Location data]"}`,
 		},
 		"percent encoded URL": {
 			"next=" + percentURL + "%3Fzzq%3Dfixture-single trailing text",
@@ -92,16 +98,11 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 			"https://codeload.github.com.example/a?unknown=fixture-value",
 		},
 		"malformed authority": {"https://[broken/a?unknown=fixture-value", "https://[broken/a?unknown=fixture-value"},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-		})
-	}
+	})
 
-	t.Run("header trailer and sandbox", func(t *testing.T) {
+	t.Run("header and trailer", func(t *testing.T) {
 		t.Parallel()
+		r := redact.NewMCP(auth.IsSignedRedirectHost)
 		h := http.Header{"Location": {raw}, "X-Echo": {raw}}
 		r.RedactHeader(h)
 		r.RedactHeader(h)
@@ -109,12 +110,11 @@ func TestMCP_SignedHostRedaction(t *testing.T) {
 			t.Fatalf("headers = %v", h)
 		}
 		trailer := http.Header{"Location": {raw}}
-		r.RedactTrailer(trailer)
-		r.RedactTrailer(trailer)
+		r.RedactHeader(trailer)
+		r.RedactHeader(trailer)
 		if trailer.Get("Location") != safe {
 			t.Fatalf("trailer = %v", trailer)
 		}
-		assertMCPRedaction(t, r.RedactPreservingLocation, "Location: "+raw, "Location: "+safe)
 	})
 }
 
@@ -130,9 +130,10 @@ func TestMCP_NormalizedSignedHostRedaction(t *testing.T) {
 	const encodedSuffixLookalike = "https://codeload%2egithub%2ecom%2eevil%2eexample/o%3Fzzq=public"
 	const twoRootDots = "https://codeload.github.com../o?zzq=public"
 	const malformedEscapes = path + "/%Zf%4Z%1%"
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
+		"empty port":                 {"codeload.github.com:/x y?token=demo", "codeload.github.com:/x y" + hidden},
+		"empty port after root dot":  {"codeload.github.com.:/x y?token=demo", "codeload.github.com.:/x y" + hidden},
+		"ordinary host keeps cursor": {"example.test:/x y?nextPageToken=more", ""},
 		"nested in another host's path": {
 			"https://proxy.example//" + encodedURL + "%3Fzzq%3DSWALLOW1",
 			"https://proxy.example//" + encodedURL + hidden,
@@ -196,13 +197,7 @@ func TestMCP_NormalizedSignedHostRedaction(t *testing.T) {
 			"https://results-receiver.actions.githubusercontent.com/o" + hidden,
 		},
 		"malformed and incomplete escapes": {malformedEscapes + "?zzq=fixture-malformed", malformedEscapes + hidden},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-		})
-	}
+	})
 }
 
 func TestMCP_SignedLocationCutBounds(t *testing.T) {
@@ -220,9 +215,7 @@ func TestMCP_SignedLocationCutBounds(t *testing.T) {
 		`Report-To: {"url":"https://r.example/?a=1"}` + "\r\n\r\n"
 	const page = `{"value":[{"primaryEndpoints":{"blob":"https://acct.blob.core.windows.net/"}}],` +
 		`"nextLink":"https://management.azure.com/list?api-version=2023-01-01&$skipToken=fixture-page"}`
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
 		"audit arguments": {note + "?" + auditTail, note + "/" + hidden + auditTail},
 		"two signed URLs": {
 			"see " + path + "?zzq=first " + release + "#second",
@@ -236,13 +229,7 @@ func TestMCP_SignedLocationCutBounds(t *testing.T) {
 		},
 		"whole URL value": {path + "%3Fzzq=one%20two tail", safe},
 		"no stop byte":    {path + "?zzq=no-stop#fixture-fragment", safe},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-		})
-	}
+	})
 }
 
 func TestMCP_SignedLocationRawStopBytes(t *testing.T) {
@@ -255,7 +242,7 @@ func TestMCP_SignedLocationRawStopBytes(t *testing.T) {
 	r := redact.NewMCP(auth.IsSignedRedirectHost)
 	for i := range len(stops) {
 		tail := stops[i:i+1] + "tail"
-		assertMCPRedaction(t, r.Redact, "see "+path+"?zzq=fixture"+tail, "see "+path+hidden+tail)
+		assertRedaction(t, r.Redact, "see "+path+"?zzq=fixture"+tail, "see "+path+hidden+tail)
 	}
 }
 
@@ -271,19 +258,18 @@ func TestMCP_SignedURLJSONEscapes(t *testing.T) {
 	t.Parallel()
 
 	const redactedHeaders = `","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
 		"escaped space in query": {
 			signedQueryEscapedSpace,
 			`{"url":"https://codeload.github.com/a [redacted Location data]"}`,
 		},
 		"escaped quote after query": {
 			signedQueryEscapedQuote,
-			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]\"tail` + redactedHeaders,
+			`{"body":"[REDACTED:unparsed]` + redactedHeaders,
 		},
 		"closing quote after escaped backslash": {
 			signedQueryClosingQuote,
-			`{"body":"see https://codeload.github.com/a\u0020b [redacted Location data]` + redactedHeaders,
+			`{"body":"[REDACTED:unparsed]` + redactedHeaders,
 		},
 		"tab in query": {
 			`{"url":"https://codeload.github.com/a?label=demo\textra&token=fixture-opaque"}`,
@@ -350,13 +336,7 @@ func TestMCP_SignedURLJSONEscapes(t *testing.T) {
 			`codeload.github.com:443/a?x y`,
 			`codeload.github.com:443/a [redacted Location data]`,
 		},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-		})
-	}
+	})
 }
 
 // A content rule that rewrites an escape inside a JSON string must not keep
@@ -364,11 +344,10 @@ func TestMCP_SignedURLJSONEscapes(t *testing.T) {
 func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 	t.Parallel()
 
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	cases := map[string][2]string{
+	checkMCPRedactions(t, map[string][2]string{
 		"header": {
 			`{"x":"\u002eyJfoo.eyJbar","headers":[{"key":"Authorization","value":"v1secret"}]}`,
-			`{"x":"[REDACTED:jwt]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
+			`{"x":"[REDACTED:unparsed]","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`,
 		},
 		"marker-shaped header": {
 			`{"headers":[{"key":"Authorization","value":"[REDACTED:fixture-opaque]"}]}`,
@@ -376,45 +355,29 @@ func TestMCP_HeadersBeforeContentRules(t *testing.T) {
 		},
 		"credential field": {
 			`{"x":"\u002eyJfoo.eyJbar","password":"v1secret"}`,
-			`{"x":"[REDACTED:jwt]","password":"[REDACTED:credential-field]"}`,
+			`{"x":"[REDACTED:unparsed]","password":"[REDACTED:credential-field]"}`,
 		},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-		})
-	}
+	})
 }
 
-// A content rule match that starts inside a JSON \uXXXX escape replaces the
-// whole escape, so valid JSON arguments stay valid JSON.
+// A match found only in the raw spelling of a string omits that string.
+// The enclosing JSON stays valid, including in the presence of other fields.
 func TestMCP_MatchInsideEscape(t *testing.T) {
 	t.Parallel()
 
-	r := redact.NewMCP(auth.IsSignedRedirectHost)
-	cases := map[string][2]string{
-		"jwt":     {`{"x":"a\u002eyJfoo.eyJbar"}`, `{"x":"a[REDACTED:jwt]"}`},
-		"aws key": {`{"x":"\u004AKIAABCDEFGHIJKLMNOP"}`, `{"x":"[REDACTED:aws-access-key-id]"}`},
+	checkMCPRedactions(t, map[string][2]string{
+		"jwt":     {`{"x":"a\u002eyJfoo.eyJbar"}`, `{"x":"[REDACTED:unparsed]"}`},
+		"aws key": {`{"x":"\u004AKIAABCDEFGHIJKLMNOP"}`, `{"x":"[REDACTED:unparsed]"}`},
 		"two matches": {
 			`{"x":"\u002eyJa.eyJb \u002eyJc.eyJd"}`,
-			`{"x":"[REDACTED:jwt] [REDACTED:jwt]"}`,
+			`{"x":"[REDACTED:unparsed]"}`,
 		},
-		"escaped backslash": {`{"x":"\\u002eyJfoo.eyJbar"}`, `{"x":"[REDACTED:jwt]"}`},
+		"escaped backslash": {`{"x":"\\u002eyJfoo.eyJbar"}`, `{"x":"\\u002[REDACTED:jwt]"}`},
 		"even backslashes":  {`{"x":"\\\\u002eyJfoo.eyJbar"}`, `{"x":"\\\\u002[REDACTED:jwt]"}`},
 		"no backslash":      {`{"x":"u002eyJfoo.eyJbar"}`, `{"x":"u002[REDACTED:jwt]"}`},
 		"not hex":           {`{"x":"\\u0zeyJa.eyJb"}`, `{"x":"\\u0z[REDACTED:jwt]"}`},
 		"far from u":        {`\u0000eyJa.eyJb`, `\u0000[REDACTED:jwt]`},
-	}
-	for name, values := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assertMCPRedaction(t, r.Redact, values[0], values[1])
-			if json.Valid([]byte(values[0])) && !json.Valid([]byte(values[1])) {
-				t.Fatalf("output %q is not valid JSON", values[1])
-			}
-		})
-	}
+	})
 }
 
 func TestMCP_LargePercentInput(t *testing.T) {
@@ -432,21 +395,13 @@ func TestMCP_LargePercentInput(t *testing.T) {
 		t.Fatal("dense percent input did not redact to the original path and a stable marker")
 	}
 	deepSuffix := "%" + strings.Repeat("25", halfMiB) + "3Fzzq=deep"
-	assertMCPRedaction(t, r.Redact, path+deepSuffix, path+hidden)
+	assertRedaction(t, r.Redact, path+deepSuffix, path+hidden)
 
 	const cuts = 1 << 12
 	many := "see " + strings.Repeat(path+"%3Fzzq=many ", cuts)
 	want := "see " + strings.Repeat(path+hidden+" ", cuts)
 	if once := r.Redact(many); once != want || r.Redact(once) != want {
 		t.Fatal("repeated signed URLs did not all redact to stable markers")
-	}
-}
-
-func assertMCPRedaction(t *testing.T, redactText func(string) string, raw, want string) {
-	t.Helper()
-	once := redactText(raw)
-	if twice := redactText(once); once != want || twice != want {
-		t.Fatalf("redaction = %q then %q, want %q", once, twice, want)
 	}
 }
 

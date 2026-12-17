@@ -56,7 +56,7 @@ func TestRedactHeader_EveryCredentialHeader(t *testing.T) {
 	for _, name := range redact.CredentialHeaders() {
 		h[name] = []string{"synthetic-opaque-value"}
 	}
-	redact.New().RedactTrailer(h)
+	redact.New().RedactHeader(h)
 	for name, vals := range h {
 		if vals[0] != "[REDACTED:header]" {
 			t.Errorf("%s = %q, want masked", name, vals[0])
@@ -64,11 +64,64 @@ func TestRedactHeader_EveryCredentialHeader(t *testing.T) {
 	}
 }
 
+func TestRedactHeader_LocationSignatureMasked(t *testing.T) {
+	t.Parallel()
+
+	const host = "acct.blob.core.windows.net"
+	const base = "https://" + host + "/c/b"
+	const raw = base + "?sv=2024-01-01&sig=abcdEFGHijkl%2Bmnop%3D"
+	cases := []struct {
+		name string
+		r    *redact.Redactor
+		want string
+	}{
+		{"CLI", redact.New(), base + "?sv=2024-01-01&sig=[REDACTED:signed-url-signature]"},
+		{"MCP", redact.NewMCP(func(h string) bool { return h == host }), base + " [redacted Location data]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			want := tc.r.Redact(raw)
+			if want != tc.want {
+				t.Fatalf("Redact(Location) = %q, want %q", want, tc.want)
+			}
+			resp := http.Response{
+				Header:  http.Header{"Location": {raw}},
+				Trailer: http.Header{"Location": {raw}},
+			}
+			tc.r.RedactHeader(resp.Header)
+			tc.r.RedactHeader(resp.Trailer)
+			if got := resp.Header.Get("Location"); got != want {
+				t.Errorf("Location header = %q, want %q", got, want)
+			}
+			if got := resp.Trailer.Get("Location"); got != want {
+				t.Errorf("Location trailer = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRedact_HeaderEntries(t *testing.T) {
 	t.Parallel()
 
 	const m = `[REDACTED:header]`
-	cases := []struct{ name, in, want string }{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
+		{
+			"Unicode folding and whitespace",
+			`{"headerſ":[{"Key":"Set-Cookie ","value":"sid=fixture"}]}`,
+			`{"headerſ":[{"Key":"Set-Cookie ","value":"[REDACTED:header]"}]}`,
+		},
+		{
+			"HAR name preserves public values",
+			`{"headers":[{"name":"Accept","value":"text/plain"},{"value":"fixture","name":"Authorization"}]}`,
+			`{"headers":[{"name":"Accept","value":"text/plain"},{"value":"[REDACTED:header]","name":"Authorization"}]}`,
+		},
+		{
+			"mixed HAR and request keys",
+			`{"headers":[{"name":"Accept","key":"X-Trace","value":"fixture"}]}`,
+			`{"headers":[{"name":"Accept","key":"X-Trace","value":"[REDACTED:header]"}]}`,
+		},
 		{
 			"list shape keeps Content-Type",
 			`{"method":"PATCH","headers":[{"key":"Content-Type","value":"application/json"},` +
@@ -79,7 +132,7 @@ func TestRedact_HeaderEntries(t *testing.T) {
 		{
 			"cut inside an Authorization value",
 			`{"headers":[{"key":"Accept","value":"text/plain"},{"key":"Authorization","value":"synthetic-opa`,
-			`{"headers":[{"key":"Accept","value":"text/plain"},` + m,
+			withheldUnit,
 		},
 		{
 			"reversed member order",
@@ -121,6 +174,11 @@ func TestRedact_HeaderEntries(t *testing.T) {
 				`"],"accept":"` + m + `","X-Trace":["d"]}}`,
 		},
 		{
+			"duplicates use Unicode case folding while unrelated values survive",
+			`{"headers":{"X-K":"first","x-K":"second","Accept":"application/json"}}`,
+			`{"headers":{"X-K":"` + m + `","x-K":"` + m + `","Accept":"application/json"}}`,
+		},
+		{
 			"strings Go cannot bind as a header value",
 			`{"headers":[{"key":"Accept","value":{"x":"opaque-a"},"extra":"opaque-b"},"opaque-c",[{"y":"opaque-d"}],` +
 				`{"key":"A","value":"opaque-e","headers":[{"key":"B","value":"opaque-f"}]}],"h":{"headers":"opaque-g"}}`,
@@ -135,50 +193,32 @@ func TestRedact_HeaderEntries(t *testing.T) {
 		{
 			"cut inside a map member value",
 			`{"headers":{"Accept":"text/plain","Authorization": "synthetic-opa`,
-			`{"headers":{"Accept":"text/plain","Authorization": ` + m,
+			withheldUnit,
 		},
 		{
 			"cut inside a list string",
 			`{"headers":["a", "synthetic-opa`,
-			`{"headers":["a", ` + m,
+			withheldUnit,
 		},
 		{
 			"cut inside a string headers member",
 			`{"headers": "synthetic-opa`,
-			`{"headers": ` + m,
+			withheldUnit,
 		},
 		{
-			"stop between entries keeps what follows",
+			"malformed list between entries",
 			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
-			`{"headers":[{"key":"Accept","value":"text/plain"}, oops "tail"`,
+			withheldUnit,
 		},
 		{
-			"stop at a map key keeps it",
+			"cut inside a header name",
 			`{"headers":{"Accept":"text/plain","Autho`,
-			`{"headers":{"Accept":"text/plain","Autho`,
+			withheldUnit,
 		},
 		{
-			"no headers member",
+			"credential key-value pair outside headers",
 			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
-			`{"key":"Authorization","value":"opaque-a","items":["opaque-b"]}`,
+			`{"key":"Authorization","value":"[REDACTED:credential-field]","items":["opaque-b"]}`,
 		},
-	}
-	r := redact.New()
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			want := tc.want
-			if want == "" {
-				want = tc.in
-			}
-			got := r.Redact(tc.in)
-			if got != want {
-				t.Fatalf("Redact(%s)\n got %s\nwant %s", tc.in, got, want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %s to %s", got, again)
-			}
-		})
-	}
+	})
 }

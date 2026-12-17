@@ -90,6 +90,8 @@ type Config struct {
 	Audit audit.Sink
 	// Interrupter requests a graceful stop and brackets each turn; nil is a safe no-op.
 	Interrupter Interrupter
+	// RunScope optionally adds context state shared by the calls in one turn.
+	RunScope func(context.Context) context.Context
 	// OnFirstResponse fires once, at depth 0, the moment the model's first response
 	// of a turn is recorded (before that turn is rendered) — letting the CLI place
 	// the LLM ✓ status right after Connectors. Stored immutably (set in New), so it
@@ -129,6 +131,7 @@ type Agent struct {
 	sessionID              string        // Stable per-process correlation ID for the whole session.
 	newID                  func() string // ID generator (session/run/call IDs); injectable for tests.
 	interrupter            Interrupter   // Graceful-stop seam; nil is a no-op.
+	runScope               func(context.Context) context.Context
 	maxConsecutiveFailures int           // Consecutive no-progress tool calls before a halt-and-summarize; 0 disables.
 	welcomeTimeoutD        time.Duration // Overrides the default welcomeTimeout; 0 = use the constant default.
 	onFirstResponse        func()        // Fired once at the first depth-0 model response; nil is a no-op.
@@ -151,6 +154,7 @@ func New(_ context.Context, cfg Config, opts ...Option) *Agent {
 		audit:                  cfg.Audit,
 		newID:                  uuid.NewString,
 		interrupter:            cfg.Interrupter,
+		runScope:               cfg.RunScope,
 		maxConsecutiveFailures: cfg.Cfg.MaxConsecutiveFailures,
 		welcomeTimeoutD:        cfg.WelcomeTimeout,
 		onFirstResponse:        cfg.OnFirstResponse,
@@ -210,6 +214,9 @@ func (a *Agent) Run(ctx context.Context, task string, w io.Writer) error {
 	question := withUnanswered(a.unanswered, task)
 	seed = append(seed, schema.UserMessage(question))
 
+	if a.runScope != nil {
+		ctx = a.runScope(ctx)
+	}
 	answer, err := a.run(ctx, rs, seed, a.maxIter)
 	if err != nil {
 		if errors.Is(err, errInterrupted) {

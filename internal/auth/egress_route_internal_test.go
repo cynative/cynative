@@ -433,3 +433,16 @@ func fakeSOCKS5Server(t *testing.T) (net.Listener, <-chan string) {
 
 	return ln, got
 }
+
+func TestGuardedProtocolTracing(t *testing.T) {
+	t.Parallel()
+	for debug, trace := range map[string]bool{"": false, "http2debug=0": false, "http2debug=1": true, "gctrace=0,http2debug=2": true} {
+		e := mustEgress(t, map[string]string{"GODEBUG": debug})
+		tr := &http.Transport{ForceAttemptHTTP2: true}
+		e.ConfigureTransport(tr, Route{}, &net.Dialer{})
+		if trace && (tr.Protocols == nil || tr.Protocols.HTTP2() || !tr.Protocols.HTTP1()) ||
+			!trace && tr.Protocols != nil {
+			t.Errorf("GODEBUG=%q, protocols = %v", debug, tr.Protocols)
+		}
+	}
+}

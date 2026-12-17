@@ -20,7 +20,7 @@ const noOutput = "[script completed with no output]"
 
 // identityRedact is the no-op redactor for tests. sandbox.New requires a
 // non-nil redactor, so call sites pass this rather than nil.
-func identityRedact(s string) string { return s }
+func identityRedact(s string, _ bool) string { return s }
 
 // newSandbox builds a sandbox for tests with a 32 KB output cap. Pass nil for
 // verbose to disable logging; pass a [bytes.Buffer] pointer to capture it.

@@ -3,10 +3,9 @@ package auth
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
 	awshardening "github.com/cynative/cynative/internal/auth/aws"
@@ -195,10 +194,11 @@ func (p nameProv) AuthorizesHost(context.Context, string, authreq.ProviderArgs) 
 func TestDriveConcurrent(t *testing.T) {
 	t.Parallel()
 
-	mk := func(name string, visible bool, delay bool) func() connectorOutcome {
+	fastSeen := make(chan struct{})
+	mk := func(name string, visible bool) func() connectorOutcome {
 		return func() connectorOutcome {
-			if delay {
-				time.Sleep(20 * time.Millisecond) // a slow registrar finishes LAST in completion order.
+			if name == "slow" {
+				<-fastSeen
 			}
 
 			return connectorOutcome{
@@ -209,15 +209,15 @@ func TestDriveConcurrent(t *testing.T) {
 		}
 	}
 
-	var mu sync.Mutex
 	var seen []string
 	registrars := []func() connectorOutcome{
-		mk("slow", true, true), mk("fast", true, false), mk("quiet", false, false),
+		mk("slow", true), mk("fast", true), mk("quiet", false),
 	}
 	providers := driveConcurrent(registrars, func(s ConnectorStatus) {
-		mu.Lock()
 		seen = append(seen, s.Name)
-		mu.Unlock()
+		if s.Name == "fast" {
+			close(fastSeen)
+		}
 	})
 
 	want := []string{"slow", "fast", "quiet"}
@@ -229,7 +229,7 @@ func TestDriveConcurrent(t *testing.T) {
 			t.Errorf("providers[%d] = %q, want %q (return order must be registrar order)", i, got, w)
 		}
 	}
-	if len(seen) != 2 || seen[len(seen)-1] != "slow" {
+	if !slices.Equal(seen, []string{"fast", "slow"}) {
 		t.Errorf("emitted %v, want [fast, slow] in completion order (slow last)", seen)
 	}
 }

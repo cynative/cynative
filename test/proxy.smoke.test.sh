@@ -21,7 +21,7 @@ set -eu
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091  # sourced at runtime via a $0-relative path.
-. "$root/test/lib/e2e-guardrails.sh"
+. "$root/test/lib/connector-e2e.sh"
 
 case "$(uname -s)" in
 	Linux|Darwin) ;;
@@ -259,6 +259,26 @@ expect_rc 0 "$rc" "model read" "$err"
 grep -q "$marker" "$out" || { printf 'FAIL: answer lacks the fixture marker. stdout:\n' >&2; cat "$out" >&2; exit 1; }
 check_audit proxy ok "$marker"
 check_proxy read
+# No named credentials are available to the checker in this run. The
+# independent fixture value must be registered and absent from all outputs.
+unset CYNATIVE_E2E_FIXTURE_SECRET
+e2e_write_live_secrets "$workdir/fixtures"
+python3 -B - "$root/test/lib" "$workdir/fixtures" "$audit" "$out" "$err" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from connector_audit import engine
+
+fixtures, audit, out, err = sys.argv[2:]
+records, lines = engine.load_records(audit)
+if engine._read_live_secrets(fixtures) != ["cynative-redaction-probe"]:
+    sys.exit("FAIL: missing redaction probe")
+reply = Path(out).read_text()
+if "[REDACTED:credential-field]" not in reply:
+    sys.exit("FAIL: model did not return the filtered response")
+engine.credential_prepass(records, lines + [reply, Path(err).read_text()], fixtures)
+PY
 
 printf '== phase 3: denied write never reaches the proxy ==\n' >&2
 start_llm delete

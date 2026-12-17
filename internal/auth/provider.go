@@ -119,7 +119,7 @@ func rejectModelSuppliedCredential(req *http.Request, name string) error {
 		return fmt.Errorf("%w: unparseable URL query (provider %s): %w", ErrModelSuppliedCredential, name, perr)
 	}
 	for key := range params {
-		if isCredentialParam(key) {
+		if redact.IsCredentialParam(key) {
 			return fmt.Errorf("%w: %s query parameter present (provider %s)", ErrModelSuppliedCredential, key, name)
 		}
 	}
@@ -129,27 +129,6 @@ func rejectModelSuppliedCredential(req *http.Request, name string) error {
 	}
 
 	return nil
-}
-
-// credentialParams are the query parameters rejectModelSuppliedCredential refuses
-// for every connector. GitLab also authenticates RSS/ICS feed routes via
-// feed_token/rss_token, so those sit alongside the api-token names. The gitlab
-// connector's api_reference reads the same list.
-//
-//nolint:gochecknoglobals // immutable credential-name list.
-var credentialParams = []string{"private_token", "access_token", "job_token", "feed_token", "rss_token"}
-
-// isCredentialParam reports whether query key, ignoring a Rack-style bracket
-// suffix and case, is one of credentialParams.
-func isCredentialParam(key string) bool {
-	base := baseParamName(key)
-	for _, p := range credentialParams {
-		if strings.EqualFold(base, p) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // baseParamName strips a Rack-style bracket suffix from a parameter key, returning

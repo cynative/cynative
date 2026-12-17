@@ -166,7 +166,7 @@ func TestLogger_Log_SanitizesArguments(t *testing.T) {
 		want string
 	}{
 		{"default", nil, `{"url":"https://redacted-userinfo@h/x","headers":[{"key":"Authorization","value":"[REDACTED:header]"}]}`},
-		{"option", []audit.Option{audit.WithArgumentRedactor(fixedRedactor{}.Redact)}, `{"url":"[REDACTED]"}`},
+		{"option", []audit.Option{audit.WithArgumentRedactor(fixedRedactor{}.Redact), audit.WithArgumentRedactor(nil)}, `{"url":"[REDACTED]"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
