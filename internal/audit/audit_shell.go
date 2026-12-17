@@ -24,8 +24,15 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 	w := &fileWriter{
 		cfg: cfg, now: time.Now,
 		files: fileOps{
-			lock: lockFile, pause: time.Sleep, probe: probeActive, append: cfg.appendRecord,
-			list: os.ReadDir, archive: os.Rename, reserve: cfg.reserveBackup, remove: os.Remove,
+			lock:    lockFile,
+			pause:   time.Sleep,
+			probe:   probeActive,
+			append:  cfg.appendRecord,
+			list:    os.ReadDir,
+			archive: os.Rename,
+			reserve: cfg.reserveBackup,
+			retire:  cfg.retireBackup,
+			remove:  os.Remove,
 		},
 	}
 	if err := w.withLock(func() error {
@@ -112,8 +119,8 @@ func (cfg FileConfig) appendRecord(path string, p []byte) (int, error) {
 	return n, errors.Join(err, f.Close())
 }
 
-// Both handles are opened under the rotation lock with delete sharing
-// on Windows. A peer may legitimately retire both during compression.
+// All three handles share deletion on Windows so a peer can retire the
+// generation during compression. The job file contains no audit data.
 func (cfg FileConfig) reserveBackup(path string) (*archiveJob, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
@@ -122,24 +129,53 @@ func (cfg FileConfig) reserveBackup(path string) (*archiveJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	original, err := src.Stat()
-	if err != nil {
-		return nil, errors.Join(err, src.Close())
-	}
 	tmp, err := openArchive(path+stagingSuffix, true)
 	if err != nil {
 		return nil, errors.Join(err, src.Close())
 	}
-	closeFiles := func() error { return errors.Join(tmp.Close(), src.Close()) }
-	partial, err := tmp.Stat()
+	note, err := openArchive(path+jobSuffix, true)
 	if err != nil {
+		return nil, errors.Join(err, tmp.Close(), src.Close())
+	}
+	return cfg.archiveJob(src, tmp, note)
+}
+
+func (cfg FileConfig) archiveJob(src, tmp, note *os.File) (*archiveJob, error) {
+	closeFiles := func() error { return errors.Join(note.Close(), tmp.Close(), src.Close()) }
+	original, srcErr := src.Stat()
+	partial, tmpErr := tmp.Stat()
+	record, noteErr := note.Stat()
+	if err := errors.Join(srcErr, tmpErr, noteErr); err != nil {
 		return nil, errors.Join(err, closeFiles())
 	}
 	return &archiveJob{
 		compress: func() error { return cfg.compressBackup(src, tmp) },
 		close:    closeFiles,
-		publish:  func() (bool, error) { return cfg.publishBackup(path, original, partial) },
+		retired:  func() (bool, error) { return retirementRecorded(note) },
+		source:   func() error { return sameArchive(src.Name(), original) },
+		stage:    func() error { return sameArchive(tmp.Name(), partial) },
+		publish:  func() error { return cfg.publishBackup(src.Name(), record) },
 	}, nil
+}
+
+func (cfg FileConfig) retireBackup(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	marked, err := retirementRecorded(f)
+	if err == nil && !marked {
+		err = cfg.markRetired(f)
+	}
+	return errors.Join(err, f.Close())
+}
+
+func (cfg FileConfig) markRetired(f *os.File) error {
+	if err := cfg.check(); err != nil {
+		return err
+	}
+	_, err := f.WriteAt([]byte{retiredFlag}, 0)
+	return err
 }
 
 func (cfg FileConfig) compressBackup(src, tmp *os.File) error {
@@ -159,28 +195,24 @@ func sameArchive(path string, original os.FileInfo) error {
 	return nil
 }
 
-func (cfg FileConfig) publishBackup(path string, original, partial os.FileInfo) (bool, error) {
-	if err := sameArchive(path, original); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return true, nil
-		}
-		return false, err
+func (cfg FileConfig) publishBackup(path string, record os.FileInfo) error {
+	if err := sameArchive(path+jobSuffix, record); err != nil {
+		return err
 	}
-	tmp := path + stagingSuffix
-	if err := sameArchive(tmp, partial); err != nil {
-		return false, err
+	if err := cfg.removeArchiveFile(path + jobSuffix); err != nil {
+		return err
 	}
 	if err := cfg.check(); err != nil {
-		return false, err
+		return err
 	}
-	if err := os.Rename(tmp, path+".gz"); err != nil {
-		return false, err
+	if err := os.Rename(path+stagingSuffix, path+".gz"); err != nil {
+		return err
 	}
 	// A failure here leaves both complete copies as one generation.
-	return false, cfg.removePlain(path)
+	return cfg.removeArchiveFile(path)
 }
 
-func (cfg FileConfig) removePlain(path string) error {
+func (cfg FileConfig) removeArchiveFile(path string) error {
 	if err := cfg.check(); err != nil {
 		return err
 	}

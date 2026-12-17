@@ -339,21 +339,24 @@ An unreadable first timestamp in a nonempty active file causes the next
 append to preserve that file as a backup and start a new log.
 
 Backup names use UTC with millisecond precision, in the format earlier
-releases recognize. During rotation, the writer creates a `.gz.part` file
-beside the plain backup. It compresses outside the lock, then checks both
-files under the lock before publishing the gzip file.
+releases recognize. Backups stay plain by default (`audit.compress: false`).
+When you enable compression, the writer creates a `.gz.part` file and a
+temporary `.gz.job` file beside the plain backup. It compresses outside the
+lock, then checks the files under the lock before publishing the gzip copy.
+The job file holds no audit data. It lets another writer signal that it
+is pruning that backup, even if the clock changes.
 
 A rotation, compression or pruning failure stops the writer. An interrupted
-or failed compression can leave a partial file. Only retention removes
-abandoned partial files, so a delayed writer cannot delete a newer file
-with the same name. The plain backup, any partial file and the completed
-gzip copy count as one generation and expire together.
+or failed compression can leave temporary files. Leave them in place while
+writers are running. Retention treats the plain backup, gzip copy and
+temporary files as one generation.
 
 **Before downgrading**, stop all writers. Older releases ignore `.gz.part`
-files. Check for a complete plain or gzip backup for each partial file.
-Remove redundant partial copies according to your audit retention policy.
-If a complete backup is missing, secure the partial file for recovery under
-the same policy. Give each older writer a separate audit path.
+and `.gz.job` files. Check for a complete plain or gzip backup for each
+partial file. Remove redundant partial copies and job files according to
+your audit retention policy. If a complete backup is missing, secure the
+partial file for recovery under the same policy. Give each older writer a
+separate audit path.
 
 To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.

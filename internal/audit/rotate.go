@@ -69,11 +69,13 @@ type FileConfig struct {
 }
 
 const (
-	bytesPerMB    = 1 << 20
-	defaultSizeMB = 100
-	lockRetry     = 10 * time.Millisecond
-	lockTimeout   = 5 * time.Second
-	stagingSuffix = ".gz.part"
+	bytesPerMB         = 1 << 20
+	defaultSizeMB      = 100
+	lockRetry          = 10 * time.Millisecond
+	lockTimeout        = 5 * time.Second
+	stagingSuffix      = ".gz.part"
+	jobSuffix          = ".gz.job"
+	retiredFlag   byte = 1
 	// The previous writer's retention parser reads this exact format as UTC.
 	backupLayout  = "2006-01-02T15-04-05.000"
 	preciseLayout = "2006-01-02T15-04-05.000000000Z"
@@ -114,13 +116,15 @@ type fileState struct {
 	oldest time.Time
 }
 
-// An archive job owns two open handles from rotation until publication.
-// Only retention unlinks a partial file. After the lock is released, a
-// clock correction can let a later generation reuse either pathname.
+// The job holds the source, stage and retirement record open until the
+// writer reacquires the lock. A later generation may reuse all three names.
 type archiveJob struct {
 	compress func() error
 	close    func() error
-	publish  func() (bool, error) // Reports a missing source for retention checks.
+	retired  func() (bool, error)
+	source   func() error
+	stage    func() error
+	publish  func() error
 }
 
 type fileOps struct {
@@ -131,6 +135,7 @@ type fileOps struct {
 	list    func(dir string) ([]fs.DirEntry, error)
 	archive func(src, dst string) error
 	reserve func(path string) (*archiveJob, error)
+	retire  func(path string) error
 	remove  func(path string) error
 }
 
@@ -181,29 +186,66 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 	if err != nil {
 		return n, errors.Join(err, job.close())
 	}
-	return n, w.publish(job, rotated)
+	return n, w.publish(job)
 }
 
-// Hold both file identities until we have the lock again. Close under
+// Hold all three file identities until we have the lock again. Close under
 // the lock so Windows can finish a peer's pending deletion before the
 // identity checks. If the lock fails, release only our handles.
-func (w *fileWriter) publish(job *archiveJob, rotated backup) error {
+func (w *fileWriter) publish(job *archiveJob) error {
 	closed := false
 	err := w.withLock(func() error {
 		closed = true
-		if err := job.close(); err != nil {
-			return err
-		}
-		missing, err := job.publish()
-		if err == nil && missing {
-			return w.confirmPruned(rotated)
-		}
-		return err
+		return job.settle()
 	})
 	if !closed {
 		return errors.Join(err, job.close())
 	}
 	return err
+}
+
+// A new job file is empty. Its only valid transition is a single byte
+// written by retention under the path lock. The reader holds the exact
+// file open, so the signal survives unlink without a persistent journal.
+func retirementRecorded(f io.ReaderAt) (bool, error) {
+	var data [2]byte
+	n, err := f.ReadAt(data[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if n != 1 || data[0] != retiredFlag {
+		return false, errArchiveChanged
+	}
+	return true, nil
+}
+
+// Read the peer's decision through our own handle before closing it.
+// The stage goes first during pruning. A missing source with the original
+// stage still present cannot be explained by a legitimate prune.
+func (job *archiveJob) settle() error {
+	retired, err := job.retired()
+	if err = errors.Join(err, job.close()); err != nil {
+		return err
+	}
+	source, stage := job.source(), job.stage()
+	if retired && archiveGone(stage) && (source == nil || archiveGone(source)) {
+		return nil
+	}
+	if errors.Is(source, fs.ErrNotExist) || errors.Is(stage, fs.ErrNotExist) {
+		return errArchiveMissing
+	}
+	if err = errors.Join(source, stage); err != nil || retired {
+		// Both files may still exist if a peer stopped just after marking.
+		return err
+	}
+	return job.publish()
+}
+
+func archiveGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, errArchiveChanged)
 }
 
 // Lock acquisition has its own bound even when no MCP settlement is active.
@@ -354,6 +396,18 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 }
 
 func (w *fileWriter) prune(b backup) error {
+	// Record the decision before the first unlink. The compressor can
+	// observe it even after the last name is removed and the clock rolls
+	// back. Never attest to retirement of an already incomplete pair.
+	if slices.Contains(b.files, b.path+jobSuffix) && slices.Contains(b.files, b.path) &&
+		slices.Contains(b.files, b.path+stagingSuffix) {
+		if err := w.cfg.check(); err != nil {
+			return err
+		}
+		if err := w.files.retire(b.path + jobSuffix); err != nil {
+			return err
+		}
+	}
 	// ReadDir sorts by name. Remove the stage before either complete
 	// copy so an interrupted prune cannot strand only a partial file.
 	for _, path := range slices.Backward(b.files) {
@@ -367,27 +421,10 @@ func (w *fileWriter) prune(b backup) error {
 	return nil
 }
 
-// Never restore a backup a peer has already retired. An unexplained loss
-// remains fatal. This check runs under the same lock as retention.
-func (w *fileWriter) confirmPruned(b backup) error {
-	if rotateDueByAge(b.at, w.now(), retentionFromDays(w.cfg.RetentionDays)) {
-		return nil
-	}
-	backups, err := w.backups()
-	if err != nil {
-		return err
-	}
-	n := w.cfg.MaxBackups
-	if n > 0 && len(backups) >= n && backups[n-1].at.After(b.at) {
-		return nil
-	}
-	return errArchiveMissing
-}
-
-// Staged and compressed copies belong to the same generation. The
+// The retirement record, stage and completed copies form one generation. The
 // configured extension itself may be .gz, or empty.
 func archiveBase(name, ext string) string {
-	for _, suffix := range []string{stagingSuffix, ".gz"} {
+	for _, suffix := range []string{stagingSuffix, jobSuffix, ".gz"} {
 		if strings.HasSuffix(name, ext+suffix) {
 			return strings.TrimSuffix(name, suffix)
 		}

@@ -34,7 +34,7 @@ func openArchive(path string, stage bool) (*os.File, error) {
 	const sharing = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
 	access, creation := uint32(windows.GENERIC_READ), uint32(windows.OPEN_EXISTING)
 	if stage {
-		access, creation = windows.GENERIC_WRITE, windows.CREATE_NEW
+		access, creation = windows.GENERIC_READ|windows.GENERIC_WRITE, windows.CREATE_NEW
 	}
 	h, err := windows.CreateFile(
 		name,

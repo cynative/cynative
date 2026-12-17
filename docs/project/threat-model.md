@@ -156,11 +156,14 @@ credentials the operator supplies.
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.
   This relies on a private directory, one path per file, a local filesystem
-  with working advisory locks, and cooperating writers. Compression runs
-  outside the lock. Publication checks the identities of the plain backup
-  and partial copy under the lock. Retention removes abandoned partial
-  copies with their generation. An older release cannot prune partial
-  copies, so operators must account for them before downgrading.
+  with working advisory locks, and cooperating writers. Optional compression
+  runs outside the lock. The writer checks the backup, partial copy and
+  job file under the lock before publication. Retention marks an active
+  job before removing the partial copy and backup. The mark records a
+  pruning decision within that private directory. Anyone able to modify
+  the files there can interfere with audit or retention. Older releases
+  ignore partial copies and job files, so operators must account for them
+  before downgrading.
   Compression and retention failures propagate through the audit failure
   latch. Writers recheck the latch during lock waits and before committing
   changes. Filesystem calls already in progress can still complete.

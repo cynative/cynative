@@ -79,11 +79,18 @@ the hard deadline and cancels outstanding calls if the worker exits. It
 waits for call settlement and reaps the process before releasing the slot.
 CLI and MCP audit writers lock a persistent sibling of the log around
 appends, rotation and retention. Each lock wait has a five-second limit.
-Both writers keep up to 10 backup generations on rotation. A writer
-creates a `.gz.part` file during rotation, releases the lock to compress
-the plain backup and keeps both files open until it reacquires the lock.
-It then closes the handles and checks both file identities before publishing.
-Only locked retention removes an abandoned partial file. This protects a
-later writer if a clock change lets it reuse the name. If a peer has
-already pruned the backup, the writer checks the retention policy before
-accepting its absence.
+Both writers keep up to 10 backup generations on rotation. Backups stay
+plain by default.
+
+With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
+empty `.gz.job` file. The writer keeps both open with the plain backup
+while it compresses outside the lock. A peer pruning that generation
+marks the job with one byte under the lock before removing the partial
+file, job and plain backup in that order.
+
+On reacquiring the lock, the compressor reads the mark through its original
+handle. The mark survives removal of the name and belongs to that job even
+if a clock change lets a later writer reuse the name. The compressor checks
+file identities before publishing. A peer may have stopped after removing
+the partial file. A missing plain backup with the original partial file
+still in place cannot result from pruning and fails the write.
