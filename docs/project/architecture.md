@@ -38,89 +38,13 @@ trips (`max_iterations`, `max_total_tokens`, `max_consecutive_failures`).
 `code_execution` runs many calls inside one iteration. `verify_findings`
 and sub-agents nest their own loops under the same gate and budget.
 
-## Credential redaction
+### Credential redaction
 
-The CLI sanitizes tasks and stdin before adding the piped-input fence. The
-transport sanitizes headers before connector diagnostics and reads the body
-once for both HTTP output formats. The sandbox sanitizes each console
-argument before joining them and counts the original bytes against its
-capture limit. API reference answers and errors are sanitized before they
-leave the tool. The model and audit boundaries also filter their inputs.
-
-The direct HTTP formatter keeps the decoded body separate from the status
-line and headers. It displays sanitized trailers with a `Trailer-` prefix
-so HTTP chunk lengths stay out of the document. At the model boundary,
-`toolcall.RedactMessage` filters tool output and piped input inside their
-respective fences, then escapes the closing delimiters again. This keeps
-the model from losing a workflow to an XML parse of the host's wrapper.
-
-`internal/redact` chooses a parser from the media type or the content. GitHub
-raw files can contain source or YAML even when the media type ends in
-`raw+json`. The transport repairs invalid UTF-8 in plain text and withholds
-structured responses that need repair. This keeps a Kubernetes lookup from
-using altered metadata under the original document hash.
-JSON, XML and YAML use `encoding/json`, `encoding/xml` and
-`go.yaml.in/yaml/v3`. The redactor inspects decoded string values, including
-up to four levels of embedded documents. It retains JSON member order,
-duplicate members and numeric spelling. A credential name can follow its
-value. In an object with duplicate names, any sensitive name protects every
-string value in that pair. Pagination cursors and secret references remain
-usable. In workflow YAML, the reader keeps `permissions.id-token` access
-levels and standalone references to secrets and step outputs in `env`,
-`with` and `secrets`. A credential field with a literal or a fallback
-expression is masked.
-
-The CLI and MCP mask URL credentials through the last `@` in the authority,
-including in a URL encoded once. A literal `[//user:password@host/path]`
-triggers masking even inside a cursor. An encoded bracket in an opaque
-cursor does not start a new address.
-
-For registered signed download hosts, the filter removes the query and
-fragment even when the hostname uses a Unicode spelling. A matching path
-segment or a hostname after the only `?` leaves the cursor intact. A JSON
-string containing a signed URL and escaped whitespace can lose its entire
-query and the text following it.
-
-The [CLI redirect handle](../connectors/github.md#host-pinning) omits the
-port from its display. A follow-up checks the original destination, including
-its port. [MCP download redirects](../mcp.md#download-redirects) expose the
-exact signed URLs to the client in the final reply.
-
-In workflow commands, a complete reference such as
-`--password='${{ secrets.DB_PASSWORD }}'` stays readable. GitHub evaluates
-the reference before shell quoting. A shell variable such as `$PASSWORD`
-can also survive on its own or in double quotes. Single quotes make that
-shell variable literal. A value that mixes a reference with literal text
-is masked as a whole.
-
-Modified strings can have different escaping. Rewritten YAML and XML can
-lose comments and formatting. Inputs with YAML aliases or merges are
-withheld because the original scalar could disclose the same credential.
-Cynative also withholds a document when masking would collapse distinct
-YAML keys into one or change an XML namespace URI.
-For shell command arguments, `mvdan.cc/sh/v3/syntax` identifies words without
-running a shell. An ambiguous command with a credential flag is replaced
-with `[REDACTED:opaque-shell-command]`. A changed rendering must be stable on
-one verification pass or the redactor withholds it. A final check for
-recognizable tokens also covers metadata such as XML names and YAML anchors.
-
-When a guide containing fenced examples fails to parse as a single YAML
-or XML document, the text fallback can inspect the examples separately.
-A credential label immediately before a Markdown fence masks the whole
-example. Subsequent examples are still processed independently.
-An explicitly declared document must still parse in its stated format.
-
-For Kubernetes `api_reference` the transport checks every node in the
-OpenAPI document, even below `components.schemas` where the Kubernetes
-scanner stops counting elements. A redaction refusal ends that lookup
-before distillation. It does not trigger the retry for a stale hash.
-See [response handling](../mcp.md#reading-redacted-responses) for recovery.
-
-The connector tests check the output independently of the Go parsers.
-For a live fixture, set `CYNATIVE_E2E_FIXTURE_SECRET` to the synthetic
-value planted in it. The checker cannot infer credentials from an ambient
-profile. See the [threat model](threat-model.md#weaknesses-countered) for
-the limits of redaction.
+The CLI and MCP server use `internal/redact` to mask credentials in HTTP
+responses before scripts see them. The same filter checks audit records and
+text sent to the model. It preserves fields such as pagination cursors but can
+[withhold incomplete documents](../mcp.md#reading-redacted-responses). See the
+[threat model](threat-model.md#weaknesses-countered) for detection limits.
 
 ## MCP process boundary
 
