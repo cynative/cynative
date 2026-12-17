@@ -18,6 +18,9 @@ func exclusiveLock(f *os.File) error {
 	return err
 }
 
-func openArchive(path string) (*os.File, error) {
+func openArchive(path string, stage bool) (*os.File, error) {
+	if stage {
+		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	}
 	return os.Open(path)
 }

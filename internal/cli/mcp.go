@@ -32,6 +32,7 @@ type auditSinkOptions struct {
 	actor       string
 	diagnostics io.Writer
 	auditFailed func() bool
+	interrupted func() bool
 	options     []audit.Option
 }
 

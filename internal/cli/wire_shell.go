@@ -98,9 +98,17 @@ func buildController(editor *editorTarget, state *interrupt.State) *ui.TerminalC
 // and newDeps already carries the controller branches; inlining this pushes it
 // past the complexity-6 shell budget.
 func newAuditSinkShell(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error) {
+	return researchAuditSink(cfg, prov, nil)
+}
+
+func researchAuditSink(
+	cfg config.Config,
+	prov *audit.AgentProvenance,
+	interrupted func() bool,
+) (audit.Sink, func() error, error) {
 	return openAuditSinkShell(cfg, prov, auditSinkOptions{
 		actor: cfg.LLM.Provider + "/" + cfg.LLM.Model, diagnostics: os.Stderr,
-		options: auditRedactors(),
+		interrupted: interrupted, options: auditRedactors(),
 	})
 }
 
@@ -121,6 +129,7 @@ func openAuditSinkShell(
 		Compress:      cfg.Audit.Compress,
 		MaxBackups:    auditBackupLimit,
 		Failed:        settings.auditFailed,
+		Interrupted:   settings.interrupted,
 	})
 	if err != nil {
 		return nil, nil, err // runResearch wraps with "open audit log:".
@@ -221,6 +230,9 @@ func (d *deps) wireCLI() {
 	d.out, d.errOut = os.Stdout, os.Stderr
 	d.stdinIsTTY, d.hasTerminal = stdinIsTTY, hasTerminal
 	d.readStdin, d.interrupter = readStdin, interrupter
+	d.newAuditSink = func(cfg config.Config, prov *audit.AgentProvenance) (audit.Sink, func() error, error) {
+		return researchAuditSink(cfg, prov, state.Interrupted)
+	}
 	d.run = d.runResearch
 }
 

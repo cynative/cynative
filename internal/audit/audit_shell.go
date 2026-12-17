@@ -112,26 +112,47 @@ func (cfg FileConfig) appendRecord(path string, p []byte) (int, error) {
 	return n, errors.Join(err, f.Close())
 }
 
-// Compress without the shared lock. A peer can retire the plain archive
-// while the copy runs. Report a missing source separately so the writer
-// can check retention without discarding an I/O or cleanup error.
-func (cfg FileConfig) compressBackup(path string, locked exclusive) (bool, error) {
-	src, err := openArchive(path)
+type archiveStage struct {
+	src, tmp *os.File
+	info     os.FileInfo
+}
+
+// Reserve a unique stage for the generation under the lock. A crash can
+// leave the stage behind, so age and count retention own it alongside the
+// original. A peer can prune both while compression runs outside the lock.
+func beginArchive(path string) (archiveStage, error) {
+	src, err := openArchive(path, false)
 	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
+		return archiveStage{}, nil
 	}
 	if err != nil {
-		return false, err
+		return archiveStage{}, err
 	}
 	info, err := src.Stat()
 	if err != nil {
-		return false, errors.Join(err, src.Close())
+		return archiveStage{}, errors.Join(err, src.Close())
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cynative-gzip-*")
+	tmp, err := openArchive(path+stagingSuffix, true)
 	if err != nil {
-		return false, errors.Join(err, src.Close())
+		return archiveStage{}, errors.Join(err, src.Close())
 	}
-	return cfg.finishBackup(path, info, src, tmp, locked)
+	return archiveStage{src: src, tmp: tmp, info: info}, nil
+}
+
+func (cfg FileConfig) compressBackup(path string, locked exclusive) (bool, error) {
+	var stage archiveStage
+	err := locked(func() error {
+		var openErr error
+		stage, openErr = beginArchive(path)
+		return openErr
+	})
+	if stage.src == nil {
+		return err == nil, err
+	}
+	if err != nil {
+		return false, errors.Join(err, stage.src.Close(), stage.tmp.Close(), removeTemp(stage.tmp.Name()))
+	}
+	return cfg.finishBackup(path, stage.info, stage.src, stage.tmp, locked)
 }
 
 func (cfg FileConfig) finishBackup(path string, info os.FileInfo, src, tmp *os.File, locked exclusive) (bool, error) {

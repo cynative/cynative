@@ -323,7 +323,9 @@ committed. If audit cannot open, the server does not start serving.
 CLI and MCP processes can share the same regular file on a local filesystem.
 The default is `~/.cynative/audit.log`. Each writer locks a persistent sibling
 named `audit.log.lock` while it checks size and age, rotates, prunes and
-appends. Leave the lock in place. Use a private directory, the
+appends. Leave the lock in place. Each lock attempt retries contention for
+up to 5 seconds. A CLI interrupt can end a wait sooner. An expired or
+interrupted wait fails the audit operation. Use a private directory, the
 same path and the same rotation settings for all writers. Avoid aliases,
 symlinks, network filesystems and concurrent writers from older versions.
 Sequence numbers are local to a process. Use session and call IDs to group
@@ -337,10 +339,14 @@ An unreadable first timestamp in a nonempty active file causes the next
 append to preserve that file as a backup and start a new log.
 
 Backup names use UTC with millisecond precision, in the format earlier
-releases recognize. Compression runs outside the lock. The writer takes
-the lock again before publishing a gzip file. An interrupted compression
-can leave a plain backup or both copies of one generation. A rotation,
-compression or pruning failure stops the writer.
+releases recognize. Under the lock, the writer creates a `.gz.part` file
+beside the plain backup. It compresses outside the lock and checks the
+original under the lock before publishing the gzip file. If compression
+is interrupted, the plain backup, any partial file and the completed gzip
+copy count as one generation and expire together. Older releases do not
+prune `.gz.part` files. If you downgrade, check for leftover stages after
+all writers have stopped. A rotation, compression or pruning failure stops
+the writer.
 
 To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.

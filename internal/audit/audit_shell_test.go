@@ -198,7 +198,9 @@ func TestAuditConcurrentRotation(t *testing.T) {
 	for _, compress := range []bool{false, true} {
 		t.Run("compress="+strconv.FormatBool(compress), func(t *testing.T) {
 			t.Parallel()
-			path := filepath.Join(t.TempDir(), "multi.audit.log")
+			// Exercise compressed archive and staging paths beyond MAX_PATH
+			// on the native Windows test job. Each component stays short.
+			path := filepath.Join(t.TempDir(), strings.Repeat("a", 120), strings.Repeat("b", 120), "multi.audit.log")
 			actors := []string{"cli", "mcp1", "mcp2"}
 			stamp := time.Now().UTC()
 			startAuditWriters(t, path, actors, compress, stamp)

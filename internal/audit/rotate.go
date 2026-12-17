@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,12 +63,17 @@ type FileConfig struct {
 	// Failed reports a latched audit failure. Orderly shutdown must still
 	// allow admitted calls to record their results.
 	Failed func() bool
+	// Interrupted stops the CLI's lock wait without dropping uncontended
+	// result records during a graceful interrupt.
+	Interrupted func() bool
 }
 
 const (
 	bytesPerMB    = 1 << 20
 	defaultSizeMB = 100
 	lockRetry     = 10 * time.Millisecond
+	lockTimeout   = 5 * time.Second
+	stagingSuffix = ".gz.part"
 	// The previous writer's retention parser reads this exact format as UTC.
 	backupLayout  = "2006-01-02T15-04-05.000"
 	preciseLayout = "2006-01-02T15-04-05.000000000Z"
@@ -77,6 +83,7 @@ var (
 	errOversize       = errors.New("audit: record exceeds maximum file size")
 	errFileType       = errors.New("audit: expected a regular file")
 	errLockBusy       = errors.New("audit: file lock busy")
+	errBackupTime     = errors.New("audit: cannot represent the next backup timestamp")
 	errArchiveMissing = errors.New("audit: archive disappeared before compression")
 	errSettlement     = errors.New("audit: settlement failed")
 )
@@ -155,7 +162,7 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 		return n, err
 	}
 	// The plain archive is complete. Other writers can append and rotate
-	// while we compress it. Reacquire the path lock only to publish.
+	// during the copy. Reserve and publish the stage under the path lock.
 	missing, err := w.files.compress(rotated.path, w.withLock)
 	if err == nil && missing {
 		err = w.withLock(func() error { return w.confirmPruned(rotated) })
@@ -163,26 +170,39 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Never sleep in a blocking kernel lock after an MCP settlement has expired.
-// A waiting writer also rechecks the latch immediately after acquiring the lock.
+// Lock acquisition has its own bound even when no MCP settlement is active.
+// Recheck after acquiring the lock in case the owner released it too late.
 func (w *fileWriter) withLock(fn func() error) error {
+	deadline := w.now().Add(lockTimeout)
+	waiting := false
 	for {
-		if err := w.cfg.check(); err != nil {
+		if err := w.lockStatus(deadline, waiting); err != nil {
 			return err
 		}
 		lock, err := w.files.lock(w.cfg.Path + ".lock")
 		if errors.Is(err, errLockBusy) {
+			waiting = true
 			w.files.pause(lockRetry)
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("audit: lock: %w", err)
 		}
-		if err = w.cfg.check(); err == nil {
+		if err = w.lockStatus(deadline, waiting); err == nil {
 			err = fn()
 		}
 		return errors.Join(err, lock.Close())
 	}
+}
+
+func (w *fileWriter) lockStatus(deadline time.Time, waiting bool) error {
+	if !w.now().Before(deadline) {
+		return fmt.Errorf("audit: waiting for path lock: %w", context.DeadlineExceeded)
+	}
+	if waiting && w.cfg.Interrupted != nil && w.cfg.Interrupted() {
+		return fmt.Errorf("audit: waiting for path lock: %w", context.Canceled)
+	}
+	return w.cfg.check()
 }
 
 func (w *fileWriter) locked(p []byte) (int, backup, error) {
@@ -239,16 +259,13 @@ func (w *fileWriter) backups() ([]backup, error) {
 	group := make(map[string]int)
 	for _, entry := range entries {
 		name := entry.Name()
-		at, ok := backupTime(name, prefix, ext)
+		plain := archiveBase(name, ext)
+		at, ok := backupTime(plain, prefix, ext)
 		if !ok {
 			continue
 		}
 		if !entry.Type().IsRegular() {
 			return nil, errFileType
-		}
-		plain := name
-		if strings.HasSuffix(name, ext+".gz") {
-			plain = strings.TrimSuffix(name, ".gz")
 		}
 		idx, found := group[plain]
 		if !found {
@@ -273,8 +290,14 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 		if len(backups) > 0 && !stamp.After(backups[0].at) {
 			stamp = backups[0].at.Truncate(time.Millisecond).Add(time.Millisecond)
 		}
-		ext := filepath.Ext(w.cfg.Path)
-		dst := strings.TrimSuffix(w.cfg.Path, ext) + "-" + stamp.Format(backupLayout) + ext
+		dir, base := filepath.Split(w.cfg.Path)
+		ext := filepath.Ext(base)
+		prefix := strings.TrimSuffix(base, ext) + "-"
+		name := prefix + stamp.Format(backupLayout) + ext
+		if decoded, ok := backupTime(name, prefix, ext); !ok || !decoded.Equal(stamp) {
+			return rotated, errBackupTime
+		}
+		dst := filepath.Join(dir, name)
 		if err = w.cfg.check(); err != nil {
 			return rotated, err
 		}
@@ -295,11 +318,18 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 }
 
 func (w *fileWriter) prune(b backup) error {
-	for _, path := range b.files {
+	// ReadDir sorts by name. Remove the stage before either complete
+	// copy so an interrupted prune cannot strand only a partial file.
+	for _, path := range slices.Backward(b.files) {
 		if err := w.cfg.check(); err != nil {
 			return err
 		}
-		if err := w.files.remove(path); err != nil {
+		err := w.files.remove(path)
+		if path == b.path+stagingSuffix && errors.Is(err, fs.ErrNotExist) {
+			// A failing compressor can clean up its own stage concurrently.
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -323,18 +353,25 @@ func (w *fileWriter) confirmPruned(b backup) error {
 	return errArchiveMissing
 }
 
+// Staged and compressed copies belong to the same generation. The
+// configured extension itself may be .gz, or empty.
+func archiveBase(name, ext string) string {
+	for _, suffix := range []string{stagingSuffix, ".gz"} {
+		if strings.HasSuffix(name, ext+suffix) {
+			return strings.TrimSuffix(name, suffix)
+		}
+	}
+	return name
+}
+
 func backupTime(name, prefix, ext string) (time.Time, bool) {
 	stamp, ok := strings.CutPrefix(name, prefix)
 	if !ok {
 		return time.Time{}, false
 	}
-	if compressed, gz := strings.CutSuffix(stamp, ext+".gz"); gz {
-		stamp = compressed
-	} else {
-		stamp, ok = strings.CutSuffix(stamp, ext)
-		if !ok {
-			return time.Time{}, false
-		}
+	stamp, ok = strings.CutSuffix(stamp, ext)
+	if !ok {
+		return time.Time{}, false
 	}
 	if at, err := time.Parse(backupLayout, stamp); err == nil {
 		return at, at.Format(backupLayout) == stamp

@@ -5,6 +5,8 @@ package audit
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -20,18 +22,26 @@ func exclusiveLock(f *os.File) error {
 }
 
 // A peer may legitimately retire this generation as we compress it.
-func openArchive(path string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
+func openArchive(path string, stage bool) (*os.File, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(extendedArchivePath(abs))
 	if err != nil {
 		return nil, err
 	}
 	const sharing = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	access, creation := uint32(windows.GENERIC_READ), uint32(windows.OPEN_EXISTING)
+	if stage {
+		access, creation = windows.GENERIC_WRITE, windows.CREATE_NEW
+	}
 	h, err := windows.CreateFile(
 		name,
-		windows.GENERIC_READ,
+		access,
 		sharing,
 		nil,
-		windows.OPEN_EXISTING,
+		creation,
 		windows.FILE_ATTRIBUTE_NORMAL,
 		0,
 	)
@@ -39,4 +49,18 @@ func openArchive(path string) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// Match the short path threshold in Go's os.OpenFile. Resolve relative
+// paths and separators with filepath.Abs before adding a verbatim prefix.
+func extendedArchivePath(abs string) string {
+	const shortPathLimit = 248
+	if len(abs) < shortPathLimit || strings.HasPrefix(abs, `\\?\`) || strings.HasPrefix(abs, `\\.\`) ||
+		strings.HasPrefix(abs, `\??\`) {
+		return abs
+	}
+	if host, ok := strings.CutPrefix(abs, `\\`); ok {
+		return `\\?\UNC\` + host
+	}
+	return `\\?\` + abs
 }
