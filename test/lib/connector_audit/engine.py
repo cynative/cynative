@@ -1251,12 +1251,12 @@ def _read_live_secrets(secrets_path):
     """Decode the private fixture file. Offline replay can omit the file."""
     if secrets_path is None:
         return []
-    text = None
     try:
-        text = open(secrets_path, encoding="utf-8").read()
-    except OSError as e:
-        insecure("credential prepass: cannot read live-secrets file %s: %s - failing closed"
-                 % (secrets_path, e))
+        with open(secrets_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        # The OS error can repeat the caller's private fixture path.
+        insecure("credential prepass: cannot read live-secrets file - failing closed")
     except UnicodeDecodeError:
         insecure("credential prepass: live-secrets file is not valid UTF-8 - failing closed")
     out = {}
@@ -2618,6 +2618,13 @@ def _shared_selftest():
         # Live suites always include a planted fixture. Offline replay omits the file.
         p_empty_secrets = _write(tmp, "")
         p_missing_secrets = os.path.join(tmp, "no-such-secrets.txt")
+
+        def _private_fixture_error():
+            msg, code = _verdict(lambda: cp([clean_line], p_missing_secrets))
+            assert code == SECURITY, "missing fixture must be fatal"
+            assert msg == "SECURITY: credential prepass: cannot read live-secrets file - failing closed\n", (
+                "fixture diagnostic must not include the path or OS error")
+
         # class-1 multi-line: a verbatim leak of the WHOLE credential blob is caught, but a
         # benign audit carrying only its non-secret fragments ("{", the project id) must
         # NOT false-positive - the regression the base64 exact-value encoding closes.
@@ -2759,6 +2766,7 @@ def _shared_selftest():
             ("cred_noncanonical_escape", 4, lambda: _guard(lambda: cp(["aa%2fbb+cc=dd-EE"], p_secrets))),
             ("cred_encoded_digit", 4, lambda: _guard(lambda: cp(["s3cr%33t-ambient-value-xyz0"], p_secrets))),
             ("cred_missing_secrets_file", 4, lambda: _guard(lambda: cp([clean_line], p_missing_secrets))),
+            ("cred_private_fixture_error", 0, lambda: _guard(_private_fixture_error)),
             ("cred_empty_secrets_file", 4, lambda: _guard(lambda: cp([clean_line], p_empty_secrets))),
         ]
         cases.extend(_lookup_cases())
