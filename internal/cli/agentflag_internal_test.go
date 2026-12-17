@@ -494,3 +494,42 @@ func TestSelectAgent_AnnotatesBeforeReleasingTheCatalog(t *testing.T) {
 		t.Error("the catalog must still be released on the error path")
 	}
 }
+
+func TestResolveInvocation_RedactsBeforeFencing(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		in := invocationInputs{
+			autoApprove:    true,
+			printMode:      true,
+			stdinTruncated: cut,
+			arg:            `inspect {"password":"private-arg","region":"west","url":"https://codeload．github.com/o?q=private-url"}`,
+			stdinData:      "value: private-input\n",
+		}
+		want := "DB_PASSWORD"
+		if cut {
+			want = "[REDACTED:unparsed]"
+		} else {
+			in.stdinData += "name: DB_PASSWORD\n"
+		}
+		got, err := resolveInvocation(in)
+		if err != nil || strings.Contains(got.task, "private-") || !strings.Contains(got.task, "west") ||
+			!strings.Contains(got.task, want) || !strings.Contains(got.task, "<piped_input>") ||
+			strings.Contains(got.task, stdinTruncationMarker) != cut {
+			t.Errorf("cut=%t task = %q (%v)", cut, got.task, err)
+		}
+	}
+}
+
+func TestResolveInvocation_RedactsMarkdownBeforePipedInput(t *testing.T) {
+	t.Parallel()
+
+	const guide = "password:\n```text\nprivate-value\n```\n\n```yaml\nregion: west\n```"
+	got, err := resolveInvocation(invocationInputs{
+		autoApprove: true, printMode: true, arg: "Check this guide", stdinData: guide,
+	})
+	want := "Check this guide\n\n<piped_input>\n" +
+		strings.Replace(guide, "private-value", "[REDACTED:credential-field]", 1) + "\n</piped_input>"
+	if err != nil || got.task != want {
+		t.Errorf("got %q (%v), want %q", got.task, err, want)
+	}
+}

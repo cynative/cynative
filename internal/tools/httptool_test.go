@@ -64,8 +64,8 @@ func TestHTTPRequestTool_Descriptions(t *testing.T) {
 
 	const cliDesc = "Make a generic HTTP request. Redirects are NOT followed: a 3xx response is returned as-is except " +
 		"for Location. An eligible signed Location comes back as a handle (cynative-location:...) that this tool " +
-		"accepts as url, with the same auth_provider, later in the same turn; only the 64 newest handles stay " +
-		"live. Other Location values have their query, fragment and userinfo stripped. Follow a target with a " +
+		"accepts as url, with the same auth_provider, during this run. Only the 64 newest handles stay " +
+		"live. Other Location values have their query, fragment and userinfo stripped. Do not guess missing values. Follow a target with a " +
 		"new request only if its host is authorized for the chosen auth_provider."
 	const cliURL = "The full URL to request (e.g. \"https://api.example.com/v1/users?q=hello\"). Must not embed " +
 		"userinfo (user:pass@): credentials are injected automatically by the auth_provider and model-supplied " +
@@ -73,7 +73,7 @@ func TestHTTPRequestTool_Descriptions(t *testing.T) {
 		"aws, gcp and azure require the default https port 443; gitlab and the Kubernetes connectors accept the " +
 		"port their connector is configured with. Write a port in its canonical form (:443, never :0443), since " +
 		"the port is matched as written. A redirect handle (cynative-location:...) from an earlier response in " +
-		"this turn is also accepted."
+		"this run is also accepted."
 	const cliAuthProvider = "REQUIRED. Name of the authentication provider to use; one of 'github', 'gitlab', 'aws', " +
 		"'eks', 'gcp', 'gke', 'azure', 'aks', 'kubernetes'. The request URL must be https (or a redirect handle " +
 		"minted by this same connector, whose target host must be authorized for it) and its host must belong to this " +
@@ -365,5 +365,66 @@ func TestNewHTTPRequestTool_RequiredFields(t *testing.T) {
 			t.Fatalf("schema missing property %q", name)
 		}
 		assertRequiredSet(t, name, prop.Required, want)
+	}
+}
+
+// Verify what JavaScript can read, including the opaque cursor needed to get
+// the next page. A final output filter cannot turn a failed check into true.
+func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
+	t.Parallel()
+	const cursor = "next+/=segment"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Set-Cookie", "private-cookie")
+		switch req.URL.Query().Get("page") {
+		case "":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"value":[{"value":"private-json","name":"DB_PASSWORD"},`+
+				`{"name":"DB_HOST","value":"db.local"}],"options":"--password=private-opt\u0026tail",`+
+				`"url":"https://codeload．github.com/o?zzq=a\nprivate-tail",`+
+				`"nextLink":"https://other.example/codeload.github.com/items?cursor=keep",`+
+				`"archiveLink":"https://other.example/repo;/codeload.github.com/items?cursor=keep",`+
+				`"segmentLink":"https://other.example/repo;codeload.github.com/items?cursor=keep",`+
+				`"escapedLink":"https://other.example/repo%%3F/part%%20%%2F/codeload.github.com/items?cursor=keep",`+
+				`"command":["sh","-c","app -'-'password private-command","--"],`+
+				`"run":"app --password='${{ secrets.DB_PASSWORD }}' keep",`+
+				`"mixed":"app --password=${{ x }}private-suffix keep",`+
+				`"nextPageToken":%q}`, cursor)
+		case "workflow":
+			w.Header().Set("Content-Type", "application/vnd.github.raw+json")
+			_, _ = w.Write([]byte("permissions:\n  id-token: write\nenv:\n  API_TOKEN: ${{ secrets.TEST }}\n" +
+				"  DB_PASSWORD: private-yaml\n"))
+		case cursor:
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<List><Token><![CDATA[private-xml]]></Token><IsTruncated>false</IsTruncated>` +
+				`<Item>second</Item></List>`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tl := tools.NewHTTPRequestTool([]auth.Provider{&authtest.LoopbackProvider{CACert: tlsCertBase64(t, srv)}}, nil)
+	script := fmt.Sprintf(`
+		const get = suffix => http_request({method: "GET", url: %q + suffix, auth_provider: "loopback"});
+		const first = await get("");
+		const page = JSON.parse(first.body);
+		const second = await get("?page=" + encodeURIComponent(page.nextPageToken));
+		const list = xml.parse(second.body).List;
+		const safe = r => r.status === 200 && !r.truncated && !JSON.stringify(r).includes("private-");
+		console.log(safe(first), page.value[1].value, safe(second), list.IsTruncated === "false", list.Item);
+		console.log(page.options === "--password=[REDACTED:credential-field]",
+			page.url === "https://codeload．github.com/o [redacted Location data]",
+			page.nextLink === "https://other.example/codeload.github.com/items?cursor=keep",
+			page.archiveLink === "https://other.example/repo;/codeload.github.com/items?cursor=keep",
+			page.segmentLink === "https://other.example/repo;codeload.github.com/items?cursor=keep",
+			page.escapedLink === "https://other.example/repo%%3F/part%%20%%2F/codeload.github.com/items?cursor=keep",
+			page.command[2] === "app -'-'password [REDACTED:credential-field]",
+			page.run === "app --password='${{ secrets.DB_PASSWORD }}' keep",
+			page.mixed === "app --password=[REDACTED:credential-field] keep");
+		const file = await get("?page=workflow");
+		console.log(safe(file), file.body.includes("id-token: write"), file.body.includes("secrets.TEST"));
+	`, srv.URL)
+	out, _ := runScript(t, []schema.InvokableTool{tl}, script)
+	if out != "true db.local true true second\ntrue true true true true true true true true\ntrue true true\n" {
+		t.Fatalf("unexpected values in script: %q", out)
 	}
 }

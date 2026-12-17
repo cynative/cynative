@@ -64,7 +64,7 @@ func TestGitLabRefusedInput_CoversEveryListedName(t *testing.T) {
 			t.Errorf("header %q not refused", h)
 		}
 	}
-	for _, p := range credentialParams {
+	for _, p := range redact.CredentialParams() {
 		if !gitlabRefusedInput(apiref.LocationQuery, p) {
 			t.Errorf("query %q not refused", p)
 		}

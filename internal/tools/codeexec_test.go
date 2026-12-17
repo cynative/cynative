@@ -30,9 +30,11 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"encodeURIComponent and use the tool functions for all I/O.\n" +
 		"- Tool functions are ASYNC \u2014 await them. Run independent calls concurrently with mapConcurrent " +
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
-		"- http_request resolves to {status, statusText, headers, body, truncated}: body is the raw string \u2014 " +
-		"JSON.parse(resp.body) for JSON, xml.parse(resp.body) for XML (AWS query APIs, SOAP, SAML). If truncated, " +
-		"body was cut at max_response_body_size (default 32768, max 10485760 bytes); raise it to fetch more. " +
+		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
+		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
+		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+		"A withheld response can follow a completed write. Verify its outcome before retrying. " +
+		"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 		"Redirects are not followed; a 3xx resolves normally. Follow headers.Location[0] with a new http_request " +
 		"if the target host is authorized. An eligible signed Location is a handle that http_request accepts as " +
 		"url, with the same auth_provider, later in the same turn while it is among the 64 newest.\n" +
@@ -65,9 +67,11 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"encodeURIComponent and use the tool functions for all I/O.\n" +
 		"- Tool functions are ASYNC \u2014 await them. Run independent calls concurrently with mapConcurrent " +
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
-		"- http_request resolves to {status, statusText, headers, body, truncated}: body is the raw string \u2014 " +
-		"JSON.parse(resp.body) for JSON, xml.parse(resp.body) for XML (AWS query APIs, SOAP, SAML). If truncated, " +
-		"body was cut at max_response_body_size (default 32768, max 10485760 bytes); raise it to fetch more. " +
+		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
+		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
+		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
+		"A withheld response can follow a completed write. Verify its outcome before retrying. " +
+		"Complete bodies are redacted strings. Use JSON.parse(resp.body) for JSON or xml.parse(resp.body) for XML. " +
 		"Redirects are not followed. An eligible signed Location is returned as a placeholder. The exact URL " +
 		"appears in the fenced reply's Signed download URLs list. A placeholder can be passed to http_request " +
 		"within the same script, subject to the connector gates. Other Location values have their query, fragment " +
@@ -110,9 +114,9 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 func TestCodeExecution_ToolResultSignedURLRedacted(t *testing.T) {
 	t.Parallel()
 
-	const base = "https://codeload.github.com/x?X-Amz-Signature="
-	const raw = base + "deadbeefcafe"
-	const masked = base + "[REDACTED:signed-url-signature]"
+	const base = "https://codeload.github.com/x"
+	const raw = base + "?X-Amz-Signature=deadbeefcafe&token=opaque"
+	const masked = base + " [redacted Location data]"
 	const handle = "cynative-location:abcd1234:1:codeload.github.com"
 	const dumpPrefix = "Location: "
 	const dumpSuffix = "\nX-Redirect-Handle: " + handle

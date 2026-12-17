@@ -18,12 +18,7 @@ func TestRedact_JSONAfterText(t *testing.T) {
 
 	const field = "[REDACTED:credential-field]"
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "object after a word",
 			in:   `got {"DB_PASSW\u004fRD":"hunter2"}`,
@@ -47,12 +42,12 @@ func TestRedact_JSONAfterText(t *testing.T) {
 		{
 			name: "truncated object after text",
 			in:   `got {"DB_PASSW\u004fRD":"hunt`,
-			want: `got {"DB_PASSW\u004fRD":"` + field,
+			want: "got [REDACTED:incomplete-json]",
 		},
 		{
 			name: "encoded string after text",
 			in:   `result: "{\"DB_PASSWORD\":\"hunter2\"}"`,
-			want: `result: "{\"DB_PASSWORD\":\"` + field + `\"}"`,
+			want: `result: '{"DB_PASSWORD":"[REDACTED:credential-field]"}'`,
 		},
 		{
 			name: "string with an escaped quote before the object",
@@ -67,41 +62,23 @@ func TestRedact_JSONAfterText(t *testing.T) {
 		{
 			name: "string never closed after an invalid escape",
 			in:   `"{\"token: x\":\"y\",\"t\\u006fken\":\"HEAD\nTAIL\"}\q`,
-			want: `"{\"token: x\":\"y\",\"t\\u006fken\":\"` + field + `\"}`,
+			want: withheldUnit,
 		},
 		{
 			name: "encoded string after a quoted label",
 			in:   `got "result": "{\"DB_PASSWORD\":\"hunter2\"}"`,
-			want: `got "result": "{\"DB_PASSWORD\":\"` + field + `\"}"`,
+			want: `got "result": '{"DB_PASSWORD":"[REDACTED:credential-field]"}'`,
 		},
 		{
 			name: "text with braces and no json",
 			in:   `func f() { if x { return "{" } }`,
 			want: `func f() { if x { return "{" } }`,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Fatalf("Redact(%q)\n got  %q\n want %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Fatalf("second Redact changed %q to %q", got, again)
-			}
-		})
-	}
+	})
 }
 
-// TestRedact_JSONAfterTextIsLinear pins that an encoded-pass read stopped at a
-// syntax error starts again after the strings it took and the one it stopped in,
-// never inside one, and that a read stopped in a string that is never closed does
-// not start again at all: each escaped quote could open a new string and read the rest
-// again. Starting inside the string, 12 KB of the first shape took ten seconds;
-// these are 48 to 64 KB, and a linear pass takes milliseconds.
+// Repeated quotes used to rescan the tail at every position. The budget
+// includes failed attempts, so these large inputs should finish promptly.
 func TestRedact_JSONAfterTextIsLinear(t *testing.T) {
 	t.Parallel()
 

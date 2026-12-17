@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"slices"
 	"strconv"
@@ -127,9 +128,9 @@ type runRedirectKey struct{}
 
 type runRedirects struct {
 	mu      sync.Mutex
-	nonce   string
-	next    int
-	entries []runHandle
+	nonce   string      // Lowercase avoids matches with the AWS access key ID rule.
+	next    int         // Monotonic across evictions, so an expired handle stays expired.
+	entries []runHandle // Oldest first. Each entry binds its exact URL and provider.
 }
 
 type runHandle struct {
@@ -139,8 +140,6 @@ type runHandle struct {
 }
 
 // WithRunRedirects creates a redirect handle table for one run and its inner calls.
-// The nonce is lower case because the redactor's AWS key rule matches upper-case
-// runs such as AKIA followed by 16 characters, which would rewrite a handle.
 func WithRunRedirects(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runRedirectKey{}, &runRedirects{nonce: strings.ToLower(rand.Text()), next: 1})
 }
@@ -223,19 +222,14 @@ func (c *Client) send(
 	resp, err := client.Do(req)
 	if err != nil {
 		recordSendError(req.Context(), err)
-		if c.mcpResponses || resolved {
-			return nil, mcpResponseError(err)
-		}
-		return nil, fmt.Errorf("http request failed: %w", err)
+		return nil, responseError("http request failed", err, c.mcpResponses || resolved)
 	}
 	if tr.replacement != nil {
 		resp.Header[locationHeader] = tr.replacement
 	}
 	// The advisory hook can write response header values to diagnostics.
 	c.redactor.RedactHeader(resp.Header)
-	if c.mcpResponses {
-		resp.Status = c.redactor.Redact(resp.Status)
-	}
+
 	return resp, nil
 }
 
@@ -324,8 +318,12 @@ func dropLocationFields(fields http.Header) {
 	}
 }
 
-// mcpResponseError classifies the wire failure and deliberately discards its cause.
-func mcpResponseError(err error) error {
+// A MIME parse error quotes the original field, including any credentials.
+// Discard its cause on both surfaces, as for all MCP and handle failures.
+func responseError(message string, err error, fixed bool) error {
+	if !fixed && !matchesErrorType[textproto.ProtocolError](err) {
+		return fmt.Errorf("%s: %w", message, err)
+	}
 	switch {
 	case errors.Is(err, auth.ErrAddrNotAuthorized), errors.Is(err, auth.ErrProxyDialMismatch):
 		return errors.New("http request blocked by dial guard")
@@ -368,7 +366,10 @@ func matchesErrorType[T error](err error) bool {
 	return matched
 }
 
-func (c *Client) scrubRequestError(err error) error {
+func (c *Client) requestError(err error) error {
+	if errors.Is(err, ErrRedirectHandle) {
+		return err
+	}
 	err = c.egress.ScrubError(err)
 	if c.mcpResponses {
 		raw := err.Error()
@@ -377,11 +378,4 @@ func (c *Client) scrubRequestError(err error) error {
 		}
 	}
 	return err
-}
-
-func (c *Client) requestError(resolved bool, err error) error {
-	if resolved || errors.Is(err, ErrRedirectHandle) {
-		return err
-	}
-	return c.scrubRequestError(err)
 }

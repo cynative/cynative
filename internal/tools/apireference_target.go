@@ -20,6 +20,7 @@ import (
 const targetReadBudget = 6
 
 var (
+	errReadWithheld = errors.New("api_reference: could not safely process the metadata during redaction")
 	// errReadBudget refuses a read past the lookup's budget.
 	errReadBudget = errors.New("api_reference: the lookup's read budget is used up")
 	// errReadNotAdmitted refuses a read the lookup's own Admit rejects.
@@ -139,6 +140,11 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 		return auth.MetadataResponse{}, err
 	}
 
+	// The recipe treats a truncated read as a size limit. More bytes
+	// cannot repair a document withheld during redaction.
+	if resp.Reason == "parse" {
+		return auth.MetadataResponse{}, errReadWithheld
+	}
 	return auth.MetadataResponse{Status: resp.Status, Body: resp.Body, Truncated: resp.Truncated}, nil
 }
 

@@ -1,4 +1,4 @@
-package cli //nolint:testpackage // Exercises the internal research composition root.
+package cli
 
 import (
 	"bytes"
@@ -26,6 +26,7 @@ import (
 
 const (
 	plantedSig  = "PLANTEDSIG"
+	reasonURL   = "https://user:fixture-pass@codeload.github.com/o/r?token=fixture-opaque"
 	brokenIssue = "/issue?case=broken"
 	signedURI   = "/signed?sig=" + plantedSig
 	brokenURI   = "/broken?sig=" + plantedSig
@@ -63,14 +64,19 @@ func TestResearch_RedirectHandlesAcrossTurns(t *testing.T) {
 			target := map[string]string{"/issue": signedURI, brokenIssue: brokenURI}[uri]
 			w.Header().Set("Location", origin+target)
 			w.WriteHeader(http.StatusFound)
-		case brokenURI:
+		case brokenURI, "/reason":
 			conn, buf, err := http.NewResponseController(w).Hijack()
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			defer conn.Close()
-			_, _ = buf.WriteString("HTTP/1.1 " + plantedSig + "\r\n\r\n")
+			wire := "HTTP/1.1 " + plantedSig + "\r\n\r\n"
+			if uri == "/reason" {
+				wire = "HTTP/1.1 302 " + reasonURL + "\r\nContent-Location: " + reasonURL +
+					"\r\nConnection: close\r\n\r\nhttps%3A%2F%2Fu%3Apa%252Fss%40h.test%2Fx"
+			}
+			_, _ = buf.WriteString(wire)
 			if flushErr := buf.Flush(); flushErr != nil {
 				t.Error(flushErr)
 			}
@@ -104,7 +110,7 @@ func TestResearch_RedirectHandlesAcrossTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.Close()
-	want := []string{"/issue", signedURI, brokenIssue, brokenURI, brokenURI, "/issue"}
+	want := []string{"/issue", signedURI, brokenIssue, brokenURI, brokenURI, "/reason", "/issue"}
 	if !slices.Equal(uris, want) || !strings.Contains(out.String(), "second done") {
 		t.Errorf("wire requests = %q, want %q, output = %q", uris, want, out.String())
 	}
@@ -169,6 +175,13 @@ func redirectTranscript(t *testing.T, origin string) (transcriptModel, *[]string
 		},
 		func(result string) *schema.Message {
 			check(result, "http request failed\n")
+			return request(origin + "/reason")
+		},
+		func(result string) *schema.Message {
+			check(
+				result,
+				"HTTP/1.1 302 Found\r\nContent-Length: 42\r\nContent-Location: https://redacted-userinfo@codeload.github.com/o/r [redacted Location data]\r\n\r\nhttps%3A%2F%2Fredacted-userinfo@h.test%2Fx",
+			)
 			return assistantMsg("first done")
 		},
 		func(string) *schema.Message { return request(origin + "/issue") },
@@ -183,8 +196,10 @@ func redirectTranscript(t *testing.T, origin string) (transcriptModel, *[]string
 	}
 	return func(msgs []*schema.Message) *schema.Message {
 		for _, msg := range msgs {
-			if strings.Contains(fmt.Sprint(msg.Content), plantedSig) {
-				t.Fatal("provider transcript contains the planted signature")
+			for _, secret := range []string{plantedSig, reasonURL, "fixture-pass", "fixture-opaque", "pa%252Fss"} {
+				if strings.Contains(fmt.Sprint(msg.Content), secret) {
+					t.Fatalf("provider transcript contains %q", secret)
+				}
 			}
 		}
 		var result string

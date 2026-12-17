@@ -288,8 +288,7 @@ if (
 ); then pass "e2e_pin_audit_size exports a rotation-free audit configuration"; else fail "e2e_pin_audit_size"; fi
 
 # ---- e2e_collect_artifacts (cynative#59) -----------------------------------------
-# Sanitized-artifact collection reuses the shared parser's class-2/class-3 regex
-# families (test/lib/connector_audit/engine.py), so it needs python3 - the same
+# Sanitized-artifact collection reuses the independent token and field checks in (test/lib/connector_audit/engine.py), so it needs python3 - the same
 # dependency `make sh-test` already asserts before running this file.
 command -v python3 >/dev/null 2>&1 || { printf 'FAIL: python3 not found\n' >&2; exit 1; }
 
@@ -418,6 +417,7 @@ if (
 	SINGLE="ghp_singleLineToken1234567890abcdef"
 	MULTI=$(printf '{\n  "project_id": "cynative-cli-ci",\n  "token_url": "https://sts.googleapis.com/v1/token"\n}')
 	export SINGLE MULTI
+	unset CYNATIVE_E2E_FIXTURE_SECRET
 	e2e_write_live_secrets "$td/secrets" SINGLE MULTI
 	[ "$(wc -l < "$td/secrets")" -eq 2 ] || exit 1          # one base64 line per value
 	grep -Fq 'cynative-cli-ci' "$td/secrets" && exit 1      # raw fragments never appear
@@ -426,6 +426,12 @@ if (
 	[ "$(sed -n 1p "$td/secrets" | base64 -d)" = "$SINGLE" ] || exit 1
 	[ "$(sed -n 2p "$td/secrets" | base64 -d)" = "$MULTI" ] || exit 1
 	unset SINGLE MULTI
+	CYNATIVE_E2E_FIXTURE_SECRET="opaque fixture+value"
+	e2e_write_live_secrets "$td/secrets" SINGLE MULTI || exit 1
+	[ "$(base64 -d < "$td/secrets")" = "$CYNATIVE_E2E_FIXTURE_SECRET" ] || exit 1
+	printf '%s' 'opaque%20fixture%2bvalue' > "$td/in"
+	_e2e_scrub_file "$td/in" "$td/copy" "$td/secrets"
+	[ "$(cat "$td/copy")" = "[REDACTED:artifact]" ] || exit 1
 ); then pass "e2e_write_live_secrets: base64-encodes each value, preserving a multi-line secret as one needle"; else fail "e2e_write_live_secrets base64"; fi
 
 # ---- e2e_write_live_secrets: fail closed when base64 is unavailable -------------

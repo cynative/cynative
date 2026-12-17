@@ -235,7 +235,7 @@ func newProcessDeps() *deps {
 				ctx,
 				&llm.FileAccount{Entry: cfg.LLM},
 				llm.WithUsageRecorder(recordUsage),
-				llm.WithLogRedactor(redact.New().Redact),
+				llm.WithLogRedactor(redact.NewSignedText(auth.IsSignedRedirectHost).Redact),
 			)
 		},
 		newHTTPRequestTool:   tools.NewHTTPRequestToolFor,

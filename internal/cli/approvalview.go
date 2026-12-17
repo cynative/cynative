@@ -21,7 +21,7 @@ const (
 	codeExecutionTool = "code_execution"
 	httpRequestTool   = "http_request"
 
-	// signedURLMarker is the text D12 leaves where it cut a signed URL.
+	// signedURLMarker is the marker left after a signed path.
 	signedURLMarker = " [redacted Location data]"
 	keysWithheld    = "[query keys withheld]"
 	portBits        = 16
@@ -108,7 +108,7 @@ type requestPreview struct {
 func requestView(original, sanitized string) (requestPreview, bool) {
 	var run, shown transport.RequestArgs
 	if json.Unmarshal([]byte(original), &run) != nil || json.Unmarshal([]byte(sanitized), &shown) != nil ||
-		strings.Contains(run.URL, signedURLMarker) {
+		run.Method != shown.Method || strings.Contains(run.URL, signedURLMarker) {
 		return requestPreview{}, false
 	}
 	if strings.HasPrefix(run.URL, transport.HandlePrefix) {
@@ -120,7 +120,8 @@ func requestView(original, sanitized string) (requestPreview, bool) {
 	}
 	cutURL, _, cut := strings.Cut(shown.URL, signedURLMarker)
 	u, err := url.Parse(cutURL)
-	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || !validPort(u.Port()) {
+	if err != nil || u.Scheme != "https" || runURL.Scheme != u.Scheme || runURL.Host != u.Host ||
+		u.Hostname() == "" || !validPort(u.Port()) {
 		return requestPreview{}, false
 	}
 	preview := newRequestPreview(shown)
@@ -149,8 +150,8 @@ func handleView(run, shown transport.RequestArgs) (requestPreview, bool) {
 		return requestPreview{}, false
 	}
 	host := parts[3]
-	u, err := url.Parse("https://" + host + "/")
-	if err != nil || host == "" || u.Hostname() != host || u.Port() != "" || u.Path != "/" || !safeHost(host) {
+	// A handle carries a DNS hostname, without a port or IPv6 brackets.
+	if host == "" || strings.IndexFunc(host, func(r rune) bool { return !isHostNameRune(r) }) >= 0 {
 		return requestPreview{}, false
 	}
 	preview := newRequestPreview(shown)
@@ -194,13 +195,17 @@ func requestBlockView(original, sanitized string) string {
 
 // queryKeys splits a raw query on & and takes the text before the first =,
 // without decoding. Empty segments are skipped, as [url.ParseQuery] skips them.
-func queryKeys(rawQuery string) []string {
+func queryKeys(rawQuery string) any {
 	keys := []string{}
 	for part := range strings.SplitSeq(rawQuery, "&") {
 		if part == "" {
 			continue
 		}
 		key, _, _ := strings.Cut(part, "=")
+		// An encoded equals sign can hide a value inside the apparent key.
+		if strings.Contains(strings.ToLower(key), "%3d") {
+			return keysWithheld
+		}
 		keys = append(keys, key)
 	}
 

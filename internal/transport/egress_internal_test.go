@@ -422,12 +422,12 @@ func TestExecute_ProxyCredentialIsScrubbedFromErrors(t *testing.T) {
 	}
 }
 
-func TestExecute_TrailerParseErrorIsScrubbed(t *testing.T) {
+func TestExecute_TrailerParseErrorIsWithheld(t *testing.T) {
 	t.Parallel()
 
 	// The origin answers with a chunked body whose trailer line is malformed
-	// and carries the Basic token; the body-read error raised after do()
-	// must still be scrubbed on both execution APIs.
+	// and carries the fixture Basic token. Both APIs must discard the line
+	// and the original cause, even when parsing fails after do().
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hj, ok := w.(http.Hijacker)
 		if !ok {
@@ -457,12 +457,12 @@ func TestExecute_TrailerParseErrorIsScrubbed(t *testing.T) {
 	args := makeArgs(t, map[string]any{"url": originURL(srv), "auth_provider": "loopback"})
 
 	_, _, err = NewClient(WithEgress(egress)).Execute(context.Background(), args, providers)
-	if err == nil || strings.Contains(err.Error(), "YWxpY2U6czNjcmV0") || !strings.Contains(err.Error(), placeholder) {
-		t.Fatalf("Execute: trailer error must be scrubbed to the placeholder, got %v", err)
+	if err == nil || err.Error() != "http request failed" || errors.Unwrap(err) != nil {
+		t.Fatalf("Execute: expected a fixed trailer error, got %v", err)
 	}
 	_, err = NewClient(WithEgress(egress)).ExecuteStructured(context.Background(), args, providers)
-	if err == nil || strings.Contains(err.Error(), "YWxpY2U6czNjcmV0") || !strings.Contains(err.Error(), placeholder) {
-		t.Fatalf("ExecuteStructured: trailer error must be scrubbed to the placeholder, got %v", err)
+	if err == nil || err.Error() != "http request failed" || errors.Unwrap(err) != nil {
+		t.Fatalf("ExecuteStructured: expected a fixed trailer error, got %v", err)
 	}
 }
 

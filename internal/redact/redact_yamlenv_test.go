@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 )
 
@@ -118,15 +119,25 @@ func TestRedact_Base64PEM(t *testing.T) {
 func TestRedact_Base64PEMEscapedNewlines(t *testing.T) {
 	t.Parallel()
 
-	r := redact.New()
 	first := "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCgABAgMEBQYHCAkKCwwNDg8QERIT"
 	second := "FBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJD"
 	third := "REVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJz"
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	cases := []redactionCase{
+		{
+			name: "literal escape outside JSON",
+			in:   `LS0tLS1CRUdJTiBQ\n` + strings.Repeat("QUJD", 16),
+			want: "[REDACTED:base64-pem]",
+		},
+		{
+			name: "escaped slashes and whitespace in prose",
+			in:   `west LS0tLS1CRUdJTiB\/Q\r\n\t\/` + second[1:] + `\\n\\t` + third + `\nusers`,
+			want: `west [REDACTED:base64-pem]\nusers`,
+		},
+		{
+			name: "literal escape in decoded string",
+			in:   `{"key":"` + first + `\\n` + second + `","n":1}`,
+			want: `{"key":"[REDACTED:base64-pem]","n":1}`,
+		},
 		{
 			name: "escaped newlines",
 			in:   `{"key":"` + first + `\n` + second + `\n` + third + `","n":1}`,
@@ -160,30 +171,20 @@ func TestRedact_Base64PEMEscapedNewlines(t *testing.T) {
 		{
 			name: "cut at the content cap",
 			in:   `{"k":"` + first + `\n` + second[:32],
-			want: `{"k":"[REDACTED:base64-pem]`,
+			want: withheldUnit,
 		},
 		{
 			name: "other escapes in the string kept as written",
 			in:   `["password=hunter2 LS0tLS1CRUdJTiBQ\u0020", "caf\u00e9 ` + first + `\n` + second + `"]`,
-			want: `["password=[REDACTED:credential-field]", "caf\u00e9 [REDACTED:base64-pem]"]`,
+			want: `["password=[REDACTED:credential-field]", "café [REDACTED:base64-pem]"]`,
 		},
 		{
 			name: "raw newlines outside JSON",
 			in:   "key: " + first + "\n  " + second + "\nname: x",
-			want: "key: [REDACTED:base64-pem]\nname: x",
+			want: "key: '[REDACTED:base64-pem]'\nname: x",
 		},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
+		tc.check(t, redact.New().Redact, redact.NewMCP(auth.IsSignedRedirectHost).Redact)
 	}
 }

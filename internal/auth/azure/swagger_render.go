@@ -47,8 +47,9 @@ const (
 		"that this cloud or resource type serves it, and ARM's error for an unserved version lists the ones it does"
 	refBodyGap      = "request body is not a JSON object the template can render"
 	refOptionalBody = "optional request body is not rendered"
-	refLongRunning  = "a long-running operation: poll the URL in the Azure-AsyncOperation or Location response " +
-		"header until it reports a terminal status"
+	refLongRunning  = "For a long-running operation, poll the URL in Azure-AsyncOperation if present. " +
+		"Otherwise, use Location if supplied. Polling can fail if redaction removes required query parameters. " +
+		"Never reconstruct them."
 	refNextLink = "the next page is the nextLink URL exactly as returned: send a GET to it unchanged, with the " +
 		"same auth_provider and azure_auth; it carries its own api-version"
 	refBadPageable    = "the operation's x-ms-pageable extension is malformed; pagination is not described"

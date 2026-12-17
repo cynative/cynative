@@ -16,12 +16,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 
 	const field = "[REDACTED:credential-field]"
 
-	r := redact.New()
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
+	checkRedactions(t, redact.New().Redact, []redactionCase{
 		{
 			name: "json prefixed password key",
 			in:   `{"DB_PASSWORD":"hunter2"}`,
@@ -40,7 +35,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json prefixed key truncated",
 			in:   `{"DB_PASSWORD":"hunter`,
-			want: `{"DB_PASSWORD":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "json name value pair",
@@ -70,42 +65,51 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json name value pair truncated",
 			in:   `[{"name":"DB_PASSWORD","value":"hunter`,
-			want: `[{"name":"DB_PASSWORD","value":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "json name value pair truncated after backslash",
 			in:   `[{"name":"DB_PASSWORD","value":"hunter\`,
-			want: `[{"name":"DB_PASSWORD","value":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "yaml name value pair",
 			in:   "env:\n  - name: DB_PASSWORD\n    value: hunter2\n  - name: DB_HOST\n    value: db.internal\n",
-			want: "env:\n  - name: DB_PASSWORD\n    value: " + field + "\n  - name: DB_HOST\n    value: db.internal\n",
+			want: "env:\n" +
+				"  - name: DB_PASSWORD\n" +
+				"    value: '[REDACTED:credential-field]'\n" +
+				"  - name: DB_HOST\n" +
+				"    value: db.internal\n",
 		},
 		{
 			name: "yaml name value pair quoted",
 			in:   "- name: \"API_KEY\"\n  value: \"k3y\"\r\n",
-			want: "- name: \"API_KEY\"\n  value: " + field + "\r\n",
+			want: "- name: \"API_KEY\"\r\n  value: '[REDACTED:credential-field]'\r\n",
 		},
 		{
 			name: "yaml name value pair capitalized",
 			in:   "- Name: DB_PASSWORD\n  Value: hunter2\n",
-			want: "- Name: DB_PASSWORD\n  Value: " + field + "\n",
+			want: "- Name: DB_PASSWORD\n  Value: '[REDACTED:credential-field]'\n",
 		},
 		{
 			name: "yaml name value pair crlf",
 			in:   "- name: DB_PASSWORD\r\n  value: hunter2\r\n",
-			want: "- name: DB_PASSWORD\r\n  value: " + field + "\r\n",
+			want: "- name: DB_PASSWORD\r\n  value: '[REDACTED:credential-field]'\r\n",
 		},
 		{
-			name: "yaml name value pair keeps a token label",
+			name: "yaml name value pair containing a GitHub token",
 			in:   "- name: GH_TOKEN\n  value: ghp_" + strings.Repeat("a", 36) + "\n",
-			want: "- name: GH_TOKEN\n  value: [REDACTED:github-token]\n",
+			want: "- name: GH_TOKEN\n  value: '[REDACTED:credential-field]'\n",
 		},
 		{
 			name: "flag as separate argument",
 			in:   `{"command":["/app","--api-key","sk-live-abcdefghij","--port","8080"]}`,
 			want: `{"command":["/app","--api-key","` + field + `","--port","8080"]}`,
+		},
+		{
+			name: "credential flag in a string value",
+			in:   `{"name":"DB_HOST","value":"--api-key=public"}`,
+			want: `{"name":"DB_HOST","value":"--api-key=[REDACTED:credential-field]"}`,
 		},
 		{
 			name: "flags joined and separate",
@@ -140,8 +144,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "kebab case keys",
 			in:   `{"service-api-key":"a","access-token":"b"}` + "\nx-secret-access-key: c\nDB-API-KEY=d",
-			want: `{"service-api-key":"` + field + `","access-token":"` + field + `"}` +
-				"\nx-secret-access-key: " + field + "\nDB-API-KEY=" + field,
+			want: withheldUnit,
 		},
 		{
 			name: "kebab case name value pair",
@@ -151,17 +154,21 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "yaml value name pair",
 			in:   "env:\n  - value: hunter2\n    name: DB_PASSWORD\n  - value: db.internal\n    name: DB_HOST\n",
-			want: "env:\n  - value: " + field + "\n    name: DB_PASSWORD\n  - value: db.internal\n    name: DB_HOST\n",
+			want: "env:\n" +
+				"  - value: '[REDACTED:credential-field]'\n" +
+				"    name: DB_PASSWORD\n" +
+				"  - value: db.internal\n" +
+				"    name: DB_HOST\n",
 		},
 		{
 			name: "yaml value name pair capitalized crlf at end",
 			in:   "- Value: hunter2  \r\n  Name: \"API_KEY\"\r",
-			want: "- Value: " + field + "  \r\n  Name: \"API_KEY\"\r",
+			want: "- Value: '[REDACTED:credential-field]'\r\n  Name: \"API_KEY\"",
 		},
 		{
-			name: "yaml value name pair keeps a token label",
+			name: "yaml value name pair containing a GitHub token",
 			in:   "- value: ghp_" + strings.Repeat("a", 36) + "\n  name: GH_TOKEN\n",
-			want: "- value: [REDACTED:github-token]\n  name: GH_TOKEN\n",
+			want: "- value: '[REDACTED:credential-field]'\n  name: GH_TOKEN\n",
 		},
 		{
 			name: "joined flag keys skipped and array elements redacted",
@@ -191,7 +198,7 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "json truncated value after a backslash and newline",
 			in:   "{\"password\":\"sig=x\\\nTAIL",
-			want: `{"password":"` + field,
+			want: withheldUnit,
 		},
 		{
 			name: "repeated flags",
@@ -206,29 +213,15 @@ func TestRedact_ConfigurationCredentialShapes(t *testing.T) {
 		{
 			name: "flag truncated",
 			in:   `["--passphrase","hunter`,
-			want: `["--passphrase","` + field,
+			want: withheldUnit,
 		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := r.Redact(tc.in)
-			if got != tc.want {
-				t.Errorf("Redact(%q)\n got %q\nwant %q", tc.in, got, tc.want)
-			}
-			if again := r.Redact(got); again != got {
-				t.Errorf("not idempotent: %q became %q", got, again)
-			}
-		})
-	}
+	})
 }
 
 // TestRedact_ConfigurationShapeNegatives pins what the #307 rules must leave
 // alone: pagination cursors (a prefixed "token" key would break paging), a
 // non-credential name/value pair, flags that do not name a credential, and a
-// flag-shaped string that is not an array element.
+// bare flag that must never consume a neighboring JSON field.
 func TestRedact_ConfigurationShapeNegatives(t *testing.T) {
 	t.Parallel()
 
@@ -249,7 +242,8 @@ func TestRedact_ConfigurationShapeNegatives(t *testing.T) {
 		`{"command":["sleep","3600"]}`,
 		`{"text":"--token","public":"data"}`,
 		`{"pageToken":"--page-token=CgwI"}`,
-		`{"name":"DB_HOST","value":"--api-key=public"}`,
+		`["--page-token=cursor","--next-token","page","--no-password","west"]`,
+		`["sh","-c","app --page-token cursor --no-password west"]`,
 	}
 	for _, in := range negatives {
 		if got := r.Redact(in); got != in {

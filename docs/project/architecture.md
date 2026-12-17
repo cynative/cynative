@@ -38,6 +38,14 @@ trips (`max_iterations`, `max_total_tokens`, `max_consecutive_failures`).
 `code_execution` runs many calls inside one iteration. `verify_findings`
 and sub-agents nest their own loops under the same gate and budget.
 
+### Credential redaction
+
+The CLI and MCP server use `internal/redact` to mask credentials in HTTP
+responses before scripts see them. The same filter checks audit records and
+text sent to the model. It preserves fields such as pagination cursors but can
+[withhold incomplete documents](../mcp.md#reading-redacted-responses). See the
+[threat model](threat-model.md#weaknesses-countered) for detection limits.
+
 ## MCP process boundary
 
 The MCP client chooses which calls to send and supplies the arguments. The

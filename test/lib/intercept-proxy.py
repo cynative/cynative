@@ -50,7 +50,7 @@ CLUSTER_ROLE = {
 NAMESPACES = {
     "kind": "NamespaceList",
     "apiVersion": "v1",
-    "items": [{"metadata": {"name": marker}}],
+    "items": [{"metadata": {"name": marker, "password": "cynative-redaction-probe"}}],
 }
 FORBIDDEN = {"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 403}
 

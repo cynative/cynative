@@ -43,9 +43,9 @@ func TestRunHandles_Syntax(t *testing.T) {
 
 func TestRunHandles_SurviveRedaction(t *testing.T) {
 	t.Parallel()
-	// A lower-case nonce shaped like an AWS key ID must not be rewritten.
-	handle := "cynative-location:akiaabcdefghijklmnopqrstuv:1:" + runHandleHost
-	r := redact.New()
+	ctx := transport.WithRunRedirects(t.Context())
+	handle := requireRunHandle(ctx, t, runHandleURL, runHandleProvider)
+	r := redact.NewSignedText(auth.IsSignedRedirectHost)
 	if got := r.Redact(handle); got != handle {
 		t.Fatalf("Redact(%q) = %q, want unchanged", handle, got)
 	}
@@ -142,9 +142,14 @@ func TestRunHandles_ConcurrentMints(t *testing.T) {
 	for i := range handles {
 		workers.Go(func() {
 			<-start
-			handle, ok := transport.MintRunHandle(ctx, runHandleHost, runHandleURL, runHandleProvider)
+			target := runHandleURL + "?item=" + strconv.Itoa(i)
+			handle, ok := transport.MintRunHandle(ctx, runHandleHost, target, runHandleProvider)
 			if !ok {
 				t.Errorf("mint %d failed", i)
+			}
+			// Other writers may already have evicted this entry.
+			if got, live := transport.LookupRunHandle(ctx, handle, runHandleProvider); live && got != target {
+				t.Errorf("handle %q read %q, want %q", handle, got, target)
 			}
 			handles[i] = handle
 		})
@@ -270,6 +275,24 @@ func TestCLI_HandleFollowDeniedByHostGate(t *testing.T) {
 	testCLIHandleDenial(t, p, "https://"+host+"/actions-results/x?sig=TESTSIG", host, 0, audit.ReasonRefused)
 }
 
+func TestCLI_HandleFollowPortDenied(t *testing.T) {
+	t.Parallel()
+	p := &locationProvider{authorize: func(_ context.Context, v authreq.View, _ authreq.ProviderArgs) error {
+		if v.Port == "8443" {
+			return errors.New("non-standard download port")
+		}
+		return nil
+	}}
+	testCLIHandleDenial(
+		t,
+		p,
+		"https://"+locationHost+":8443/download?sig=TESTSIG",
+		locationHost,
+		1,
+		audit.ReasonGateDenied,
+	)
+}
+
 func TestCLI_HandleFollowActionDenied(t *testing.T) {
 	t.Parallel()
 	const path = "/unmatched"
@@ -312,7 +335,7 @@ func assertLocationCalls(t *testing.T, got *locationCalls, want locationCalls) {
 
 func TestCLI_UnknownHandle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unknown index", "evicted", "other connector", "no scope", "MCP marker"} {
+	for _, name := range []string{"wrong nonce", "edited host", "unknown index", "evicted", "other connector", "no scope", "MCP marker"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var calls locationCalls
@@ -323,6 +346,10 @@ func TestCLI_UnknownHandle(t *testing.T) {
 			scope := transport.WithRunRedirects(t.Context())
 			handle := requireRunHandle(scope, t, locationURL, p.Name())
 			switch name {
+			case "wrong nonce":
+				handle = strings.Replace(handle, transport.HandlePrefix, transport.HandlePrefix+"x", 1)
+			case "edited host":
+				handle = strings.Replace(handle, runHandleHost, "example.com", 1)
 			case "unknown index":
 				handle = strings.Replace(handle, ":1:", ":2:", 1)
 			case "evicted":

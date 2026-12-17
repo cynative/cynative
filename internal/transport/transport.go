@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -81,6 +83,7 @@ type readAllFunc func(io.Reader) ([]byte, error)
 // *redact.Redactor). A small local interface lets tests inject a fake.
 type redactor interface {
 	Redact(s string) string
+	RedactBody(text, contentType string, cut bool) redact.Body
 	RedactHeader(h http.Header)
 }
 
@@ -103,7 +106,7 @@ func NewClient(opts ...Option) *Client {
 	c := &Client{
 		systemCertPool: x509.SystemCertPool,
 		readAll:        io.ReadAll,
-		redactor:       redact.New(),
+		redactor:       redact.NewSignedText(auth.IsSignedRedirectHost),
 		egress:         auth.NoProxy(),
 		redirectCheck:  auth.WithRedirectCheck,
 	}
@@ -139,7 +142,7 @@ type RequestArgs struct {
 
 	URL string `json:"url" jsonschema_description:"The full URL to request (e.g. \"https://api.example.com/v1/users?q=hello\"). Must not embed userinfo (user:pass@): credentials are injected automatically by the auth_provider and model-supplied ones are rejected. The host must be ASCII; write an internationalized host in its punycode (xn--) form. github, aws, gcp and azure require the default https port 443; gitlab and the Kubernetes connectors accept the port their connector is configured with. Write a port in its canonical form (:443, never :0443), since the port is matched as written."` //nolint:lll // struct tags are indivisible
 
-	Headers []KeyValue `json:"headers,omitempty" jsonschema_description:"List of HTTP headers. Omit if none. Never include Host: the request authority is derived from url, and a model-supplied Host header is rejected. Never include credential headers (Authorization, Proxy-Authorization, X-Ms-Authorization-Auxiliary, Private-Token, Job-Token): credentials are injected automatically by the auth_provider and model-supplied ones are rejected."` //nolint:lll // struct tags are indivisible
+	Headers []KeyValue `json:"headers,omitempty" jsonschema_description:"List of HTTP headers. Omit if none. Never include Host: the request authority is derived from url, and a model-supplied Host header is rejected. Never include credential headers such as Authorization or Cookie. The auth_provider injects credentials and rejects model-supplied credentials."` //nolint:lll // struct tags are indivisible
 	Body    string     `json:"body,omitempty"    jsonschema_description:"The request body as a string. Omit if none."`
 
 	TimeoutSeconds      int `json:"timeout_seconds,omitempty"        jsonschema_description:"Request timeout in seconds (1-60, default 20)."`
@@ -176,15 +179,17 @@ func (c *Client) decodeRequestArgs(raw string, args *RequestArgs) error {
 }
 
 // Response is the structured form of an HTTP response handed to the sandbox.
-// Body is the raw response body; it is not parsed, because responses are not
-// always JSON. Truncated reports whether Body was cut at the max-bytes limit, so
-// the sandbox can tell a clipped body apart from a malformed upstream payload.
+// Body is the sanitized response as a string. Truncated is true for clipped
+// text and omitted documents. Reason distinguishes a size limit ("cut")
+// from a document the redactor could not safely process ("parse").
 type Response struct {
 	Status     int                 `json:"status"`
 	StatusText string              `json:"statusText"`
 	Headers    map[string][]string `json:"headers"`
 	Body       string              `json:"body"`
 	Truncated  bool                `json:"truncated"`
+	Reason     string              `json:"reason,omitempty"`
+	structured bool
 }
 
 // bodyForRequest derives the two representations of a request body from one
@@ -365,23 +370,19 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	// so LIFO closes the body — idling the connection — before cleanup releases it.
 	defer cleanup()
 	if err != nil {
-		return "", 0, c.requestError(resolved, err)
+		return "", 0, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
 	status := resp.StatusCode
-	body, ferr := formatResponse(ctx, resp, maxBytes, c.redactor, c.mcpResponses || resolved)
-	if resolved {
-		return body, status, ferr
-	}
+	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
 
 	return body, status, c.egress.ScrubError(ferr)
 }
 
 // ExecuteStructured performs the request and returns a structured Response. The
-// body is capped at the clamped max-bytes limit; when it overflows, Body is the
-// clipped prefix and Truncated is set so the caller can distinguish a cut body
-// from a genuinely malformed payload and retry with a larger limit if needed.
+// body is capped at the clamped max-bytes limit. Cut text keeps its prefix.
+// A structured body is delivered whole or replaced with a fixed marker.
 func (c *Client) ExecuteStructured(
 	ctx context.Context,
 	arguments string,
@@ -390,49 +391,74 @@ func (c *Client) ExecuteStructured(
 	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
 	defer cleanup() // always non-nil; see Execute for the defer-ordering rationale.
 	if err != nil {
-		return nil, c.requestError(resolved, err)
+		return nil, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
-	// Read one byte past the limit so an exact-length read can be told apart
-	// from a body that was actually truncated.
+	out, err := c.readResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
+	if err != nil {
+		return nil, c.egress.ScrubError(err)
+	}
+	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	return out, nil
+}
+
+// readResponse is shared by the dump and JavaScript exits. Consume at most one
+// extra byte to distinguish an exact fit from a prefix missing its final fields.
+func (c *Client) readResponse(
+	ctx context.Context,
+	resp *http.Response,
+	maxBytes int,
+	fixedErrors bool,
+) (*Response, error) {
 	body, err := c.readAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
 		markRequestError(ctx, audit.ReasonTransportError, err)
-		if c.mcpResponses || resolved {
-			return nil, mcpResponseError(err)
-		}
-		return nil, c.egress.ScrubError(fmt.Errorf("transport: read response body: %w", err))
+		return nil, responseError("transport: read response body", err, fixedErrors)
 	}
-
-	truncated := false
-	if len(body) > maxBytes {
-		// Redaction runs after this clamp; the open-ended PEM/JWT and credential-field
-		// rules catch a secret straddling the boundary. The only residual is a prefixed
-		// token clamped below its minimum length, which leaves a non-functional fragment.
-		body = body[:maxBytes]
-		truncated = true
-	}
-
 	dropLocationTrailers(resp)
-
-	redactedBody := c.redactor.Redact(string(body))
-	// Redaction can grow the body (short secret values → longer placeholders),
-	// so re-apply the cap to keep the sandbox within max_response_body_size.
-	if len(redactedBody) > maxBytes {
-		redactedBody = redactedBody[:maxBytes]
-		truncated = true
+	c.redactor.RedactHeader(resp.Trailer)
+	// Never repeat an upstream reason phrase, even for unknown status codes.
+	resp.Status = strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
+	cut := len(body) > maxBytes
+	raw := string(body[:min(len(body), maxBytes)])
+	text := strings.ToValidUTF8(raw, "�")
+	safe := c.redactor.RedactBody(text, resp.Header.Get("Content-Type"), cut)
+	// Repairs are for display text only. Structured consumers such as the
+	// Kubernetes metadata reader require valid UTF-8 in the original document.
+	withheld := safe.Withheld || safe.Structured && text != raw
+	result := &Response{
+		Status: resp.StatusCode, StatusText: resp.Status, Headers: resp.Header, Body: safe.Text,
+		Truncated: cut, structured: safe.Structured,
 	}
-	audit.MarkHTTP(ctx, resp.StatusCode, len(redactedBody), truncated)
+	switch {
+	case withheld && !cut:
+		result.omit("parse", maxBytes)
+	case withheld || len(safe.Text) > maxBytes && safe.Structured:
+		result.omit("cut", maxBytes)
+	case len(safe.Text) > maxBytes:
+		result.Body = clip(safe.Text, maxBytes)
+		result.Truncated = true
+	}
+	// HEAD and 304 can report the size of the selected representation.
+	if len(body) > 0 && resp.Header.Get("Content-Length") != "" {
+		resp.Header.Set("Content-Length", strconv.Itoa(len(result.Body)))
+	}
+	return result, nil
+}
 
-	return &Response{
-		Status:     resp.StatusCode,
-		StatusText: resp.Status,
-		Headers:    resp.Header,
-		Body:       redactedBody,
-		Truncated:  truncated,
-	}, nil
+func (r *Response) omit(reason string, limit int) {
+	r.Truncated = true
+	r.Reason = reason
+	r.Body = "[REDACTED:unparsed]"
+	if len(r.Body) > limit {
+		r.Body = ""
+	}
+}
+
+func clip(s string, limit int) string {
+	return strings.ToValidUTF8(s[:min(limit, len(s))], "")
 }
 
 // dialGuard returns a net.Dialer.ControlContext hook that authorizes the
@@ -557,55 +583,56 @@ func (c *Client) tlsTransport(
 // the dump, so no credential material reaches the model.
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
 	r.RedactHeader(resp.Header)
-	return formatResponse(context.Background(), resp, maxBytes, r, false)
+	c := Client{readAll: io.ReadAll, redactor: r}
+	return c.formatResponse(context.Background(), resp, maxBytes, false)
 }
 
-func formatResponse(
+func (c *Client) formatResponse(
 	ctx context.Context,
 	resp *http.Response,
 	maxBytes int,
-	r redactor,
 	fixedErrors bool,
 ) (string, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
+	result, err := c.readResponse(ctx, resp, maxBytes, fixedErrors)
 	if err != nil {
-		audit.MarkHTTP(ctx, resp.StatusCode, 0, false)
-		markRequestError(ctx, audit.ReasonTransportError, err)
-		if fixedErrors {
-			return "", mcpResponseError(err)
+		return "", err
+	}
+	dump := dumpResponse(resp, result.Body)
+	if len(dump) > maxBytes && result.structured && !result.Truncated {
+		result.omit("cut", maxBytes)
+		dump = dumpResponse(resp, result.Body)
+	}
+	result.Truncated = result.Truncated || len(dump) > maxBytes
+	audit.MarkHTTP(ctx, resp.StatusCode, len(result.Body), result.Truncated)
+	dump = clip(dump, maxBytes)
+	if result.Truncated {
+		if result.Reason != "" {
+			dump += "\n[body withheld: " + result.Reason + "]"
 		}
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		dump += fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
 	}
+	return dump, nil
+}
 
-	// Record clipping before redaction: a secret near the start can collapse to a
-	// short placeholder, shrinking the dump below maxBytes even though the original
-	// body dropped data. Without this, the model would see an apparently-complete
-	// response.
-	bodyClipped := len(body) > maxBytes
-
-	dropLocationTrailers(resp)
-	// Populated by the read above; chunked trailers can carry credentials.
-	r.RedactHeader(resp.Trailer)
-
-	redacted := r.Redact(string(body))
-	resp.Body = io.NopCloser(strings.NewReader(redacted))
-	resp.ContentLength = int64(len(redacted))
-
-	// Body is now an in-memory reader, so DumpResponse cannot fail on a body
-	// read — the only error source — leaving no reachable error branch to test.
-	dump, _ := httputil.DumpResponse(resp, true)
-
-	truncated := bodyClipped
-	if len(dump) > maxBytes {
-		dump = dump[:maxBytes]
-		truncated = true
+func dumpResponse(resp *http.Response, body string) string {
+	// Display the decoded document directly. A wire dump would reapply
+	// chunk framing and lose representation lengths on bodyless responses.
+	headers := make(http.Header, len(resp.Header)+len(resp.Trailer))
+	maps.Copy(headers, resp.Header)
+	headers.Del("Transfer-Encoding")
+	headers.Del("Trailer")
+	if body != "" {
+		headers.Set("Content-Length", strconv.Itoa(len(body)))
 	}
-
-	var suffix string
-	if truncated {
-		suffix = fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
+	for name, values := range resp.Trailer {
+		key := "Trailer-" + name
+		headers[key] = slices.Concat(headers[key], values)
 	}
-	audit.MarkHTTP(ctx, resp.StatusCode, min(len(redacted), maxBytes), truncated)
-
-	return strings.ToValidUTF8(string(dump), "�") + suffix, nil
+	var out strings.Builder
+	fmt.Fprintf(&out, "HTTP/%d.%d %s\r\n", resp.ProtoMajor, resp.ProtoMinor, resp.Status)
+	// Header.Write sanitizes line breaks. A strings.Builder write cannot fail.
+	_ = headers.Write(&out)
+	out.WriteString("\r\n")
+	out.WriteString(body)
+	return out.String()
 }

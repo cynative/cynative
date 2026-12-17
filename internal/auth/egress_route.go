@@ -117,6 +117,12 @@ func configureTransport(tr *http.Transport, route Route, direct *net.Dialer) {
 // the package (the request transport).
 func (e *Egress) ConfigureTransport(tr *http.Transport, route Route, direct *net.Dialer) {
 	configureTransport(tr, route, direct)
+	// Go's HTTP/2 trace logs the unfiltered :path and response headers.
+	// Keep guarded requests on HTTP/1 when that runtime trace is enabled.
+	if e.http2Debug {
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+	}
 }
 
 // Transport returns a fresh [http.Transport] with [http.DefaultTransport]'s

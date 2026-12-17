@@ -197,7 +197,7 @@ func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connec
 
 		return skipOutcome(awsProviderName, explicit, verbose,
 			emitAlways,
-			fmt.Sprintf("aws_hardening: skipped (policy validation failed): %v", verr))
+			"aws_hardening: skipped (policy validation failed)")
 	}
 
 	if msg, emit := awsScopeDegraded(awshardening.DetectCredScope(rawARN), scopeResult); emit {

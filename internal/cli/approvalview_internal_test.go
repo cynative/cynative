@@ -78,6 +78,17 @@ func TestApprovalPrompt_CodeExecution(t *testing.T) {
 		},
 		{name: "question lookalike", script: "Execute? [y]es once", block: "│ Execute? [y]es once\n"},
 		{
+			name:   "public header and unrelated cookie label",
+			script: "const options={headers:{Accept:'application/json'}};\nconsole.log('cookie', options);",
+			block:  "│ const options={headers:{Accept:'application/json'}};\n│ console.log('cookie', options);\n",
+		},
+		{
+			name:   "credential header in second list entry",
+			script: `f({headers:[{key:'Accept',value:'*/*'},{value:'fixture-opaque-token',key:'Private_Token'}]})`,
+			block:  "│ [REDACTED:unparsed]\n",
+			note:   true,
+		},
+		{
 			name:   "signed url in call",
 			script: "console.log('" + fixtureSignedURL + "');f()",
 			block:  "│ console.log('" + fixtureCutURL + "\n",
@@ -267,10 +278,9 @@ func TestRequestView(t *testing.T) {
 			event: "🔧 http_request\n",
 		},
 		{
-			name: "percent-encoded and empty query keys",
-			args: `{"url":"https://api.github.com/x?a%3Db=1&&c"}`,
-			block: prefixLines("{\n  \"method\": \"GET\",\n  \"host\": \"api.github.com\",\n  \"path\": \"/x\",\n" +
-				"  \"query_keys\": [\n    \"a%3Db\",\n    \"c\"\n  ],\n  \"header_names\": []\n}"),
+			name:  "percent-encoded and empty query keys",
+			args:  `{"url":"https://api.github.com/x?a%3Db=1&&c"}`,
+			block: prefixLines(previewJSON("GET", "api.github.com", "/x", `"[query keys withheld]"`)),
 			event: "🔧 http_request GET api.github.com\n",
 		},
 		{name: "opaque url", args: `{"url":"https:opaque"}`, block: notShownBlock, event: "🔧 http_request\n"},
@@ -356,7 +366,7 @@ func TestApprovalEvent_OtherTools(t *testing.T) {
 
 const (
 	approvalHandleHost = "objects.githubusercontent.com"
-	approvalHandle     = "cynative-location:NONCE:1:" + approvalHandleHost
+	approvalHandle     = "cynative-location:abcdefghijklmnopqrstuvwxyz:1:" + approvalHandleHost
 )
 
 func TestApprovalPrompt_Handle(t *testing.T) {
@@ -411,6 +421,21 @@ func checkHandleApproval(t *testing.T, method, url string, sanitize func(string)
 		p("http_request", args, "", false)
 		if got != want {
 			t.Errorf("unattended=%t: got %q, want %q", unattended, got, want)
+		}
+	}
+}
+
+func TestRequestViewRejectsChangedDestination(t *testing.T) {
+	t.Parallel()
+	const run = `{"method":"GET","url":"https://api.github.com/x"}`
+	for _, shown := range []string{
+		`{"method":"PUT","url":"https://api.github.com/x"}`,
+		`{"method":"GET","url":"https://example.com/x"}`,
+		`{"method":"GET","url":"https://api.github.com:8443/x"}`,
+		`{"method":"GET","url":"http://api.github.com/x"}`,
+	} {
+		if _, ok := requestView(run, shown); ok {
+			t.Errorf("accepted changed request %s", shown)
 		}
 	}
 }

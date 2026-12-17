@@ -57,6 +57,7 @@ const (
 // settings read once at the composition root, and the selector every connector
 // transport consults. It never reads the environment itself.
 type Egress struct {
+	http2Debug   bool
 	httpsProxy   *url.URL
 	httpProxy    *url.URL
 	noProxy      string
@@ -110,7 +111,9 @@ func NewEgress(lookup func(string) (string, bool)) (*Egress, error) {
 		NoProxy:    noProxy,
 	}
 
+	debug, _ := lookup("GODEBUG")
 	return &Egress{
+		http2Debug: strings.Contains(debug, "http2debug=1") || strings.Contains(debug, "http2debug=2"),
 		httpsProxy: httpsProxy,
 		httpProxy:  httpProxy,
 		noProxy:    noProxy,
