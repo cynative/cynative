@@ -157,7 +157,10 @@ credentials the operator supplies.
   on one machine serialize appends and rotation under a sibling file lock.
   This relies on a private directory, one path per file, a local filesystem
   with working advisory locks, and cooperating writers. Compression runs
-  outside the lock. Publication checks the archive's identity under the lock.
+  outside the lock. Publication checks the identities of the plain backup
+  and partial copy under the lock. Retention removes abandoned partial
+  copies with their generation. An older release cannot prune partial
+  copies, so operators must account for them before downgrading.
   Compression and retention failures propagate through the audit failure
   latch. Writers recheck the latch during lock waits and before committing
   changes. Filesystem calls already in progress can still complete.

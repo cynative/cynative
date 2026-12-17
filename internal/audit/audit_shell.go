@@ -25,7 +25,7 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 		cfg: cfg, now: time.Now,
 		files: fileOps{
 			lock: lockFile, pause: time.Sleep, probe: probeActive, append: cfg.appendRecord,
-			list: os.ReadDir, archive: os.Rename, compress: cfg.compressBackup, remove: os.Remove,
+			list: os.ReadDir, archive: os.Rename, reserve: cfg.reserveBackup, remove: os.Remove,
 		},
 	}
 	if err := w.withLock(func() error {
@@ -112,90 +112,68 @@ func (cfg FileConfig) appendRecord(path string, p []byte) (int, error) {
 	return n, errors.Join(err, f.Close())
 }
 
-type archiveStage struct {
-	src, tmp *os.File
-	info     os.FileInfo
-}
-
-// Reserve a unique stage for the generation under the lock. A crash can
-// leave the stage behind, so age and count retention own it alongside the
-// original. A peer can prune both while compression runs outside the lock.
-func beginArchive(path string) (archiveStage, error) {
+// Both handles are opened under the rotation lock with delete sharing
+// on Windows. A peer may legitimately retire both during compression.
+func (cfg FileConfig) reserveBackup(path string) (*archiveJob, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
 	src, err := openArchive(path, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return archiveStage{}, nil
-	}
 	if err != nil {
-		return archiveStage{}, err
+		return nil, err
 	}
-	info, err := src.Stat()
+	original, err := src.Stat()
 	if err != nil {
-		return archiveStage{}, errors.Join(err, src.Close())
+		return nil, errors.Join(err, src.Close())
 	}
 	tmp, err := openArchive(path+stagingSuffix, true)
 	if err != nil {
-		return archiveStage{}, errors.Join(err, src.Close())
+		return nil, errors.Join(err, src.Close())
 	}
-	return archiveStage{src: src, tmp: tmp, info: info}, nil
-}
-
-func (cfg FileConfig) compressBackup(path string, locked exclusive) (bool, error) {
-	var stage archiveStage
-	err := locked(func() error {
-		var openErr error
-		stage, openErr = beginArchive(path)
-		return openErr
-	})
-	if stage.src == nil {
-		return err == nil, err
-	}
+	closeFiles := func() error { return errors.Join(tmp.Close(), src.Close()) }
+	partial, err := tmp.Stat()
 	if err != nil {
-		return false, errors.Join(err, stage.src.Close(), stage.tmp.Close(), removeTemp(stage.tmp.Name()))
+		return nil, errors.Join(err, closeFiles())
 	}
-	return cfg.finishBackup(path, stage.info, stage.src, stage.tmp, locked)
+	return &archiveJob{
+		compress: func() error { return cfg.compressBackup(src, tmp) },
+		close:    closeFiles,
+		publish:  func() (bool, error) { return cfg.publishBackup(path, original, partial) },
+	}, nil
 }
 
-func (cfg FileConfig) finishBackup(path string, info os.FileInfo, src, tmp *os.File, locked exclusive) (bool, error) {
+func (cfg FileConfig) compressBackup(src, tmp *os.File) error {
 	gz := gzip.NewWriter(tmp)
-	_, copyErr := io.Copy(gz, compressionSource{reader: src, cfg: cfg})
-	err := errors.Join(copyErr, gz.Close(), tmp.Sync(), tmp.Close(), src.Close())
-	var missing bool
-	if err == nil {
-		err = locked(func() error {
-			var publishErr error
-			missing, publishErr = cfg.publishBackup(path, tmp.Name(), info)
-			return publishErr
-		})
-	}
-	if missing || err != nil {
-		return missing, errors.Join(err, removeTemp(tmp.Name()))
-	}
-	return false, nil
+	_, err := io.Copy(gz, compressionSource{reader: src, cfg: cfg})
+	return errors.Join(err, gz.Close(), tmp.Sync())
 }
 
-func removeTemp(path string) error {
-	err := os.Remove(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-func (cfg FileConfig) publishBackup(path, tmp string, original os.FileInfo) (bool, error) {
+func sameArchive(path string, original os.FileInfo) error {
 	current, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !os.SameFile(original, current) {
-		return false, errFileType
+		return errArchiveChanged
 	}
-	if err = cfg.check(); err != nil {
+	return nil
+}
+
+func (cfg FileConfig) publishBackup(path string, original, partial os.FileInfo) (bool, error) {
+	if err := sameArchive(path, original); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return true, nil
+		}
 		return false, err
 	}
-	if err = os.Rename(tmp, path+".gz"); err != nil {
+	tmp := path + stagingSuffix
+	if err := sameArchive(tmp, partial); err != nil {
+		return false, err
+	}
+	if err := cfg.check(); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmp, path+".gz"); err != nil {
 		return false, err
 	}
 	// A failure here leaves both complete copies as one generation.

@@ -339,14 +339,21 @@ An unreadable first timestamp in a nonempty active file causes the next
 append to preserve that file as a backup and start a new log.
 
 Backup names use UTC with millisecond precision, in the format earlier
-releases recognize. Under the lock, the writer creates a `.gz.part` file
-beside the plain backup. It compresses outside the lock and checks the
-original under the lock before publishing the gzip file. If compression
-is interrupted, the plain backup, any partial file and the completed gzip
-copy count as one generation and expire together. Older releases do not
-prune `.gz.part` files. If you downgrade, check for leftover stages after
-all writers have stopped. A rotation, compression or pruning failure stops
-the writer.
+releases recognize. During rotation, the writer creates a `.gz.part` file
+beside the plain backup. It compresses outside the lock, then checks both
+files under the lock before publishing the gzip file.
+
+A rotation, compression or pruning failure stops the writer. An interrupted
+or failed compression can leave a partial file. Only retention removes
+abandoned partial files, so a delayed writer cannot delete a newer file
+with the same name. The plain backup, any partial file and the completed
+gzip copy count as one generation and expire together.
+
+**Before downgrading**, stop all writers. Older releases ignore `.gz.part`
+files. Check for a complete plain or gzip backup for each partial file.
+Remove redundant partial copies according to your audit retention policy.
+If a complete backup is missing, secure the partial file for recovery under
+the same policy. Give each older writer a separate audit path.
 
 To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.
@@ -360,7 +367,10 @@ then the stdout writer up to 250 ms each. A session that does not close in
 that time exits with status 1. Audit open and each append have 5-second
 deadlines, including lock waits. A slow filesystem or another writer
 holding the lock can end the session. A filesystem operation already in
-progress can still finish after the deadline. The audit closer waits up to
+progress can still finish after the deadline. An append can also reach the
+log before compression fails. Check the log and the target's state before
+retrying a call with side effects. Use separate audit paths if one client's
+lock waits must never affect another. The audit closer waits up to
 40 seconds for held records. The 50-second shutdown deadline starts at the trigger and runs independently of startup, blocked
 pipes, and cleanup. If an open audit sink has not finished closing when
 the deadline expires, the server attempts to report `audit incomplete` on

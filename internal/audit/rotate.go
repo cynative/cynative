@@ -84,7 +84,8 @@ var (
 	errFileType       = errors.New("audit: expected a regular file")
 	errLockBusy       = errors.New("audit: file lock busy")
 	errBackupTime     = errors.New("audit: cannot represent the next backup timestamp")
-	errArchiveMissing = errors.New("audit: archive disappeared before compression")
+	errArchiveMissing = errors.New("audit: archive disappeared during compression")
+	errArchiveChanged = errors.New("audit: archive file replaced during compression")
 	errSettlement     = errors.New("audit: settlement failed")
 )
 
@@ -113,17 +114,24 @@ type fileState struct {
 	oldest time.Time
 }
 
-type exclusive func(func() error) error
+// An archive job owns two open handles from rotation until publication.
+// Only retention unlinks a partial file. After the lock is released, a
+// clock correction can let a later generation reuse either pathname.
+type archiveJob struct {
+	compress func() error
+	close    func() error
+	publish  func() (bool, error) // Reports a missing source for retention checks.
+}
 
 type fileOps struct {
-	lock     func(path string) (io.Closer, error)
-	pause    func(time.Duration)
-	probe    func(path string) (fileState, error)
-	append   func(path string, p []byte) (int, error)
-	list     func(dir string) ([]fs.DirEntry, error)
-	archive  func(src, dst string) error
-	compress func(path string, publish exclusive) (bool, error)
-	remove   func(path string) error
+	lock    func(path string) (io.Closer, error)
+	pause   func(time.Duration)
+	probe   func(path string) (fileState, error)
+	append  func(path string, p []byte) (int, error)
+	list    func(dir string) ([]fs.DirEntry, error)
+	archive func(src, dst string) error
+	reserve func(path string) (*archiveJob, error)
+	remove  func(path string) error
 }
 
 // A lock on the active file would follow it into the archive. Lock a stable
@@ -153,21 +161,49 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 	}
 	var n int
 	var rotated backup
+	var job *archiveJob
 	err := w.withLock(func() error {
 		var writeErr error
 		n, rotated, writeErr = w.locked(p)
+		if writeErr != nil || !w.cfg.Compress || rotated.path == "" {
+			return writeErr
+		}
+		// Reserve before any peer can prune and reuse the archive name.
+		job, writeErr = w.files.reserve(rotated.path)
 		return writeErr
 	})
-	if err != nil || !w.cfg.Compress || rotated.path == "" {
+	if job == nil {
 		return n, err
 	}
-	// The plain archive is complete. Other writers can append and rotate
-	// during the copy. Reserve and publish the stage under the path lock.
-	missing, err := w.files.compress(rotated.path, w.withLock)
-	if err == nil && missing {
-		err = w.withLock(func() error { return w.confirmPruned(rotated) })
+	if err == nil {
+		err = job.compress()
 	}
-	return n, err
+	if err != nil {
+		return n, errors.Join(err, job.close())
+	}
+	return n, w.publish(job, rotated)
+}
+
+// Hold both file identities until we have the lock again. Close under
+// the lock so Windows can finish a peer's pending deletion before the
+// identity checks. If the lock fails, release only our handles.
+func (w *fileWriter) publish(job *archiveJob, rotated backup) error {
+	closed := false
+	err := w.withLock(func() error {
+		closed = true
+		if err := job.close(); err != nil {
+			return err
+		}
+		missing, err := job.publish()
+		if err == nil && missing {
+			return w.confirmPruned(rotated)
+		}
+		return err
+	})
+	if !closed {
+		return errors.Join(err, job.close())
+	}
+	return err
 }
 
 // Lock acquisition has its own bound even when no MCP settlement is active.
@@ -324,12 +360,7 @@ func (w *fileWriter) prune(b backup) error {
 		if err := w.cfg.check(); err != nil {
 			return err
 		}
-		err := w.files.remove(path)
-		if path == b.path+stagingSuffix && errors.Is(err, fs.ErrNotExist) {
-			// A failing compressor can clean up its own stage concurrently.
-			continue
-		}
-		if err != nil {
+		if err := w.files.remove(path); err != nil {
 			return err
 		}
 	}

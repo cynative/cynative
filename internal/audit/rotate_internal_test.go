@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -173,15 +175,20 @@ func testWritePair(t *testing.T, tc rotationCase, now time.Time) {
 			rotations++
 			return nil
 		},
-		compress: func(path string, publish exclusive) (bool, error) {
-			if locked || writes != 1 {
-				t.Fatal("compression must follow the committed append and unlock")
-			}
-			return false, publish(func() error {
-				underLock("publish", path, filepath.Join("dir", "a-2026-06-22T12-00-00.000.log"))
-				compressed++
-				return nil
-			})
+		reserve: func(path string) (*archiveJob, error) {
+			target := filepath.Join("dir", "a-2026-06-22T12-00-00.000.log")
+			underLock("reserve", path, target)
+			return &archiveJob{
+				compress: func() error {
+					if locked || writes != 1 {
+						t.Fatal("compression must follow the committed append and unlock")
+					}
+					compressed++
+					return nil
+				},
+				close:   func() error { underLock("close", path, target); return nil },
+				publish: func() (bool, error) { underLock("publish", path, target); return false, nil },
+			}, nil
 		},
 	}
 	w := &fileWriter{cfg: cfg, files: files, now: func() time.Time { return now }}
@@ -382,7 +389,7 @@ func TestSharedFileWriter_CompressionOverlapsPeer(t *testing.T) {
 	for _, retire := range []bool{false, true} {
 		name := "append"
 		if retire {
-			name = "rotate and retire"
+			name = "two rotations while source and stage stay open"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -405,18 +412,23 @@ func testPeerDuringCompression(t *testing.T, retire bool) {
 	}
 	peer.files.pause = func(time.Duration) { t.Fatal("peer blocked on compression") }
 	var first string
-	w.files.compress = func(src string, publish exclusive) (bool, error) {
+	afterReservation(t, w, func(src string) {
 		first = src
-		return cfg.compressBackup(src, afterReservation(t, src, publish, func() {
-			row := []byte("peer\n")
-			if retire {
-				row = bytes.Repeat([]byte{'p'}, 1<<20)
-			}
-			if _, err := peer.Write(row); err != nil {
+		row := []byte("peer\n")
+		if retire {
+			row = bytes.Repeat([]byte{'p'}, 1<<20)
+		}
+		if _, err := peer.Write(row); err != nil {
+			t.Fatal(err)
+		}
+		// Re-scan the directory after retiring the first generation.
+		// The original compressor still holds both handles open.
+		if retire {
+			if _, err := peer.Write([]byte("next\n")); err != nil {
 				t.Fatal(err)
 			}
-		}))
-	}
+		}
+	})
 	if n, err := w.Write([]byte("writer\n")); n != 7 || err != nil {
 		t.Fatalf("write %d: %v", n, err)
 	}
@@ -430,6 +442,9 @@ func testPeerDuringCompression(t *testing.T, retire bool) {
 	if err != nil || len(archives) != 1 || (archives[0] == first+".gz") == retire {
 		t.Fatalf("archives %v, error %v", archives, err)
 	}
+	if retire {
+		checkSuccessor(t, archives[0], bytes.Repeat([]byte{'p'}, 1<<20))
+	}
 	left, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*"+stagingSuffix))
 	if err != nil || len(left) != 0 {
 		t.Fatal("temporary archive retained")
@@ -438,21 +453,23 @@ func testPeerDuringCompression(t *testing.T, retire bool) {
 
 // Run the peer after the compressor has opened both files and released
 // the path lock, before it copies any data.
-func afterReservation(t *testing.T, src string, locked exclusive, runPeer func()) exclusive {
+func afterReservation(t *testing.T, w *fileWriter, runPeer func(string)) {
 	t.Helper()
-	reserved := false
-	return func(fn func() error) error {
-		if err := locked(fn); err != nil {
-			return err
+	reserve := w.files.reserve
+	w.files.reserve = func(src string) (*archiveJob, error) {
+		job, err := reserve(src)
+		if err != nil {
+			return nil, err
 		}
-		if !reserved {
-			reserved = true
-			if _, err := os.Stat(src + stagingSuffix); err != nil {
-				t.Fatal(err)
+		compress := job.compress
+		job.compress = func() error {
+			if _, statErr := os.Stat(src + stagingSuffix); statErr != nil {
+				t.Fatal(statErr)
 			}
-			runPeer()
+			runPeer(src)
+			return compress()
 		}
-		return nil
+		return job, nil
 	}
 }
 
@@ -463,12 +480,11 @@ func TestSharedFileWriter_UnexpectedArchiveLoss(t *testing.T) {
 	if _, err := w.Write([]byte("{\n")); err != nil {
 		t.Fatal(err)
 	}
-	w.files.compress = func(path string, publish exclusive) (bool, error) {
+	afterReservation(t, w, func(path string) {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
-		return cfg.compressBackup(path, publish)
-	}
+	})
 	logger := New(w)
 	if err := logger.Log(Record{}); !errors.Is(err, errArchiveMissing) || !errors.Is(err, ErrLog) {
 		t.Fatalf("unexpected loss: %v", err)
@@ -654,16 +670,13 @@ func testLockWait(t *testing.T, name string, want error) {
 	}
 }
 
-func TestSharedFileWriter_PruneConcurrentCleanup(t *testing.T) {
+func TestSharedFileWriter_PruneStageFirst(t *testing.T) {
 	t.Parallel()
 	const path = "audit-2026-06-22T01-00-00.000.log"
 	b := backup{path: path, files: []string{path, path + stagingSuffix}}
 	var removed []string
 	w := &fileWriter{files: fileOps{remove: func(name string) error {
 		removed = append(removed, name)
-		if name == path+stagingSuffix {
-			return fs.ErrNotExist
-		}
 		return nil
 	}}}
 	if err := w.prune(b); err != nil || !slices.Equal(removed, []string{path + stagingSuffix, path}) {
@@ -671,6 +684,202 @@ func TestSharedFileWriter_PruneConcurrentCleanup(t *testing.T) {
 	}
 	w.files.remove = func(string) error { return fs.ErrNotExist }
 	if err := w.prune(b); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing plain backup: %v", err)
+		t.Fatalf("missing stage under lock: %v", err)
+	}
+}
+
+// A publication can succeed and still report an unlock error. Delay its
+// return while another writer ages out the backup and, after a wall-clock
+// correction, reuses the timestamp. The old error handler must leave the
+// successor's stage alone.
+func TestSharedFileWriter_StageReuse(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	cfg := FileConfig{Path: path, MaxSizeMB: 1, RetentionDays: 1, Compress: true}
+	old := openTestWriter(t, cfg)
+	next := openTestWriter(t, cfg)
+	pruner := openTestWriter(t, cfg)
+	stamp := time.Date(2026, 6, 22, 12, 0, 0, 0, time.UTC)
+	old.now = func() time.Time { return stamp }
+	next.now = old.now
+	pruner.now = func() time.Time { return stamp.Add(oneDay) }
+	plain := filepath.Join(filepath.Dir(path), "audit-"+stamp.Format(backupLayout)+".log")
+	if _, err := old.Write([]byte("rotate me\n")); err != nil {
+		t.Fatal(err)
+	}
+	// The active file is a minute younger than the archive at pruning time.
+	first := []byte("{\"time\":\"2026-06-22T12:01:00Z\"}\n")
+	published, resume := make(chan struct{}), make(chan struct{})
+	allowReturn := sync.OnceFunc(func() { close(resume) })
+	defer allowReturn()
+	old.files.lock = delayedUnlock(plain+".gz", published, resume)
+	done := make(chan error, 1)
+	go func() {
+		_, err := old.Write(first)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("first writer returned before publication: %v", err)
+	case <-published:
+	}
+	if _, err := pruner.Write([]byte("fresh\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(plain + ".gz"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("original generation not pruned: %v", err)
+	}
+	var reused bool
+	afterReservation(t, next, func(src string) {
+		reused = src == plain
+		allowReturn()
+		if oldErr := <-done; !errors.Is(oldErr, fs.ErrInvalid) {
+			t.Fatalf("expected delayed unlock error: %v", oldErr)
+		}
+	})
+	if _, err := next.Write(bytes.Repeat([]byte{'z'}, 1<<20)); err != nil || !reused {
+		t.Fatalf("successor publication after timestamp reuse: reused=%t err=%v", reused, err)
+	}
+	checkSuccessor(t, plain+".gz", append(first, []byte("fresh\n")...))
+}
+
+func checkSuccessor(t *testing.T, path string, want []byte) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rd)
+	if closeErr := rd.Close(); err != nil || closeErr != nil || !bytes.Equal(want, got) {
+		t.Fatalf("successor archive length %d, want %d: %v, %v", len(got), len(want), err, closeErr)
+	}
+}
+
+func delayedUnlock(
+	publishedPath string,
+	published chan<- struct{},
+	resume <-chan struct{},
+) func(string) (io.Closer, error) {
+	return func(path string) (io.Closer, error) {
+		lock, lockErr := lockFile(path)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		return lockCloser(func() error {
+			if err := lock.Close(); err != nil {
+				return err
+			}
+			if _, err := os.Stat(publishedPath); err == nil {
+				close(published)
+				<-resume
+				return fs.ErrInvalid
+			}
+			return nil
+		}), nil
+	}
+}
+
+func TestSharedFileWriter_ReplacedFiles(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"plain", "stage"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testArchiveReplacement(t, name)
+		})
+	}
+}
+
+func testArchiveReplacement(t *testing.T, name string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	w := openTestWriter(t, FileConfig{Path: path, RetentionDays: 1, Compress: true})
+	if _, err := w.Write([]byte("rotate me\n")); err != nil {
+		t.Fatal(err)
+	}
+	var replacement string
+	afterReservation(t, w, func(src string) {
+		replacement = src
+		if name == "stage" {
+			replacement += stagingSuffix
+		}
+		if err := os.Rename(replacement, replacement+".previous"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(replacement, []byte("next generation"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := New(w).Log(Record{}); !errors.Is(err, errArchiveChanged) || !errors.Is(err, ErrLog) {
+		t.Fatalf("replacement accepted: %v", err)
+	}
+	data, err := os.ReadFile(replacement)
+	if err != nil || string(data) != "next generation" {
+		t.Fatalf("successor changed: %q, %v", data, err)
+	}
+	gz, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*.gz"))
+	if err != nil || len(gz) != 0 {
+		t.Fatalf("unexpected publication: %v, %v", gz, err)
+	}
+}
+
+func TestSharedFileWriter_CompressionFailures(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []string{"reserve", "unlock", "compress", "relock", "close", "publish"} {
+		t.Run(fail, func(t *testing.T) {
+			t.Parallel()
+			testCompressionFailure(t, fail)
+		})
+	}
+}
+
+func testCompressionFailure(t *testing.T, fail string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	w := openTestWriter(t, FileConfig{Path: path, RetentionDays: 1, Compress: true})
+	if _, err := w.Write([]byte("rotate me\n")); err != nil {
+		t.Fatal(err)
+	}
+	failAt := func(step string) error {
+		if step == fail {
+			return fs.ErrPermission
+		}
+		return nil
+	}
+	var locks, closed int
+	var published, copied bool
+	w.files.lock = func(string) (io.Closer, error) {
+		locks++
+		if locks > 1 {
+			return lockCloser(func() error { return nil }), failAt("relock")
+		}
+		return lockCloser(func() error { return failAt("unlock") }), nil
+	}
+	w.files.reserve = func(string) (*archiveJob, error) {
+		if err := failAt("reserve"); err != nil {
+			return nil, err
+		}
+		return &archiveJob{
+			compress: func() error { copied = true; return failAt("compress") },
+			close:    func() error { closed++; return failAt("close") },
+			publish:  func() (bool, error) { published = true; return false, failAt("publish") },
+		}, nil
+	}
+	logger := New(w)
+	for range 2 {
+		if err := logger.Log(Record{}); !errors.Is(err, fs.ErrPermission) || !errors.Is(err, ErrLog) {
+			t.Fatalf("compression failure not latched: %v", err)
+		}
+	}
+	wantClose := 1
+	if fail == "reserve" {
+		wantClose = 0
+	}
+	wantCopy := fail != "reserve" && fail != "unlock"
+	if closed != wantClose || copied != wantCopy || published != (fail == "publish") {
+		t.Fatalf("closed=%d copied=%t published=%t", closed, copied, published)
 	}
 }
