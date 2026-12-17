@@ -1,6 +1,9 @@
 package auth
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
 // Refuse devices and FIFOs before opening. Recheck the descriptor after
 // opening to cover a path change between Stat and Open.
@@ -12,7 +15,10 @@ func regularCredentialFile(path string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|credentialOpenFlags, 0) //nolint:gosec // Same trusted configuration path.
+	// O_NONBLOCK prevents a FIFO substituted after Stat from hanging a Unix
+	// open. On Windows it is an ignored compatibility flag.
+	//nolint:gosec // Same trusted configuration path.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

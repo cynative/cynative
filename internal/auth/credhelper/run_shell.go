@@ -2,6 +2,7 @@ package credhelper
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -37,7 +38,14 @@ func execute(ctx context.Context, c Command, out, stderr io.Writer) error {
 		_ = cmd.Wait()
 		return ErrFailed
 	}
-	if err = cmd.Wait(); err != nil {
+	return waitResult(cmd.Wait())
+}
+
+func waitResult(err error) error {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return errExitFailure
+	}
+	if err != nil {
 		return ErrFailed
 	}
 	return nil

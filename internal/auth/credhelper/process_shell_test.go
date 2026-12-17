@@ -32,6 +32,13 @@ func TestCredentialChild(t *testing.T) {
 	case "error":
 		fmt.Fprint(os.Stderr, "private error text")
 		os.Exit(1)
+	case "signed-out", "other-exit":
+		fmt.Fprint(os.Stdout, "private output")
+		fmt.Fprint(os.Stderr, "private diagnostic: no active account")
+		if mode == "other-exit" {
+			os.Exit(2)
+		}
+		os.Exit(1)
 	case "stdout", "stderr":
 		dst := os.Stdout
 		if mode == "stderr" {
@@ -124,5 +131,29 @@ func TestCancellationKillsDescendant(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 	if _, err := os.Stat(marker + ".survived"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("descendant survived: %v", err)
+	}
+}
+
+func TestSignedOutHelper(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		mode string
+		err  error
+	}{
+		{"signed-out", credhelper.ErrUnavailable},
+		{"other-exit", credhelper.ErrFailed},
+		{"error", credhelper.ErrFailed},
+		{"stderr", credhelper.ErrLimit},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			cmd := childCommand(t, tc.mode, "unused")
+			cmd.UnavailableMessage = "no active account"
+			out, err := credhelper.Run(t.Context(), cmd)
+			if !errors.Is(err, tc.err) || err.Error() != tc.err.Error() || out != nil {
+				t.Fatalf("expected %v and no output, got %v and %d bytes", tc.err, err, len(out))
+			}
+		})
 	}
 }

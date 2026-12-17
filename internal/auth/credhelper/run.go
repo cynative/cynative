@@ -3,10 +3,14 @@
 package credhelper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -22,6 +26,7 @@ var (
 	ErrFailed      = errors.New("credential helper failed")
 	ErrLimit       = errors.New("credential helper exceeded its output limit")
 	ErrUnavailable = errors.New("credential helper unavailable")
+	errExitFailure = errors.New("credential helper exited with status 1")
 )
 
 // Command names a trusted executable, its argument vector, and any curated
@@ -30,6 +35,10 @@ type Command struct {
 	Path string
 	Args []string
 	Env  []string
+	// UnavailableMessage is a fixed signed-out diagnostic from the helper.
+	// Only a normal exit with status 1 can signal this condition. Neither
+	// output stream is returned on failure.
+	UnavailableMessage string
 }
 
 type executor func(context.Context, Command, io.Writer, io.Writer) error
@@ -49,7 +58,7 @@ func run(ctx context.Context, cmd Command, exec executor) ([]byte, error) {
 	child, cancel := context.WithCancelCause(deadline)
 	defer cancel(nil)
 	out := &capture{remaining: stdoutLimit, keep: true, cancel: cancel}
-	errOut := &capture{remaining: stderrLimit, cancel: cancel}
+	errOut := &capture{remaining: stderrLimit, keep: cmd.UnavailableMessage != "", cancel: cancel}
 
 	err := exec(child, cmd, out, errOut)
 	switch {
@@ -57,6 +66,9 @@ func run(ctx context.Context, cmd Command, exec executor) ([]byte, error) {
 		return nil, deadline.Err()
 	case errors.Is(context.Cause(child), ErrLimit):
 		return nil, ErrLimit
+	case errors.Is(err, errExitFailure) && cmd.UnavailableMessage != "" &&
+		bytes.Contains(errOut.data, []byte(cmd.UnavailableMessage)):
+		return nil, ErrUnavailable
 	case err != nil:
 		return nil, ErrFailed
 	}
@@ -80,4 +92,19 @@ func (w *capture) Write(p []byte) (int, error) {
 		w.data = append(w.data, p...)
 	}
 	return len(p), nil
+}
+
+// Only the Azure CLI launcher needs cmd.exe on Windows. The host already
+// pins the resource to a supported Azure audience. Enforce the command
+// shape and reject expansion and shell syntax before quoting it for /s /c.
+var resourceArg = regexp.MustCompile(`^[A-Za-z0-9:./-]+$`)
+
+func azureBatchLine(path string, args []string) (string, error) {
+	prefix := []string{"account", "get-access-token", "-o", "json", "--resource"}
+	if !strings.EqualFold(filepath.Base(path), "az.cmd") || strings.ContainsAny(path, "\x00\r\n\"%!^&|<>") ||
+		len(args) != len(prefix)+1 || !slices.Equal(args[:len(prefix)], prefix) ||
+		!resourceArg.MatchString(args[len(prefix)]) {
+		return "", ErrUnavailable
+	}
+	return `cmd.exe /d /v:off /s /c ""` + path + `" ` + strings.Join(args, " ") + `"`, nil
 }

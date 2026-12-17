@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/scriptworker"
 	"github.com/cynative/cynative/internal/toolcall"
 	"github.com/cynative/cynative/internal/tools"
 )
@@ -305,4 +307,21 @@ func TestMCP_WorkerPreservesAuditScope(t *testing.T) {
 		t.Fatalf("worker outcome = %+v, audit = %+v", out, sink.recs)
 	}
 	assertMCPChildPair(t, sink.recs[1:3], "http_request", audit.ViaCodeExecution, "delegated")
+}
+
+// TestMain routes re-exec of the test binary to the same private protocol.
+// The built binary tests exercise the OS limits without the race runtime's
+// address space reservations.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == scriptworker.Command {
+		if err := scriptworker.Serve(
+			os.Stdin,
+			os.Stdout,
+			redact.NewMCP(auth.IsSignedRedirectHost).RedactUnit,
+		); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
 }

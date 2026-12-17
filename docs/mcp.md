@@ -153,14 +153,18 @@ fixed message if an AWS credential refresh fails.
 
 For GitHub, MCP checks `GH_TOKEN`, `GITHUB_TOKEN` and the active token in
 `hosts.yml` before invoking `gh` for a keyring entry. GitLab can use `glab`.
-Azure supports `az`, `azd` and PowerShell. These operator-installed programs
-run outside the JavaScript worker. Cynative accounts for each invocation
-until it reaps the helper. It cannot count individual network actions inside
-the helper. The server stops the helper's process group on Unix or its job
-on Windows on cancellation, deadline or output overflow. AWS SDK refreshes
-can continue beyond the caller's cancellation under their own HTTP
-deadlines. Work committed before a shutdown or audit failure can still
-finish remotely.
+Azure tries `az`, `azd` and PowerShell in order before managed identity.
+A missing utility or recognized signed-out response lets Azure try the
+next source. Invalid token responses, other helper failures, timeouts
+and output limits stop the chain.
+
+These operator-installed programs run outside the JavaScript worker.
+Cynative accounts for each invocation until it reaps the helper. It cannot
+count individual network actions inside the helper. On cancellation,
+deadline or output overflow, the server stops the helper's process group
+on Unix or its job on Windows. AWS SDK refreshes can continue beyond the
+caller's cancellation under their own HTTP deadlines. Work committed
+before a shutdown or audit failure can still finish remotely.
 
 ### Reading redacted responses
 
