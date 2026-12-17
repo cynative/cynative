@@ -213,6 +213,12 @@ func FuzzRedact(f *testing.F) {
 		"? \"pass\\x77ord\"\n: a\n'token': b\nenv: [{name: DB_PASSWORD, value: &a c # d\n}, [api_key: e], {? secret : \"f",
 	)
 	f.Add(`["sh","-c","-e","-o","x","--","bash -c -x -- 'a --token b'"],"\"api\x5fkey\": \"c\""`)
+	f.Add(`["sh","-c","app -'-'password data","--"]`)
+	f.Add(`["bash","-ec","app -\\-token=data -\"-\"page-token next"]`)
+	f.Add("https://h.test/repo%3F/codeload.github.com/items?cursor=keep")
+	f.Add("https://h.test/repo%23codeload.github.com/items?cursor=keep")
+	f.Add("https://h.test/repo%3Fhttps://codeload.github.com/items?ticket=data")
+	f.Add("https%3A%2F%2Fh.test%2Fr%3Fnext%3Dcodeload.github.com%2Fr%3Fticket%3Ddata")
 	f.Add("? \"pass\\\n word\"\n: a\nc/d e: {name: &n # c\n DB_PASSWORD,# d\n value: b}\n? ")
 	f.Add(`["sh","-c","echo \"$X$(a --token b)\" ` + "`c --password d`" + ` --api-key=<(e) f"]`)
 	f.Add("x: {password: [REDACTED:jwt]x, \"name\": \"API_KEY\", value: \"g\"}]")

@@ -350,6 +350,16 @@ func TestRedact_StructuredCredentialShapes(t *testing.T) {
 			want: `["sh","-c","app \"--password\" ` + field + `; app --pass\"word\" ` + field + `; app --pass\\word ` + field + `"]`,
 		},
 		{
+			name: "shell command with a quoted second hyphen",
+			in:   `["sh","-c","app -'-'password review-canary","--"]`,
+			want: `["sh","-c","app -'-'password ` + field + `","--"]`,
+		},
+		{
+			name: "shell command with an escaped second hyphen",
+			in:   `["bash","-ec","app -\\-token=review-canary -\"-\"page-token next"]`,
+			want: `["bash","-ec","app --token=` + field + ` -\"-\"page-token next"]`,
+		},
+		{
 			name: "shell command value with a carriage return",
 			in:   `["sh","-c","app --password first\rsynthetic-tail"]`,
 			want: opaqueCommand,

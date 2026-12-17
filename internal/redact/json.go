@@ -232,8 +232,8 @@ func (s *scan) array(out *edits, items []*value, depth int, mask string) {
 			}
 		case sensitive && joined:
 			out.stringToken(v, name+"="+fieldMask)
-		case command && strings.Contains(w, "--"):
-			out.stringToken(v, s.command(w, depth))
+		case command && commandFlag.MatchString(unquoteFlag.ReplaceAllString(w, "")):
+			out.stringToken(v, s.command(w))
 		default:
 			s.walk(out, v, depth, "")
 		}

@@ -116,10 +116,7 @@ func flatFlags(text string) string {
 // Parse shell commands without evaluating them. The parser owns quoting,
 // line continuations and word boundaries. Array assignments, expansions and
 // nested invocations can hide arguments outside a simple command.
-func (s *scan) command(text string, depth int) string {
-	if !commandFlag.MatchString(unquoteFlag.ReplaceAllString(text, "")) {
-		return s.leaf(text, depth)
-	}
+func (s *scan) command(text string) string {
 	const opaque = "[REDACTED:opaque-shell-command]"
 	if strings.ContainsAny(text, "$`<>()\r\n") {
 		return opaque

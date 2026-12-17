@@ -106,12 +106,12 @@ func (r *Redactor) signedLocationCut(s string) (int, string) {
 		return -1, ""
 	}
 	normalized, starts := normalizeEscapes(s, "", false)
-	hostEnd, cut := r.signedBounds(normalized)
+	hostEnd, cut := r.signedBounds(s, normalized, starts)
 	// Older links can wrap even the host or delimiter multiple times.
 	// Prefer the outer URL's own boundary whenever it is recognizable.
 	if cut < 0 && strings.Contains(normalized, "%") && (hostEnd < 0 || wrappedQuery.MatchString(normalized[hostEnd:])) {
 		normalized, starts = normalizeEscapes(s, "", true)
-		hostEnd, cut = r.signedBounds(normalized)
+		hostEnd, cut = r.signedBounds(s, normalized, starts)
 	}
 	if cut < 0 {
 		return -1, ""
@@ -121,16 +121,6 @@ func (r *Redactor) signedLocationCut(s string) (int, string) {
 		root = "/"
 	}
 	return sourceOffset(starts, cut), root
-}
-
-func (r *Redactor) signedBounds(s string) (int, int) {
-	end := r.signedHostEnd(s)
-	if end >= 0 {
-		if suffix := queryStart.FindStringIndex(s[end:]); suffix != nil {
-			return end, end + suffix[0]
-		}
-	}
-	return end, -1
 }
 
 // Unchanged input needs no offset table.
@@ -176,21 +166,24 @@ func normalizeEscapes(s, drop string, nested bool) (string, []int) {
 
 // A bare hostname can appear in prose or a query. Inside a URL path,
 // only a new authority can introduce another signed host.
-func (r *Redactor) signedHostEnd(s string) int {
-	var inURL, inPath bool
+func (r *Redactor) signedBounds(raw, s string, starts []int) (int, int) {
+	var inURL, inPath, encodedURL bool
 	for at := 0; at < len(s); {
 		switch s[at] {
 		case '/', '\\':
 			end := len(s) - len(strings.TrimLeft(s[at:], "/\\"))
+			inPath = inURL
 			if startsURL(s[:at], s[at:end]) {
 				inURL, inPath = true, false
-			} else {
-				inPath = inURL
+				encodedURL = raw[sourceOffset(starts, at)] == '%'
 			}
 			at = end
 			continue
 		case '?', '#':
-			inURL, inPath = false, false
+			// An escaped delimiter is path data unless the URL itself was encoded.
+			if encodedURL || raw[sourceOffset(starts, at)] != '%' {
+				inURL, inPath = false, false
+			}
 		}
 		if inPath || !hostRunByte(s[at]) {
 			at++
@@ -200,11 +193,15 @@ func (r *Redactor) signedHostEnd(s string) int {
 		for at < len(s) && hostRunByte(s[at]) {
 			at++
 		}
-		if r.signedName(s[start:at]) {
-			return at
+		if !r.signedName(s[start:at]) {
+			continue
 		}
+		if suffix := queryStart.FindStringIndex(s[at:]); suffix != nil {
+			return at, at + suffix[0]
+		}
+		return at, -1
 	}
-	return -1
+	return -1, -1
 }
 
 func hostRunByte(c byte) bool {

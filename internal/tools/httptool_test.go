@@ -384,6 +384,8 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 				`"nextLink":"https://other.example/codeload.github.com/items?cursor=keep",`+
 				`"archiveLink":"https://other.example/repo;/codeload.github.com/items?cursor=keep",`+
 				`"segmentLink":"https://other.example/repo;codeload.github.com/items?cursor=keep",`+
+				`"escapedLink":"https://other.example/repo%%3F/codeload.github.com/items?cursor=keep",`+
+				`"command":["sh","-c","app -'-'password private-command","--"],`+
 				`"run":"app --password='${{ secrets.DB_PASSWORD }}' keep",`+
 				`"mixed":"app --password=${{ x }}private-suffix keep",`+
 				`"nextPageToken":%q}`, cursor)
@@ -414,13 +416,15 @@ func TestHTTPRequestTool_RedactionAndPaginationInScript(t *testing.T) {
 			page.nextLink === "https://other.example/codeload.github.com/items?cursor=keep",
 			page.archiveLink === "https://other.example/repo;/codeload.github.com/items?cursor=keep",
 			page.segmentLink === "https://other.example/repo;codeload.github.com/items?cursor=keep",
+			page.escapedLink === "https://other.example/repo%%3F/codeload.github.com/items?cursor=keep",
+			page.command[2] === "app -'-'password [REDACTED:credential-field]",
 			page.run === "app --password='${{ secrets.DB_PASSWORD }}' keep",
 			page.mixed === "app --password=[REDACTED:credential-field] keep");
 		const file = await get("?page=workflow");
 		console.log(safe(file), file.body.includes("id-token: write"), file.body.includes("secrets.TEST"));
 	`, srv.URL)
 	out, _ := runScript(t, []schema.InvokableTool{tl}, script)
-	if out != "true db.local true true second\ntrue true true true true true true\ntrue true true\n" {
+	if out != "true db.local true true second\ntrue true true true true true true true true\ntrue true true\n" {
 		t.Fatalf("unexpected values in script: %q", out)
 	}
 }
