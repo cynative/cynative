@@ -1318,18 +1318,22 @@ func TestSharedFileWriter_PriorLog(t *testing.T) {
 
 func TestSharedFileWriter_ConcurrentFirstOpen(t *testing.T) {
 	t.Parallel()
-	for _, sibling := range []string{"audit.gz", "AuDit.Gz"} {
-		t.Run(sibling, func(t *testing.T) {
+	for _, pair := range [][2]string{{"audit", "audit.gz"}, {"audit", "AuDit.Gz"}, {"ſ", "s.gz"}} {
+		t.Run(pair[1], func(t *testing.T) {
 			t.Parallel()
-			testConcurrentFirstOpen(t, sibling)
+			first, _ := startupLocks(pair[0])
+			second, _ := startupLocks(pair[1])
+			if first != second {
+				t.Fatalf("competing logs have distinct guards %q and %q", first, second)
+			}
+			testConcurrentFirstOpen(t, pair)
 		})
 	}
 }
 
-func testConcurrentFirstOpen(t *testing.T, sibling string) {
+func testConcurrentFirstOpen(t *testing.T, names [2]string) {
 	t.Helper()
 	dir := t.TempDir()
-	names := []string{"audit", sibling}
 	type result struct {
 		path string
 		err  error
@@ -1363,6 +1367,54 @@ func testConcurrentFirstOpen(t *testing.T, sibling string) {
 	owner := openTestWriter(t, FileConfig{Path: a.path})
 	appendAuditRecord(t, owner, []byte("retry\n"))
 	assertReservedName(t, dir, filepath.Base(b.path))
+}
+
+// Simulate a directory that lists decomposed names and accepts either spelling.
+func normalizedWriter(path, existing string) *fileWriter {
+	decompose := func(s string) string { return strings.ReplaceAll(s, "é", "e\u0301") }
+	files := fstest.MapFS{decompose(existing): {Data: []byte{1}}}
+	return &fileWriter{cfg: FileConfig{Path: path}, now: time.Now, files: fileOps{
+		lock: func(string) (pathLock, error) { return lockCloser(func() error { return nil }), nil },
+		list: func(dir string) ([]fs.DirEntry, error) { return fs.ReadDir(files, dir) },
+		stat: func(name string) (fs.FileInfo, error) { return fs.Stat(files, decompose(name)) },
+		match: func(name string, entry fs.DirEntry) error {
+			if decompose(name) != entry.Name() {
+				return fs.ErrNotExist
+			}
+			return nil
+		},
+	}}
+}
+
+func TestSharedFileWriter_NormalizedSibling(t *testing.T) {
+	t.Parallel()
+	const plain = "café-2001-01-02T15-04-05.123"
+	for _, pair := range [][2]string{
+		{"café", "café.gz.lock"},
+		{"café.gz", "café"},
+		{"café", plain + ".gz"},
+		{"café.gz", plain},
+		{"café", plain + ".gz.gz"},
+	} {
+		t.Run(pair[1], func(t *testing.T) {
+			t.Parallel()
+			w := normalizedWriter(pair[0], pair[1])
+			w.files.probe = func(string) (fileState, error) { t.Fatal("probed conflicting log"); return fileState{}, nil }
+			if err := w.open(); !errors.Is(err, fs.ErrInvalid) {
+				t.Fatalf("missed normalized sibling %q: %v", pair[1], err)
+			}
+		})
+	}
+	w := normalizedWriter("café.é", plain+".é.gz")
+	b, err := w.backups()
+	if err != nil || len(b) != 1 || b[0].files[gzipSuffix] != "cafe\u0301-2001-01-02T15-04-05.123.e\u0301.gz" {
+		t.Fatalf("normalized generation: %v, %v", b, err)
+	}
+	w = normalizedWriter("café", plain+".gz")
+	w.files.match = func(string, fs.DirEntry) error { return fs.ErrPermission }
+	if err = w.open(); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("ignored backup lookup failure during startup: %v", err)
+	}
 }
 
 func TestSharedFileWriter_PruneAfterLastClose(t *testing.T) {
@@ -1422,7 +1474,7 @@ func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 	err := w.open()
 	if !errors.Is(err, context.DeadlineExceeded) || !released ||
 		!slices.Equal(locks, []string{"audit.lock.lock", "audit.gz.lock"}) ||
-		!slices.Equal(inspected, []string{"audit.lock", "audit.gz.lock", "audit.gz"}) {
+		!slices.Equal(inspected, []string{"audit.lock", "audit", "audit.gz.lock", "audit.gz"}) {
 		t.Fatalf("startup locks %v, inspected %v, released %v, error %v", locks, inspected, released, err)
 	}
 }

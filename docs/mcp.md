@@ -107,6 +107,11 @@ Only the server has the connector credentials. It validates and audits the
 worker's requests, makes the HTTP calls and redacts results before sending
 them back. The worker receives the script, tool names and redacted results.
 
+On Linux, the worker must be able to list `/proc/self/fd` to close inherited
+descriptors and read `/proc/self/statm` and `/proc/self/status` to enforce
+memory limits. If a container blocks these reads, the worker exits and
+`code_execution` returns a tool error.
+
 The server terminates the worker at the script deadline or on cancellation.
 A worker crash or memory limit failure returns a tool error. You can make a
 new call on the same connection. Work already sent to a connector can still

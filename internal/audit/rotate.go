@@ -122,15 +122,20 @@ func validateLogName(name string) error {
 }
 
 func hasBackupStamp(stem string) bool {
+	stamp, _ := backupStamp(stem)
+	return stamp != ""
+}
+
+func backupStamp(stem string) (string, time.Time) {
 	for _, layout := range []string{backupLayout, preciseLayout} {
 		i := len(stem) - len(layout)
 		if i > 0 && stem[i-1] == '-' {
-			if _, ok := parseBackupStamp(stem[i:]); ok {
-				return true
+			if at, ok := parseBackupStamp(stem[i:]); ok {
+				return stem[i:], at
 			}
 		}
 	}
-	return false
+	return "", time.Time{}
 }
 
 // For "audit" the compressed backup and for "audit.gz" the plain backup
@@ -147,15 +152,22 @@ func startupLocks(path string) (string, string) {
 	if ext == "" {
 		other += gzipSuffix
 	}
-	guard := filepath.Join(filepath.Dir(path), strings.ToLower(stem)+".lock.lock")
-	return guard, strings.ToUpper(other)
+	// Sibling matching uses uppercase. Lowercase that same key to keep
+	// existing guard names, including when ſ and s both map to S.
+	key := strings.ToLower(strings.ToUpper(stem))
+	return filepath.Join(filepath.Dir(path), key+".lock.lock"), other
 }
 
-// backupPattern returns the parts surrounding the timestamp in a plain archive name.
-func (cfg FileConfig) backupPattern() (string, string) {
+type backupPattern struct {
+	prefix, ext string
+	suffixes    []string
+	foldCase    bool
+}
+
+func (cfg FileConfig) backupPattern() backupPattern {
 	base := filepath.Base(cfg.Path)
 	ext := filepath.Ext(base)
-	return strings.TrimSuffix(base, ext) + "-", ext
+	return backupPattern{prefix: strings.TrimSuffix(base, ext) + "-", ext: ext, suffixes: backupSuffixes()}
 }
 
 func (cfg FileConfig) sizeLimit() int64 {
@@ -387,48 +399,47 @@ func (w *fileWriter) checkConflict(other string) error {
 	// A legacy writer could stop between rotation and recreation. The
 	// extensionless log alone produces plain, unsuffixed backups. Only
 	// its gzip sibling produces doubly suffixed compressed backups.
-	prefix, ext := w.cfg.backupPattern()
-	prefix = strings.ToUpper(prefix)
-	otherSuffix := ".GZ.GZ"
-	if ext != "" {
-		otherSuffix = ""
+	pattern := w.cfg.backupPattern()
+	otherSuffix := gzipSuffix + gzipSuffix
+	if pattern.ext != "" {
+		otherSuffix = plainSuffix
 	}
+	pattern = backupPattern{prefix: pattern.prefix, suffixes: []string{otherSuffix, gzipSuffix}, foldCase: true}
+	// Look up the configured spelling directly as well. A filesystem
+	// can accept a composed name and list its decomposed equivalent.
+	claims := []string{other + ".lock", other}
+	folded := strings.ToUpper(other)
 	var ambiguous bool
 	for _, entry := range entries {
 		name := strings.ToUpper(entry.Name())
-		// Reserve every spelling of the competing .gz name, in either
-		// startup order, even on a case-sensitive filesystem.
-		if name == other || name == other+".LOCK" {
-			if err = w.checkSibling(filepath.Join(dir, entry.Name())); err != nil {
-				return err
-			}
+		if strings.TrimSuffix(name, ".LOCK") == folded && entry.Name() != other && entry.Name() != other+".lock" {
+			claims = append(claims, entry.Name())
 		}
-		if _, ok := backupTime(name, prefix, otherSuffix); ok {
+		file, matchErr := w.lookupBackup(entry, pattern)
+		if matchErr != nil {
+			return matchErr
+		}
+		if file.stamp == "" || file.locked {
+			continue
+		}
+		if file.suffix == otherSuffix {
 			return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
 		}
-		if _, ok := backupTime(name, prefix, ".GZ"); ok {
-			ambiguous = true
-		}
+		ambiguous = true
 	}
-	if ambiguous {
-		return w.requireOwner()
+	taken, err := w.occupied(claims...)
+	if err != nil {
+		return err
 	}
-	return nil
-}
-
-func (w *fileWriter) checkSibling(path string) error {
-	taken, err := w.occupied(path)
 	if taken {
 		return fmt.Errorf("audit: conflicting log name: %w", fs.ErrInvalid)
 	}
-	return err
-}
-
-func (w *fileWriter) requireOwner() error {
-	for _, path := range []string{w.cfg.Path + ".lock", w.cfg.Path} {
-		if owned, statErr := w.occupied(path); owned || statErr != nil {
-			return statErr
-		}
+	if !ambiguous {
+		return nil
+	}
+	base := filepath.Base(w.cfg.Path)
+	if owned, statErr := w.occupied(base+".lock", base); owned || statErr != nil {
+		return statErr
 	}
 	return fmt.Errorf("audit: ambiguous backup owner: %w", fs.ErrInvalid)
 }
@@ -436,15 +447,21 @@ func (w *fileWriter) requireOwner() error {
 // A failed probe can leave an empty lock or active file. A nonempty
 // lock reserves the names across rotation, and a nonempty log protects
 // records from versions that did not mark their locks.
-func (w *fileWriter) occupied(path string) (bool, error) {
-	info, err := w.files.stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+func (w *fileWriter) occupied(names ...string) (bool, error) {
+	dir := filepath.Dir(w.cfg.Path)
+	for _, name := range names {
+		info, err := w.files.stat(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return true, nil
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	return !info.Mode().IsRegular() || info.Size() != 0, nil
+	return false, nil
 }
 
 // Lock acquisition has its own bound even when no MCP settlement is active.
@@ -521,38 +538,48 @@ type backup struct {
 }
 
 type backupFile struct {
-	name, stamp, suffix string
-	at                  time.Time
-	locked              bool
+	stamp, suffix string
+	at            time.Time
+	locked        bool
 }
 
-// Fold case only to find candidates. A different spelling still has to
-// resolve to this directory entry before it can join the log's history.
-func matchBackup(name, prefix, ext string) (backupFile, bool) {
-	name, locked := strings.CutSuffix(strings.ToUpper(name), ".LOCK")
-	rest, ok := strings.CutPrefix(name, strings.ToUpper(prefix))
-	if !ok {
-		return backupFile{}, false
-	}
-	for _, suffix := range backupSuffixes() {
-		stamp, found := strings.CutSuffix(rest, strings.ToUpper(ext+suffix))
-		if !found {
+// Match the timestamp from the right. A directory can return a different
+// spelling or even a different byte length for the configured stem and
+// extension. Use the filesystem to confirm ownership before pruning.
+func (w *fileWriter) lookupBackup(entry fs.DirEntry, pattern backupPattern) (backupFile, error) {
+	folded := strings.ToUpper(entry.Name())
+	name, locked := strings.CutSuffix(folded, ".LOCK")
+	for _, suffix := range pattern.suffixes {
+		stem, ok := strings.CutSuffix(name, strings.ToUpper(suffix))
+		if !ok {
 			continue
 		}
-		if at, valid := parseBackupStamp(stamp); valid {
-			expected := prefix + stamp + ext + suffix
-			if locked {
-				expected += ".lock"
-			}
-			return backupFile{name: expected, stamp: stamp, suffix: suffix, at: at, locked: locked}, true
+		if pattern.ext != "" {
+			stem = strings.TrimSuffix(stem, filepath.Ext(stem))
+		}
+		stamp, at := backupStamp(stem)
+		if stamp == "" {
+			continue
+		}
+		expected := pattern.prefix + stamp + pattern.ext + suffix
+		if locked {
+			expected += ".lock"
+		}
+		file := backupFile{stamp: stamp, suffix: suffix, at: at, locked: locked}
+		if expected == entry.Name() || (pattern.foldCase && strings.ToUpper(expected) == folded) {
+			return file, nil
+		}
+		err := w.files.match(filepath.Join(filepath.Dir(w.cfg.Path), expected), entry)
+		if !archiveGone(err) {
+			return file, err
 		}
 	}
-	return backupFile{}, false
+	return backupFile{}, nil
 }
 
 func (w *fileWriter) backups() ([]backup, error) {
 	dir := filepath.Dir(w.cfg.Path)
-	prefix, ext := w.cfg.backupPattern()
+	pattern := w.cfg.backupPattern()
 	entries, err := w.files.list(dir)
 	if err != nil {
 		return nil, err
@@ -560,18 +587,12 @@ func (w *fileWriter) backups() ([]backup, error) {
 	var backups []backup
 	group := make(map[string]int)
 	for _, entry := range entries {
-		file, ok := matchBackup(entry.Name(), prefix, ext)
-		if !ok {
-			continue
+		file, matchErr := w.lookupBackup(entry, pattern)
+		if matchErr != nil {
+			return nil, matchErr
 		}
-		if file.name != entry.Name() {
-			err = w.files.match(filepath.Join(dir, file.name), entry)
-			if archiveGone(err) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
+		if file.stamp == "" {
+			continue
 		}
 		// A lock left by a previous writer identifies a separate audit
 		// history even when its basename looks like one of our backups.
@@ -604,12 +625,12 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 		if len(backups) > 0 && !stamp.After(backups[0].at) {
 			stamp = backups[0].at.Truncate(time.Millisecond).Add(time.Millisecond)
 		}
-		prefix, ext := w.cfg.backupPattern()
-		name := prefix + stamp.Format(backupLayout) + ext
-		if decoded, ok := backupTime(name, prefix, ext); !ok || !decoded.Equal(stamp) {
+		pattern := w.cfg.backupPattern()
+		encoded := stamp.Format(backupLayout)
+		if decoded, ok := parseBackupStamp(encoded); !ok || !decoded.Equal(stamp) {
 			return "", errBackupTime
 		}
-		rotated = filepath.Join(filepath.Dir(w.cfg.Path), name)
+		rotated = filepath.Join(filepath.Dir(w.cfg.Path), pattern.prefix+encoded+pattern.ext)
 		if err = w.cfg.check(); err != nil {
 			return "", err
 		}
@@ -673,18 +694,6 @@ func (w *fileWriter) pruneFile(path string, action func(string) error) error {
 		return nil
 	}
 	return err
-}
-
-func backupTime(name, prefix, ext string) (time.Time, bool) {
-	stamp, ok := strings.CutPrefix(name, prefix)
-	if !ok {
-		return time.Time{}, false
-	}
-	stamp, ok = strings.CutSuffix(stamp, ext)
-	if !ok {
-		return time.Time{}, false
-	}
-	return parseBackupStamp(stamp)
 }
 
 func parseBackupStamp(stamp string) (time.Time, bool) {
