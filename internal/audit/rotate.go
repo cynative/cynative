@@ -121,17 +121,19 @@ func hasBackupStamp(stem string) bool {
 }
 
 // For "audit" the compressed backup and for "audit.gz" the plain backup
-// both use audit-<timestamp>.gz. A persistent lock reserves that stem.
-func competingLock(path string) string {
+// both use audit-<timestamp>.gz. Return the shared startup lock and the
+// conflicting log's reservation. A .lock.lock cannot itself be a path
+// lock because active names ending in .lock are reserved.
+func startupLocks(path string) (string, string) {
 	ext := filepath.Ext(path)
 	if ext == "" {
-		return path + ".gz.lock"
+		return path + ".lock.lock", path + ".gz.lock"
 	}
 	stem := strings.TrimSuffix(path, ext)
 	if strings.EqualFold(ext, ".gz") && filepath.Base(path) != ext && filepath.Ext(stem) == "" {
-		return stem + ".lock"
+		return stem + ".lock.lock", stem + ".lock"
 	}
-	return ""
+	return "", ""
 }
 
 func (cfg FileConfig) check() error {
@@ -171,16 +173,16 @@ type archiveJob struct {
 }
 
 type fileOps struct {
-	lock          func(path string) (io.Closer, error)
-	pause         func(time.Duration)
-	probe         func(path string) (fileState, error)
-	append        func(path string, p []byte) (int, error)
-	list          func(dir string) ([]fs.DirEntry, error)
-	archive       func(src, dst string) error
-	reserve       func(path string) (*archiveJob, error)
-	retire        func(path string) error
-	remove        func(path string) error
-	pendingDelete func(path string) bool
+	lock             func(path string) (io.Closer, error)
+	pause            func(time.Duration)
+	probe            func(path string) (fileState, error)
+	append           func(path string, p []byte) (int, error)
+	list             func(dir string) ([]fs.DirEntry, error)
+	archive          func(src, dst string) error
+	reserve          func(path string) (*archiveJob, error)
+	retire           func(path string) error
+	remove           func(path string) error
+	removedOrPending func(path string) bool
 }
 
 // A lock on the active file would follow it into the archive. Lock a stable
@@ -292,16 +294,40 @@ func archiveGone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, errArchiveChanged)
 }
 
+// Serialize competing first opens before creating either path lock. The
+// losing open must leave no reservation that would stop the owner from
+// reopening its own file. Both lock waits share the same deadline.
+func (w *fileWriter) open(checkConflict func(string) error) error {
+	probe := func() error {
+		_, err := w.files.probe(w.cfg.Path)
+		return err
+	}
+	guard, conflict := startupLocks(w.cfg.Path)
+	if guard == "" {
+		return w.withLock(probe)
+	}
+	deadline := w.now().Add(lockTimeout)
+	return w.lockUntil(guard, deadline, func() error {
+		if err := checkConflict(conflict); err != nil {
+			return err
+		}
+		return w.lockUntil(w.cfg.Path+".lock", deadline, probe)
+	})
+}
+
 // Lock acquisition has its own bound even when no MCP settlement is active.
 // Recheck after acquiring the lock in case the owner released it too late.
 func (w *fileWriter) withLock(fn func() error) error {
-	deadline := w.now().Add(lockTimeout)
+	return w.lockUntil(w.cfg.Path+".lock", w.now().Add(lockTimeout), fn)
+}
+
+func (w *fileWriter) lockUntil(path string, deadline time.Time, fn func() error) error {
 	waiting := false
 	for {
 		if err := w.lockStatus(deadline, waiting); err != nil {
 			return err
 		}
-		lock, err := w.files.lock(w.cfg.Path + ".lock")
+		lock, err := w.files.lock(path)
 		if errors.Is(err, errLockBusy) {
 			waiting = true
 			w.files.pause(lockRetry)
@@ -466,7 +492,7 @@ func (w *fileWriter) prune(b backup) error {
 			return err
 		}
 		note := b.path + jobSuffix
-		if err := w.files.retire(note); err != nil && !w.deletionPending(note, err) {
+		if err := w.files.retire(note); err != nil && !w.deletionConfirmed(note, err) {
 			return err
 		}
 	}
@@ -476,18 +502,18 @@ func (w *fileWriter) prune(b backup) error {
 		if err := w.cfg.check(); err != nil {
 			return err
 		}
-		if err := w.files.remove(path); err != nil && !w.deletionPending(path, err) {
+		if err := w.files.remove(path); err != nil && !w.deletionConfirmed(path, err) {
 			return err
 		}
 	}
 	return nil
 }
 
-// A previous prune can leave a visible name until the compressor closes
-// its handle on Windows. Check each denied operation independently. A
-// pending job says nothing about the status of the other two files.
-func (w *fileWriter) deletionPending(path string, err error) bool {
-	return errors.Is(err, fs.ErrPermission) && w.files.pendingDelete(path)
+// On Windows an earlier prune can leave names visible until a failed
+// compressor closes its handles outside the lock. That can happen before
+// the operation or before its status check. Verify each name separately.
+func (w *fileWriter) deletionConfirmed(path string, err error) bool {
+	return (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path)
 }
 
 // The retirement record, stage and completed copies form one generation. The

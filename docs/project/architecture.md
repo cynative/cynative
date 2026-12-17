@@ -83,17 +83,20 @@ Both writers keep up to 10 backup generations on rotation. Backups stay
 plain by default. Each log reserves its lock and timestamped backup names,
 including compression files. A lock on a backup name indicates another
 writer's history and stops maintenance before rotation. An extensionless
-log and its `.gz` sibling would produce overlapping backup names. Each
-checks for the other's lock before and after claiming its own.
+log and its `.gz` sibling would produce overlapping backup names. Both
+use the same startup lock, `<stem>.lock.lock`, before checking for the
+other's path lock and creating their own. The losing opener leaves no
+path lock behind. The two waits share one five-second deadline.
 
 With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
 empty `.gz.job` file. The writer keeps both open with the plain backup
 while it compresses outside the lock. A peer pruning that generation
 marks the job with one byte under the lock before removing the partial
 file, job and plain backup in that order. On Windows a pruned file can
-remain visible until the last handle closes. When a later prune encounters
-an access denial, it checks the native status of that individual name.
-Only `STATUS_DELETE_PENDING` confirms the earlier removal.
+remain visible until the last handle closes. On an access denial or a
+missing file, a later prune checks the native status of that individual
+name within the open directory. It proceeds only if deletion is pending
+or the name has already disappeared.
 
 On reacquiring the lock, the compressor reads the mark through its original
 handle. The mark survives removal of the name and belongs to that job even

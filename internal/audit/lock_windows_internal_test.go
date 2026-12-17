@@ -5,6 +5,8 @@ package audit
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -54,4 +56,54 @@ func markDeleteOnClose(path string) error {
 	remove := byte(1)
 	err = windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
 	return errors.Join(err, windows.CloseHandle(h))
+}
+
+// A failed compressor releases its handles without reacquiring the lock.
+// Force that close between a second prune's access denial and native query.
+func TestSharedFileWriter_WindowsLastClose(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := FileConfig{Path: filepath.Join(dir, "audit.log")}
+	w := openTestWriter(t, cfg)
+	path := filepath.Join(dir, "audit-2026-06-22T12-00-00.000.log")
+	b := backup{path: path, files: []string{path, path + jobSuffix, path + stagingSuffix}}
+	if err := os.WriteFile(path, []byte("record\n"), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := cfg.reserveBackup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFiles := sync.OnceValue(reserved.close)
+	t.Cleanup(func() { _ = closeFiles() })
+	prune := func() error { return w.withLock(func() error { return w.prune(b) }) }
+	retire := w.files.retire
+	w.files.retire = func(string) error { return windows.ERROR_ACCESS_DENIED }
+	if err = prune(); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("accepted denial for an existing job: %v", err)
+	}
+	w.files.retire = retire
+	w.files.remove = markDeleteOnClose
+	if err = prune(); err != nil {
+		t.Fatal(err)
+	}
+	w.files.retire = func(name string) error {
+		openErr := retire(name)
+		if !errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+			t.Fatalf("expected pending name: %v", openErr)
+		}
+		if closeErr := closeFiles(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		return openErr
+	}
+	w.files.remove = os.Remove
+	if err = prune(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range b.files {
+		if _, err = os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("pending name remained after last close: %v", err)
+		}
+	}
 }

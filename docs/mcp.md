@@ -18,7 +18,7 @@ different file, launch `cynative mcp --config /absolute/path/config.yaml`.
 ### Claude Code
 
 ```sh
-claude mcp add --transport stdio cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/claude-audit.log -- cynative mcp
+claude mcp add --transport stdio cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/claude/audit.log -- cynative mcp
 ```
 
 Keep the server name before `--env` so Claude Code reads it as a name.
@@ -27,7 +27,7 @@ Check for `Connected` with `claude mcp list` or use `/mcp`. [Claude Code MCP set
 ### Codex CLI
 
 ```sh
-codex mcp add cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/codex-audit.log -- cynative mcp
+codex mcp add cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/codex/audit.log -- cynative mcp
 ```
 
 The entry goes in the Codex MCP configuration. Use `codex mcp list` to view it
@@ -57,7 +57,7 @@ Antigravity CLI can also manage the connection through `/mcp`. [Antigravity MCP 
       "command": "cynative",
       "args": ["mcp"],
       "env": {
-        "CYNATIVE_AUDIT_PATH": "/absolute/path/antigravity-audit.log"
+        "CYNATIVE_AUDIT_PATH": "/absolute/path/antigravity/audit.log"
       }
     }
   }
@@ -337,9 +337,12 @@ to the writer. Cynative refuses active log names ending in `.lock` or
 matching a backup name such as `audit-2026-06-22T12-00-00.000.log`,
 including its `.gz`, `.gz.part` and `.gz.job` variants. An extensionless
 log such as `audit` and a log named `audit.gz` would use the same backup
-names, so their locks cannot coexist in one directory. If an existing log
-uses a reserved name or conflicts with another log, stop the writers and
-preserve both histories before choosing separate directories.
+names. They use a shared startup lock called `audit.lock.lock` to let
+only one of those names claim the directory's matching backups. Leave
+that file in place too. Both lock waits together have a 5-second limit.
+If an existing log uses a reserved name or conflicts with another log,
+stop the writers and preserve both histories before choosing separate
+directories.
 
 **Both the research CLI and MCP keep up to 10 backup generations per path
 on rotation.** Before upgrading, archive any older CLI history you need to

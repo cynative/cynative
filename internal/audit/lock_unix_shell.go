@@ -26,4 +26,4 @@ func openArchive(path string, stage bool) (*os.File, error) {
 }
 
 // An unlinked open file no longer appears in the directory on Unix.
-func archiveDeletePending(string) bool { return false }
+func archiveRemovedOrPending(string) bool { return false }

@@ -68,8 +68,9 @@ func extendedArchivePath(abs string) string {
 
 // Win32 reports both access denials and a delete pending on the last
 // handle as ERROR_ACCESS_DENIED. Query the native status relative to
-// the directory, leaving the original error intact on any other result.
-func archiveDeletePending(path string) bool {
+// the open directory. A peer may close its final handle at any point,
+// so the name can already be gone when the query reaches the filesystem.
+func archiveRemovedOrPending(path string) bool {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return false
@@ -89,5 +90,6 @@ func archiveDeletePending(path string) bool {
 	if err == nil {
 		_ = windows.CloseHandle(h)
 	}
-	return errors.Is(err, windows.STATUS_DELETE_PENDING)
+	return errors.Is(err, windows.STATUS_DELETE_PENDING) ||
+		errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) || errors.Is(err, windows.STATUS_NO_SUCH_FILE)
 }

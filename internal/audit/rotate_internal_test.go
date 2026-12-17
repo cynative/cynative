@@ -702,6 +702,7 @@ func TestSharedFileWriter_PruneStageFirst(t *testing.T) {
 		t.Fatalf("pruned %v: %v", removed, err)
 	}
 	w.files.remove = func(string) error { return fs.ErrNotExist }
+	w.files.removedOrPending = func(string) bool { return false }
 	if err := w.prune(b); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing stage under lock: %v", err)
 	}
@@ -1213,7 +1214,7 @@ func TestSharedFileWriter_DeletePending(t *testing.T) {
 			denied := func(string) error { return fs.ErrPermission }
 			w := &fileWriter{files: fileOps{
 				retire: denied, remove: denied,
-				pendingDelete: func(name string) bool {
+				removedOrPending: func(name string) bool {
 					probes = append(probes, name)
 					return name != tc.denied
 				},
@@ -1261,5 +1262,97 @@ func TestSharedFileWriter_PriorLog(t *testing.T) {
 	}
 	if data, err := os.ReadFile(archive + stagingSuffix); err != nil || string(data) != "history\n" {
 		t.Fatalf("lost previous log: %q, %v", data, err)
+	}
+}
+
+func TestSharedFileWriter_ConcurrentFirstOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	names := []string{"audit", "audit.gz"}
+	type result struct {
+		path string
+		err  error
+	}
+	done := make(chan result, len(names))
+	var ready sync.WaitGroup
+	ready.Add(len(names))
+	// Align the first lock attempts, after both writers have finished
+	// validating the configured paths.
+	for _, name := range names {
+		go func() {
+			path := filepath.Join(dir, name)
+			align := sync.OnceFunc(func() { ready.Done(); ready.Wait() })
+			w, err := Open(FileConfig{Path: path, Failed: func() bool { align(); return false }})
+			if err == nil {
+				err = w.Close()
+			}
+			done <- result{path, err}
+		}()
+	}
+	a, b := <-done, <-done
+	if a.err != nil {
+		a, b = b, a
+	}
+	if a.err != nil || !errors.Is(b.err, fs.ErrInvalid) {
+		t.Fatalf("want one owner and one conflict, got %v and %v", a.err, b.err)
+	}
+	if _, err := os.Stat(b.path + ".lock"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("failed open blocked future owners: %v", err)
+	}
+	owner := openTestWriter(t, FileConfig{Path: a.path})
+	if _, err := owner.Write([]byte("retry\n")); err != nil {
+		t.Fatal(err)
+	}
+	assertReservedName(t, dir, filepath.Base(b.path))
+}
+
+func TestSharedFileWriter_PruneAfterLastClose(t *testing.T) {
+	t.Parallel()
+	const path = "audit-2026-06-22T12-00-00.000.log"
+	b := backup{path: path, files: []string{path, path + jobSuffix, path + stagingSuffix}}
+	var probes []string
+	w := &fileWriter{files: fileOps{
+		retire: func(string) error { return fs.ErrPermission },
+		remove: func(string) error { return fs.ErrNotExist },
+		removedOrPending: func(p string) bool {
+			probes = append(probes, p)
+			return true
+		},
+	}}
+	want := []string{path + jobSuffix, path + stagingSuffix, path + jobSuffix, path}
+	if err := w.prune(b); err != nil || !slices.Equal(probes, want) {
+		t.Fatalf("prune after last close: %v, checked %v", err, probes)
+	}
+}
+
+func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	var locks []string
+	var released bool
+	w := &fileWriter{
+		cfg: FileConfig{Path: "audit.gz"},
+		now: func() time.Time { return now },
+		files: fileOps{
+			pause: func(d time.Duration) { now = now.Add(d) },
+			lock: func(path string) (io.Closer, error) {
+				locks = append(locks, path)
+				if len(locks) == 1 {
+					now = now.Add(lockTimeout - lockRetry)
+					return lockCloser(func() error { released = true; return nil }), nil
+				}
+				return nil, errLockBusy
+			},
+		},
+	}
+	err := w.open(func(other string) error {
+		if released || other != "audit.lock" {
+			t.Fatalf("conflict check for %q after release=%v", other, released)
+		}
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !released ||
+		!slices.Equal(locks, []string{"audit.lock.lock", "audit.gz.lock"}) {
+		t.Fatalf("startup locks %v, released %v, error %v", locks, released, err)
 	}
 }
