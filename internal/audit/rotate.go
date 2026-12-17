@@ -122,16 +122,16 @@ func hasBackupStamp(stem string) bool {
 
 // For "audit" the compressed backup and for "audit.gz" the plain backup
 // both use audit-<timestamp>.gz. Return the shared startup lock and the
-// conflicting log's reservation. A .lock.lock cannot itself be a path
+// competing active path. A .lock.lock cannot itself be a path
 // lock because active names ending in .lock are reserved.
 func startupLocks(path string) (string, string) {
 	ext := filepath.Ext(path)
 	if ext == "" {
-		return path + ".lock.lock", path + ".gz.lock"
+		return path + ".lock.lock", path + ".gz"
 	}
 	stem := strings.TrimSuffix(path, ext)
 	if strings.EqualFold(ext, ".gz") && filepath.Base(path) != ext && filepath.Ext(stem) == "" {
-		return stem + ".lock.lock", stem + ".lock"
+		return stem + ".lock.lock", stem
 	}
 	return "", ""
 }
@@ -172,8 +172,16 @@ type archiveJob struct {
 	publish  func() error
 }
 
+//go:generate go tool moq -out pathlock_mock_test.go . pathLock
+
+type pathLock interface {
+	io.Closer
+	claim() error
+}
+
 type fileOps struct {
-	lock             func(path string) (io.Closer, error)
+	lock             func(path string) (pathLock, error)
+	stat             func(path string) (fs.FileInfo, error)
 	pause            func(time.Duration)
 	probe            func(path string) (fileState, error)
 	append           func(path string, p []byte) (int, error)
@@ -294,10 +302,10 @@ func archiveGone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, errArchiveChanged)
 }
 
-// Serialize competing first opens before creating either path lock. The
-// losing open must leave no reservation that would stop the owner from
-// reopening its own file. Both lock waits share the same deadline.
-func (w *fileWriter) open(checkConflict func(string) error) error {
+// Serialize competing first opens. Only claim the backup names after the
+// active file has passed its probe, while holding both locks. Never unlink
+// the synchronization file, even on failure. Both waits share one deadline.
+func (w *fileWriter) open() error {
 	probe := func() error {
 		_, err := w.files.probe(w.cfg.Path)
 		return err
@@ -307,21 +315,76 @@ func (w *fileWriter) open(checkConflict func(string) error) error {
 		return w.withLock(probe)
 	}
 	deadline := w.now().Add(lockTimeout)
-	return w.lockUntil(guard, deadline, func() error {
-		if err := checkConflict(conflict); err != nil {
+	return w.lockUntil(guard, deadline, func(pathLock) error {
+		if err := w.checkConflict(conflict); err != nil {
 			return err
 		}
-		return w.lockUntil(w.cfg.Path+".lock", deadline, probe)
+		return w.lockUntil(w.cfg.Path+".lock", deadline, func(lock pathLock) error {
+			if err := probe(); err != nil {
+				return err
+			}
+			if err := w.cfg.check(); err != nil {
+				return err
+			}
+			return lock.claim()
+		})
 	})
+}
+
+// A failed probe can leave an empty lock or even an empty active file.
+// A nonempty lock reserves the names across rotation. A nonempty active
+// file protects records from versions that did not mark their locks.
+func (w *fileWriter) occupied(path string) (bool, error) {
+	for _, name := range []string{path + ".lock", path} {
+		info, err := w.files.stat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (w *fileWriter) checkConflict(other string) error {
+	taken, err := w.occupied(other)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return fmt.Errorf("audit: conflicting backup names: %w", fs.ErrInvalid)
+	}
+	owned, err := w.occupied(w.cfg.Path)
+	if err != nil || owned {
+		return err
+	}
+	// A legacy writer could stop after rotation and leave only the shared
+	// archive name. Neither log can safely adopt that history.
+	entries, err := w.files.list(filepath.Dir(w.cfg.Path))
+	if err != nil {
+		return err
+	}
+	base := filepath.Base(w.cfg.Path)
+	prefix := strings.ToUpper(strings.TrimSuffix(base, filepath.Ext(base))) + "-"
+	for _, entry := range entries {
+		if _, ok := backupTime(strings.ToUpper(entry.Name()), prefix, ".GZ"); ok {
+			return fmt.Errorf("audit: ambiguous backup owner: %w", fs.ErrInvalid)
+		}
+	}
+	return nil
 }
 
 // Lock acquisition has its own bound even when no MCP settlement is active.
 // Recheck after acquiring the lock in case the owner released it too late.
 func (w *fileWriter) withLock(fn func() error) error {
-	return w.lockUntil(w.cfg.Path+".lock", w.now().Add(lockTimeout), fn)
+	return w.lockUntil(w.cfg.Path+".lock", w.now().Add(lockTimeout), func(pathLock) error { return fn() })
 }
 
-func (w *fileWriter) lockUntil(path string, deadline time.Time, fn func() error) error {
+func (w *fileWriter) lockUntil(path string, deadline time.Time, fn func(pathLock) error) error {
 	waiting := false
 	for {
 		if err := w.lockStatus(deadline, waiting); err != nil {
@@ -337,7 +400,7 @@ func (w *fileWriter) lockUntil(path string, deadline time.Time, fn func() error)
 			return fmt.Errorf("audit: lock: %w", err)
 		}
 		if err = w.lockStatus(deadline, waiting); err == nil {
-			err = fn()
+			err = fn(lock)
 		}
 		return errors.Join(err, lock.Close())
 	}

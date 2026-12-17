@@ -100,9 +100,9 @@ func TestParseFirstRecordTime(t *testing.T) {
 	}
 }
 
-type lockCloser func() error
-
-func (f lockCloser) Close() error { return f() }
+func lockCloser(release func() error) pathLock {
+	return &pathLockMock{CloseFunc: release}
+}
 
 func TestSharedFileWriter(t *testing.T) {
 	t.Parallel()
@@ -146,7 +146,7 @@ func testWritePair(t *testing.T, tc rotationCase, now time.Time) {
 	}
 	cfg := FileConfig{Path: filepath.Join("dir", "a.log"), MaxSizeMB: 1, RetentionDays: tc.days, Compress: true}
 	files := fileOps{
-		lock: func(path string) (io.Closer, error) {
+		lock: func(path string) (pathLock, error) {
 			if locked || path != cfg.Path+".lock" {
 				t.Fatalf("bad lock on %q", path)
 			}
@@ -239,7 +239,7 @@ func testFileError(t *testing.T, fail string) {
 		cfg: FileConfig{Path: "a.log", RetentionDays: 1},
 		now: func() time.Time { return now },
 		files: fileOps{
-			lock: func(string) (io.Closer, error) {
+			lock: func(string) (pathLock, error) {
 				return lockCloser(func() error { return step("unlock") }), step("lock")
 			},
 			probe: func(string) (fileState, error) { return fileState{oldest: now.Add(-oneDay)}, step("probe") },
@@ -274,7 +274,7 @@ func testFileError(t *testing.T, fail string) {
 func TestSharedFileWriter_Oversized(t *testing.T) {
 	t.Parallel()
 	w := &fileWriter{cfg: FileConfig{MaxSizeMB: 1}, now: time.Now, files: fileOps{
-		lock:  func(string) (io.Closer, error) { return io.NopCloser(bytes.NewReader(nil)), nil },
+		lock:  func(string) (pathLock, error) { return lockCloser(func() error { return nil }), nil },
 		probe: func(string) (fileState, error) { return fileState{}, nil },
 	}}
 	if _, err := w.Write(make([]byte, 1+(1<<20))); !errors.Is(err, errOversize) {
@@ -341,7 +341,7 @@ func testSettlement(t *testing.T, at string) {
 	case "busy":
 		// Force contention independently of any inherited descriptors
 		// briefly held by concurrent process tests.
-		w.files.lock = func(string) (io.Closer, error) { return nil, errLockBusy }
+		w.files.lock = func(string) (pathLock, error) { return nil, errLockBusy }
 		w.files.pause = func(d time.Duration) {
 			if d != lockRetry {
 				t.Fatal("unexpected retry interval")
@@ -349,9 +349,9 @@ func testSettlement(t *testing.T, at string) {
 			failed = true
 		}
 	case "acquired":
-		w.files.lock = func(string) (io.Closer, error) {
+		w.files.lock = func(string) (pathLock, error) {
 			failed = true
-			return io.NopCloser(bytes.NewReader(nil)), nil
+			return lockCloser(func() error { return nil }), nil
 		}
 		w.files.probe = func(string) (fileState, error) { t.Fatal("probed after failure"); return fileState{}, nil }
 	case "probe":
@@ -468,7 +468,7 @@ func afterReservation(t *testing.T, w *fileWriter, runPeer func(string)) {
 	t.Helper()
 	held := false
 	lock := w.files.lock
-	w.files.lock = func(path string) (io.Closer, error) {
+	w.files.lock = func(path string) (pathLock, error) {
 		f, err := lock(path)
 		if err != nil {
 			return nil, err
@@ -650,7 +650,7 @@ func testLockWait(t *testing.T, name string, want error) {
 	now := time.Now()
 	w.now = func() time.Time { return now }
 	paused, released := false, false
-	w.files.lock = func(string) (io.Closer, error) {
+	w.files.lock = func(string) (pathLock, error) {
 		if !paused && name != "uncontended result" {
 			return nil, errLockBusy
 		}
@@ -783,8 +783,8 @@ func delayedUnlock(
 	publishedPath string,
 	published chan<- struct{},
 	resume <-chan struct{},
-) func(string) (io.Closer, error) {
-	return func(path string) (io.Closer, error) {
+) func(string) (pathLock, error) {
+	return func(path string) (pathLock, error) {
 		lock, lockErr := lockFile(path)
 		if lockErr != nil {
 			return nil, lockErr
@@ -874,7 +874,7 @@ func testCompressionFailure(t *testing.T, fail string) {
 	}
 	var locks, closed int
 	var published, copied bool
-	w.files.lock = func(string) (io.Closer, error) {
+	w.files.lock = func(string) (pathLock, error) {
 		locks++
 		if locks > 1 {
 			return lockCloser(func() error { return nil }), failAt("relock")
@@ -1328,14 +1328,22 @@ func TestSharedFileWriter_PruneAfterLastClose(t *testing.T) {
 func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	var locks []string
+	var locks, inspected []string
 	var released bool
 	w := &fileWriter{
 		cfg: FileConfig{Path: "audit.gz"},
 		now: func() time.Time { return now },
 		files: fileOps{
+			stat: func(name string) (fs.FileInfo, error) {
+				inspected = append(inspected, name)
+				if released || len(locks) != 1 {
+					t.Fatalf("conflict check for %q with locks %v after release=%v", name, locks, released)
+				}
+				return nil, fs.ErrNotExist
+			},
+			list:  func(string) ([]fs.DirEntry, error) { return nil, nil },
 			pause: func(d time.Duration) { now = now.Add(d) },
-			lock: func(path string) (io.Closer, error) {
+			lock: func(path string) (pathLock, error) {
 				locks = append(locks, path)
 				if len(locks) == 1 {
 					now = now.Add(lockTimeout - lockRetry)
@@ -1345,14 +1353,167 @@ func TestSharedFileWriter_FirstOpenDeadline(t *testing.T) {
 			},
 		},
 	}
-	err := w.open(func(other string) error {
-		if released || other != "audit.lock" {
-			t.Fatalf("conflict check for %q after release=%v", other, released)
-		}
-		return nil
-	})
+	err := w.open()
 	if !errors.Is(err, context.DeadlineExceeded) || !released ||
-		!slices.Equal(locks, []string{"audit.lock.lock", "audit.gz.lock"}) {
-		t.Fatalf("startup locks %v, released %v, error %v", locks, released, err)
+		!slices.Equal(locks, []string{"audit.lock.lock", "audit.gz.lock"}) ||
+		!slices.Equal(inspected, []string{"audit.lock", "audit", "audit.gz.lock", "audit.gz"}) {
+		t.Fatalf("startup locks %v, inspected %v, released %v, error %v", locks, inspected, released, err)
+	}
+}
+
+func TestSharedFileWriter_FailedFirstOpen(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{"audit", "audit.gz"}, {"audit.gz", "audit"}} {
+		t.Run(pair[0], func(t *testing.T) {
+			t.Parallel()
+			testFailedFirstOpen(t, pair)
+		})
+	}
+}
+
+func testFailedFirstOpen(t *testing.T, pair [2]string) {
+	t.Helper()
+	dir := t.TempDir()
+	bad := filepath.Join(dir, pair[0])
+	if err := os.Mkdir(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := Open(FileConfig{Path: bad}); !errors.Is(err, errFileType) {
+		if err == nil {
+			_ = w.Close()
+		}
+		t.Fatalf("open directory: %v", err)
+	}
+	lock, err := os.Stat(bad + ".lock")
+	if err != nil || lock.Size() != 0 {
+		t.Fatalf("expected an unclaimed lock, got %v, %v", lock, err)
+	}
+	if err = os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	cfg := FileConfig{Path: filepath.Join(dir, pair[1])}
+	owner := openTestWriter(t, cfg)
+	if _, err = owner.Write([]byte("owner\n")); err != nil {
+		t.Fatal(err)
+	}
+	// Even between rotation and recreation of the active file,
+	// the successful opener still owns these backup names.
+	archive := filepath.Join(dir, "audit-2026-06-22T12-00-00.000.gz")
+	if err = os.Rename(cfg.Path, archive); err != nil {
+		t.Fatal(err)
+	}
+	assertReservedName(t, dir, pair[0])
+	openTestWriter(t, cfg)
+	if current, statErr := os.Stat(bad + ".lock"); statErr != nil || !os.SameFile(lock, current) {
+		t.Fatalf("lock replaced: %v, %v", current, statErr)
+	}
+}
+
+func TestSharedFileWriter_ExistingHistory(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"no lock", "unmarked lock"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			active := filepath.Join(dir, "audit")
+			if err := os.WriteFile(active, []byte("history\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if name == "unmarked lock" {
+				if err := os.WriteFile(active+".lock", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertReservedName(t, dir, "audit.gz")
+			openTestWriter(t, FileConfig{Path: active})
+		})
+	}
+}
+
+func TestSharedFileWriter_SettlementBeforeClaim(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.gz")
+	var failed bool
+	w := &fileWriter{
+		cfg: FileConfig{Path: path, Failed: func() bool { return failed }},
+		now: time.Now,
+		files: fileOps{
+			lock: lockFile, pause: time.Sleep, stat: os.Lstat, list: os.ReadDir,
+			probe: func(name string) (fileState, error) {
+				state, err := probeActive(name)
+				failed = true
+				return state, err
+			},
+		},
+	}
+	if err := w.open(); !errors.Is(err, errSettlement) {
+		t.Fatalf("expected failure after the active file probe: %v", err)
+	}
+	for _, file := range []string{path, path + ".lock"} {
+		if info, err := os.Stat(file); err != nil || info.Size() != 0 {
+			t.Fatalf("unexpected claim on %q: %v, %v", file, info, err)
+		}
+	}
+	openTestWriter(t, FileConfig{Path: filepath.Join(dir, "audit")})
+	assertReservedName(t, dir, "audit.gz")
+}
+
+func TestSharedFileWriter_AmbiguousHistory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "audit-2001-01-02T15-04-05.123.gz")
+	if err := os.WriteFile(archive, []byte("history\n"), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.lock"), nil, fileMode); err != nil {
+		t.Fatal(err)
+	}
+	assertReservedName(t, dir, "audit.gz")
+	assertReservedName(t, dir, "audit")
+	assertReservedName(t, dir, "AUDIT.GZ")
+	if got, err := os.ReadFile(archive); err != nil || string(got) != "history\n" {
+		t.Fatalf("ambiguous history changed: %q, %v", got, err)
+	}
+}
+
+func TestSharedFileWriter_ClaimErrors(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []string{"audit.lock", "audit.gz", "list", "claim"} {
+		t.Run(fail, func(t *testing.T) {
+			t.Parallel()
+			var closed []string
+			w := &fileWriter{
+				cfg: FileConfig{Path: "audit.gz"}, now: time.Now,
+				files: fileOps{
+					lock: func(path string) (pathLock, error) {
+						return &pathLockMock{
+							CloseFunc: func() error { closed = append(closed, path); return nil },
+							claimFunc: func() error { return fs.ErrInvalid },
+						}, nil
+					},
+					stat: func(path string) (fs.FileInfo, error) {
+						if path == fail {
+							return nil, fs.ErrPermission
+						}
+						return nil, fs.ErrNotExist
+					},
+					list: func(string) ([]fs.DirEntry, error) {
+						if fail == "list" {
+							return nil, fs.ErrPermission
+						}
+						return nil, nil
+					},
+					probe: func(string) (fileState, error) { return fileState{}, nil },
+				},
+			}
+			want, locks := fs.ErrPermission, []string{"audit.lock.lock"}
+			if fail == "claim" {
+				want, locks = fs.ErrInvalid, []string{"audit.gz.lock", "audit.lock.lock"}
+			}
+			if err := w.open(); !errors.Is(err, want) || !slices.Equal(closed, locks) {
+				t.Fatalf("failed at %q: closed %v, error %v", fail, closed, err)
+			}
+		})
 	}
 }

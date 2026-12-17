@@ -28,6 +28,7 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 		cfg: cfg, now: time.Now,
 		files: fileOps{
 			lock:             lockFile,
+			stat:             os.Lstat,
 			pause:            time.Sleep,
 			probe:            probeActive,
 			append:           cfg.appendRecord,
@@ -39,21 +40,10 @@ func Open(cfg FileConfig) (io.WriteCloser, error) {
 			removedOrPending: archiveRemovedOrPending,
 		},
 	}
-	if err := w.open(checkCompetingLock); err != nil {
+	if err := w.open(); err != nil {
 		return nil, fmt.Errorf("audit: open %q: %w", cfg.Path, err)
 	}
 	return w, nil
-}
-
-func checkCompetingLock(path string) error {
-	_, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("audit: conflicting backup names: %w", os.ErrInvalid)
 }
 
 func regularOrAbsent(path string) error {
@@ -81,7 +71,20 @@ func privateFile(path string, flags int) (*os.File, error) {
 	return f, nil
 }
 
-func lockFile(path string) (io.Closer, error) {
+type heldLock struct{ *os.File }
+
+// Mark the first successful probe through the same handle that holds
+// the lock. Never overwrite an existing reservation.
+func (l heldLock) claim() error {
+	info, err := l.Stat()
+	if err != nil || info.Size() != 0 {
+		return err
+	}
+	_, err = l.WriteAt([]byte{1}, 0)
+	return err
+}
+
+func lockFile(path string) (pathLock, error) {
 	f, err := privateFile(path, os.O_RDWR)
 	if err != nil {
 		return nil, err
@@ -89,7 +92,7 @@ func lockFile(path string) (io.Closer, error) {
 	if err = exclusiveLock(f); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
-	return f, nil
+	return heldLock{f}, nil
 }
 
 func probeActive(path string) (fileState, error) {

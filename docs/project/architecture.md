@@ -84,9 +84,12 @@ plain by default. Each log reserves its lock and timestamped backup names,
 including compression files. A lock on a backup name indicates another
 writer's history and stops maintenance before rotation. An extensionless
 log and its `.gz` sibling would produce overlapping backup names. Both
-use the same startup lock, `<stem>.lock.lock`, before checking for the
-other's path lock and creating their own. The losing opener leaves no
-path lock behind. The two waits share one five-second deadline.
+use the same startup lock, `<stem>.lock.lock`, before checking the other
+log for a claim or existing records. A successful probe writes a byte
+to the log's own path lock while holding both locks. This preserves the
+claim across rotations and restarts. A failed first probe can leave an
+empty path lock without reserving the backups. Neither lock is unlinked.
+The two waits share one five-second deadline.
 
 With `audit.compress` enabled, rotation reserves a `.gz.part` file and an
 empty `.gz.job` file. The writer keeps both open with the plain backup

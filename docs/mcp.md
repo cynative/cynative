@@ -337,12 +337,24 @@ to the writer. Cynative refuses active log names ending in `.lock` or
 matching a backup name such as `audit-2026-06-22T12-00-00.000.log`,
 including its `.gz`, `.gz.part` and `.gz.job` variants. An extensionless
 log such as `audit` and a log named `audit.gz` would use the same backup
-names. They use a shared startup lock called `audit.lock.lock` to let
-only one of those names claim the directory's matching backups. Leave
-that file in place too. Both lock waits together have a 5-second limit.
-If an existing log uses a reserved name or conflicts with another log,
-stop the writers and preserve both histories before choosing separate
-directories.
+names. At startup they share a lock called `audit.lock.lock` and have
+5 seconds in total to acquire both locks. A successful open marks the
+log's own lock to reserve the backup names, even between rotations.
+A failed first probe can leave an empty lock without claiming the names.
+Leave both lock files in place.
+
+An older installation can leave just a backup such as
+`audit-2026-06-22T12-00-00.000.gz`. If neither log has a claim or active
+records, Cynative cannot tell which log owns that backup and refuses
+both names.
+
+If logs conflict, stop all writers and preserve the entire original
+directory, including both histories, locks and unfinished backups.
+Configure **both writers** to use fresh, separate private directories,
+for example `client-a/audit.log` and `client-b/audit.log`. Moving just
+one writer can leave the other blocked by an existing claim. For a
+single log with a reserved name or ambiguous backups, preserve its
+directory and start a fresh one with a name such as `audit.log`.
 
 **Both the research CLI and MCP keep up to 10 backup generations per path
 on rotation.** Before upgrading, archive any older CLI history you need to
