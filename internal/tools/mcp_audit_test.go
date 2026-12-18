@@ -9,7 +9,7 @@ import (
 
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
-	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
@@ -20,7 +20,7 @@ import (
 type mcpProgressTool struct{ echoTool }
 
 func (mcpProgressTool) Run(ctx context.Context, _ string) (string, error) {
-	authreq.RecordOperation(ctx, "s3:GetObject")
+	audit.OperationRecorder(ctx, redact.New().Redact)("s3:GetObject")
 	audit.MarkProgress(ctx)
 
 	return "read", nil
@@ -77,7 +77,7 @@ func TestAPIReference_MCPAudit(t *testing.T) {
 	sink := &refSink{}
 	executor := &fakeExec{}
 	read := func(ctx context.Context, args string, providers []auth.Provider) (*transport.Response, error) {
-		authreq.RecordOperation(ctx, "get:/openapi*")
+		audit.OperationRecorder(ctx, redact.New().Redact)("get:/openapi*")
 		return executor.exec(ctx, args, providers)
 	}
 	ids := 0

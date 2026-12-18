@@ -9,7 +9,6 @@ import (
 
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
-	"github.com/cynative/cynative/internal/auth/authreq"
 	"github.com/cynative/cynative/internal/mcpserver"
 	"github.com/cynative/cynative/internal/redact"
 )
@@ -198,7 +197,8 @@ func TestMCP_AuditProjectionResult(t *testing.T) {
 
 func TestMCP_AuditOperationProjection(t *testing.T) {
 	t.Parallel()
-	project := mcpserver.ProjectAudit(redact.NewMCP(auth.IsSignedRedirectHost).Redact)
+	scrub := redact.NewMCP(auth.IsSignedRedirectHost).Redact
+	project := mcpserver.ProjectAudit(scrub)
 	for _, tc := range []struct {
 		tool, outcome string
 		names         []string
@@ -229,8 +229,9 @@ func TestMCP_AuditOperationProjection(t *testing.T) {
 		t.Run(tc.tool+"/"+tc.outcome, func(t *testing.T) {
 			t.Parallel()
 			ctx, result := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+			record := audit.OperationRecorder(ctx, scrub)
 			for _, name := range tc.names {
-				authreq.RecordOperation(ctx, name)
+				record(name)
 			}
 			if tc.tool == "lookup_read" {
 				audit.MarkHTTP(ctx, 200, 42, false)

@@ -79,6 +79,7 @@ func TestMCP_AuditHTTPResponseFacts(t *testing.T) {
 func TestMCP_AuditActionGateReason(t *testing.T) {
 	t.Parallel()
 	ctx, result := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	authreq.RecordOperation(ctx, "outside:request")
 	denial := errors.New("synthetic action denial")
 	provider := &locationProvider{
 		authorize: func(ctx context.Context, _ authreq.View, _ authreq.ProviderArgs) error {

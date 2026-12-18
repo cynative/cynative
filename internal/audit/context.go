@@ -7,9 +7,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-
-	"github.com/cynative/cynative/internal/auth/authreq"
-	"github.com/cynative/cynative/internal/redact"
 )
 
 // ctxKey is the unexported context-key type for this package's values.
@@ -111,17 +108,23 @@ type Result struct {
 // WithResult installs a fresh result recorder.
 func WithResult(ctx context.Context) (context.Context, *Result) {
 	r := &Result{}
-	var record func(string)
-	if scope, _ := ScopeFrom(ctx); scope.Origin == "mcp" {
-		record = r.recordOperation
-	}
-	ctx = authreq.WithOperationRecorder(ctx, record)
 	return context.WithValue(ctx, resultKey, r), r
+}
+
+// OperationRecorder binds the transport's redactor to the current MCP result.
+// Only a transport request, including a lookup read, collects gate matches.
+func OperationRecorder(ctx context.Context, redact func(string) string) func(string) {
+	scope, _ := ScopeFrom(ctx)
+	r, _ := ctx.Value(resultKey).(*Result)
+	if scope.Origin != "mcp" || r == nil {
+		return nil
+	}
+	return func(name string) { r.recordOperation(name, redact) }
 }
 
 // Limit the set while collecting it. Keeping the first names in lexical
 // order gives the same record regardless of catalog traversal order.
-func (r *Result) recordOperation(name string) {
+func (r *Result) recordOperation(name string, redact func(string) string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.facts.operations == nil {
@@ -130,7 +133,7 @@ func (r *Result) recordOperation(name string) {
 	ops := r.facts.operations
 	// A catalog can contain token-shaped text. Drop it before sorting so
 	// final log redaction cannot replace a name with a non-identifier.
-	if len(name) > maxOperationBytes || !operationName.MatchString(name) || redact.New().Redact(name) != name {
+	if len(name) > maxOperationBytes || !operationName.MatchString(name) || redact(name) != name {
 		ops.truncated = true
 		return
 	}

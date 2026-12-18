@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
-	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/redact"
 )
 
 func TestFailure_MarkAndNoRecorder(t *testing.T) {
@@ -241,16 +241,24 @@ func TestResultFacts(t *testing.T) {
 
 func TestOperationRecorderIsolation(t *testing.T) {
 	t.Parallel()
-	ctx, parent := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
-	authreq.RecordOperation(ctx, "parent")
+	scrub := redact.New().Redact
+	mcp := audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"})
+	ctx, parent := audit.WithResult(mcp)
+	audit.OperationRecorder(ctx, scrub)("parent")
 	child, result := audit.WithResult(ctx)
 	cli, cliResult := audit.WithResult(audit.WithScope(ctx, audit.Scope{Origin: "cli"}))
-	authreq.RecordOperation(cli, "ignored")
-	authreq.RecordOperation(child, "two")
+	if audit.OperationRecorder(cli, scrub) != nil || audit.OperationRecorder(mcp, scrub) != nil {
+		t.Fatal("only MCP calls with a result recorder should collect operations")
+	}
+	record := audit.OperationRecorder(child, scrub)
+	record("two")
 	first := result.Facts()
-	authreq.RecordOperation(child, "one")
-	authreq.RecordOperation(child, "two")
+	record("one")
+	record("two")
 	ops, _ := first.Operations()
+	if !slices.Equal(ops, []string{"two"}) {
+		t.Fatalf("snapshot changed after later matches: %q", ops)
+	}
 	ops[0] = "mutated"
 	for _, tc := range []struct {
 		facts audit.ResultFacts
@@ -270,25 +278,28 @@ func TestOperationRecorderIsolation(t *testing.T) {
 func TestOperationRecorderLimits(t *testing.T) {
 	t.Parallel()
 	ctx, r := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	scrub := func(s string) string { return strings.ReplaceAll(s, "sensitive", "[removed]") }
+	record := audit.OperationRecorder(ctx, scrub)
 	want := strings.Split("abcdefghijklmnop", "")
-	for _, name := range append(slices.Clone(want[1:]), "q") {
-		authreq.RecordOperation(ctx, name)
+	for name := range strings.SplitSeq("bcdefghijklmnopq", "") {
+		record(name)
 	}
-	authreq.RecordOperation(ctx, "q")
+	record("q")
 	if names, truncated := r.Facts().Operations(); truncated || len(names) != len(want) {
 		t.Fatalf("set at capacity = %q, truncated = %v", names, truncated)
 	}
-	authreq.RecordOperation(ctx, "z")
-	authreq.RecordOperation(ctx, "a")
+	record("z")
+	record("a")
 	if names, truncated := r.Facts().Operations(); !truncated || !slices.Equal(names, want) {
 		t.Fatalf("bounded operations = %q, truncated = %v", names, truncated)
 	}
 
 	boundary := strings.Repeat("a", 256)
-	for _, bad := range []string{"", boundary + "x", "path?private", "multi\nline", "non-ascii-界"} {
+	for _, bad := range []string{"", boundary + "x", "path?private", "multi\nline", "non-ascii-界", "sensitive"} {
 		child, result := audit.WithResult(ctx)
-		authreq.RecordOperation(child, boundary)
-		authreq.RecordOperation(child, bad)
+		add := audit.OperationRecorder(child, scrub)
+		add(boundary)
+		add(bad)
 		if names, truncated := result.Facts().Operations(); !truncated || !slices.Equal(names, []string{boundary}) {
 			t.Fatalf("with invalid %q, operations = %q, truncated = %v", bad, names, truncated)
 		}
