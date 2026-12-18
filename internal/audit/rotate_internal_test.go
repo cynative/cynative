@@ -428,9 +428,19 @@ func TestSharedFileWriter_MixedCaseGeneration(t *testing.T) {
 		checked = append(checked, name)
 		return files[name] != nil
 	}
-	if backups, err := w.backups(); err != nil || len(backups) != 0 ||
-		!slices.Equal(checked, []string{stage, gzip, job, plain}) {
-		t.Fatalf("delete-pending aliases: %v, %v, %v", checked, backups, err)
+	// The names still block reuse even though none can be pruned again.
+	w.cfg.MaxBackups = 1
+	sameTime := time.Date(2001, 1, 2, 15, 4, 5, 123*int(time.Millisecond), time.UTC)
+	for _, failure := range []error{fs.ErrPermission, fs.ErrNotExist, errArchiveChanged} {
+		var archived string
+		operations, checked = nil, nil
+		w.files.archive = func(_, dst string) error { archived = dst; return nil }
+		w.files.match = func(string, fs.DirEntry) error { return failure }
+		_, err := w.maintain(sameTime, oneDay, true)
+		if err != nil || archived != "audit-2001-01-02T15-04-05.124.LOG" || len(operations) != 0 ||
+			!slices.Equal(checked, []string{stage, gzip, job, plain}) {
+			t.Fatalf("pending aliases (%v): %q, %v, %v, %v", failure, archived, checked, operations, err)
+		}
 	}
 }
 

@@ -433,7 +433,7 @@ func (w *fileWriter) checkConflict(other string) error {
 		if matchErr != nil {
 			return matchErr
 		}
-		if file.stamp == "" || file.locked {
+		if file.stamp == "" || file.locked || file.pending {
 			continue
 		}
 		if file.suffix == otherSuffix {
@@ -555,6 +555,7 @@ type backupFile struct {
 	stamp, suffix string
 	at            time.Time
 	locked        bool
+	pending       bool
 }
 
 // Match the timestamp from the right. A directory can return a different
@@ -585,7 +586,15 @@ func (w *fileWriter) lookupBackup(entry fs.DirEntry, pattern backupPattern) (bac
 		}
 		dir := filepath.Dir(w.cfg.Path)
 		err := w.files.match(filepath.Join(dir, expected), entry)
-		if !archiveGone(err) && !w.deletionConfirmed(filepath.Join(dir, entry.Name()), err) {
+		// Windows may deny access to a retired file or lose its identity
+		// while the compressor still holds it open. Reserve its timestamp
+		// without treating the name as a file we can prune.
+		gone := archiveGone(err)
+		if (errors.Is(err, fs.ErrPermission) || (gone && strings.ToUpper(expected) == folded)) &&
+			w.files.removedOrPending(filepath.Join(dir, entry.Name())) {
+			return backupFile{stamp: stamp, at: at, pending: true}, nil
+		}
+		if !gone {
 			return file, err
 		}
 	}
@@ -623,7 +632,9 @@ func (w *fileWriter) backups() ([]backup, error) {
 			group[file.stamp] = idx
 			backups = append(backups, backup{at: file.at, files: make(map[string]string)})
 		}
-		backups[idx].files[file.suffix] = filepath.Join(dir, entry.Name())
+		if !file.pending {
+			backups[idx].files[file.suffix] = filepath.Join(dir, entry.Name())
+		}
 	}
 	slices.SortStableFunc(backups, func(a, b backup) int { return b.at.Compare(a.at) })
 	return backups, nil
@@ -657,9 +668,8 @@ func (w *fileWriter) maintain(now time.Time, retention time.Duration, rotate boo
 }
 
 func (w *fileWriter) pruneBackups(backups []backup, now time.Time, retention time.Duration, rotate bool) error {
-	// A stage or job is created after the plain backup and removed before
-	// it. A standalone artifact reserves the timestamp but is no proof of
-	// ownership. Neither prune it nor charge it against actual backups.
+	// Pending deletions and standalone compression artifacts reserve
+	// timestamps but do not count toward retention or need pruning.
 	count := 0
 	for _, b := range backups {
 		if b.files[plainSuffix] == "" && b.files[gzipSuffix] == "" {
@@ -702,16 +712,10 @@ func (w *fileWriter) pruneFile(path string, action func(string) error) error {
 		return err
 	}
 	err := action(path)
-	if w.deletionConfirmed(path, err) {
+	if (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path) {
 		return nil
 	}
 	return err
-}
-
-// On Windows a pruned file can stay visible until the compressor closes
-// its handles. Check the actual directory name for each lookup or removal.
-func (w *fileWriter) deletionConfirmed(path string, err error) bool {
-	return (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) && w.files.removedOrPending(path)
 }
 
 func parseBackupStamp(stamp string) (time.Time, bool) {

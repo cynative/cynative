@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -88,8 +89,10 @@ func TestSharedFileWriter_WindowsLastClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := &fileWriter{cfg: FileConfig{Path: filepath.Join(dir, "audit.LOG")}, files: w.files}
-	if _, err = alias.backups(); err != nil {
-		t.Fatalf("pending generation stopped the peer's mixed-case scan: %v", err)
+	now := time.Date(2026, 6, 22, 12, 0, 0, 0, time.UTC)
+	rotated, err := alias.maintain(now, 0, true)
+	if err != nil || rotated != filepath.Join(dir, "audit-2026-06-22T12-00-00.001.LOG") {
+		t.Fatalf("mixed-case rotation while deletion is pending: %q, %v", rotated, err)
 	}
 	w.files.retire = func(name string) error {
 		openErr := retire(name)

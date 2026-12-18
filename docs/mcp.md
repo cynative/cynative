@@ -329,10 +329,15 @@ records. A failed append can leave results incomplete for work that already
 committed. If audit cannot open, the server does not start serving.
 
 CLI and MCP processes can share the same regular file on a local filesystem.
-The default is `~/.cynative/audit.log`. Each writer locks a persistent sibling
-named `audit.log.lock` while it checks size and age, rotates, prunes and
-appends. Leave the lock in place. Each lock attempt retries contention for
-up to 5 seconds. A CLI interrupt can end a wait sooner. An expired or
+The default is `~/.cynative/audit.log`. Before upgrading, verify that each
+account running the CLI or MCP can **read and write** the active log. The
+writer checks the last byte of a nonempty log at startup even with age
+retention disabled. Append permission alone is insufficient.
+
+Each writer locks a persistent sibling named `audit.log.lock` while it
+checks size and age, rotates, prunes and appends. Leave the lock in
+place. Each writer waits up to 5 seconds for the lock.
+A CLI interrupt can end a wait sooner. An expired or
 interrupted wait fails the audit operation. Use a private directory, the
 same path and the same rotation settings for all writers. Avoid aliases,
 symlinks, network filesystems and concurrent writers from older versions.
