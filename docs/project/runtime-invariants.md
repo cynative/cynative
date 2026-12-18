@@ -164,10 +164,11 @@ object names or the caller's `api_reference` operation. MCP projects these match
   before starting a document fetch and hold it until the body closes.
 - GitHub and GitLab keep `table.json` for enforcement and `docs.json` for reference and hints.
   [openAPIHandoff](../../internal/auth/openapi_handoff.go) passes fresh table bytes to docs
-  once, in that direction only. Keep `internal/auth/openapidoc` limited to the standard library
-  and `internal/apiref`. [GitLab releases](../../internal/auth/gitlab_docref.go) use their own
-  `docs-<ref>.json`. Compute the verdict from the cached gate table on each lookup. Only the
-  master document stores admission gaps.
+  once, in that direction only. Limit [`internal/auth/openapidoc`](../../internal/auth/openapidoc/)
+  imports to the standard library and [`internal/apiref`](../../internal/apiref/).
+- [GitLab releases](../../internal/auth/gitlab_docref.go) use their own `docs-<ref>.json`.
+  Compute the verdict from the cached gate table on each lookup. Only the master document
+  stores admission gaps.
 
 ## Audit and MCP
 

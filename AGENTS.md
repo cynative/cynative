@@ -104,9 +104,10 @@ Race tests need CGO and a C compiler. See [setup](CONTRIBUTING.md) and the [Make
 
 - [about.go](about.go) embeds the README. `agent-about` affects the system prompt and must
   retain “Cynative runs frontier models”. `quickstart-example` supplies first-run onboarding.
-- [Built-in agents](docs/agents.md) come from `agents/*.md`. Update the
-  [manifest test](internal/cli/agents_manifest_test.go) when the set changes. Resolve `--agent`
-  from `~/.cynative/agents/` then the embedded tree. Never load prompts from the checkout.
+- [Built-in agents](docs/agents-catalog.md) come from `agents/*.md`. Update the
+  [manifest test](internal/cli/agents_manifest_test.go) when the set changes.
+- [Agent resolution](docs/agents.md#where-agents-come-from) checks `~/.cynative/agents/` before
+  the embedded tree. Never load `--agent` prompts from the checkout.
 - For agent name or description changes, run `make generate` and include the regenerated catalog
   with the agents. `make catalog-check` compares **staged** files on both sides.
 - Never hand-edit the catalog, `CHANGELOG.md`, `.release-please-manifest.json` or `docs/assets/demo*`.
