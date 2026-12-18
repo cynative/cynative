@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
 	k8sauthz "github.com/cynative/cynative/internal/auth/k8s"
 )
+
+// ErrKubernetesImpersonation denies client-selected identities on every Kubernetes connector.
+var ErrKubernetesImpersonation = errors.New("kubernetes: impersonation headers are not allowed")
 
 // defaultClusterRole is the built-in read-only ClusterRole used when the operator
 // configures none. Provider constructors seed clusterRole with it so a gate is
@@ -91,6 +95,14 @@ func (g *k8sGate[A]) authorizeAction(ctx context.Context, v authreq.View, args *
 	// spending a credentialed round trip on the cluster.
 	if err := authorizeRequestPort(v, g.expectedPort); err != nil {
 		return err
+	}
+
+	// The client may choose an operation, never a different identity. Reject the
+	// entire Kubernetes impersonation header family before fetching the role.
+	for name := range v.Header {
+		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {
+			return ErrKubernetesImpersonation
+		}
 	}
 
 	vp, err := g.resolveViewPolicy(ctx, args)

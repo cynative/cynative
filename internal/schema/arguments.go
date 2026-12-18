@@ -2,7 +2,9 @@ package schema
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,57 +21,76 @@ var ErrInvalidArguments = errors.New("invalid arguments")
 // by the MCP tool contracts. The caller retains the original bytes for dispatch
 // and auditing.
 func ValidateArguments(raw string, s *jsonschema.Schema) error {
-	if !utf8.ValidString(raw) || !json.Valid([]byte(raw)) {
+	// jsontext rejects duplicate names at every depth, including escaped aliases.
+	// Check raw UTF-8 separately so escaped surrogates retain encoding/json's
+	// replacement semantics. UseNumber preserves the exact integer spelling.
+	if !utf8.ValidString(raw) || !jsontext.Value(raw).IsValid(jsontext.AllowInvalidUTF8(true)) {
 		return ErrInvalidArguments
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
-	value, unique := readArgument(dec)
-	obj, object := value.(map[string]any)
-	if !unique || !object || !matchesArgument(obj, s) {
+	var obj map[string]any
+	if dec.Decode(&obj) != nil || obj == nil || !supportedSchema(s) || !matchesArgument(obj, s) {
 		return ErrInvalidArguments
 	}
 
 	return nil
 }
 
-// readArgument reads a value from JSON already checked by [json.Valid]. Object
-// names are compared after JSON unescaping, with their original letter case.
-func readArgument(dec *json.Decoder) (any, bool) {
-	token, _ := dec.Token()
-	switch token {
-	case json.Delim('{'):
-		obj := map[string]any{}
-		for dec.More() {
-			key, _ := dec.Token()
-			name := key.(string) //nolint:errcheck // A validated object key is always a string.
-			if _, exists := obj[name]; exists {
-				return nil, false
-			}
-			value, ok := readArgument(dec)
-			if !ok {
-				return nil, false
-			}
-			obj[name] = value
-		}
-		_, _ = dec.Token()
-
-		return obj, true
-	case json.Delim('['):
-		var items []any
-		for dec.More() {
-			value, ok := readArgument(dec)
-			if !ok {
-				return nil, false
-			}
-			items = append(items, value)
-		}
-		_, _ = dec.Token()
-
-		return items, true
-	default:
-		return token, true
+// supportedSchema checks the entire host-supplied schema, including optional
+// properties and unselected branches. Never silently publish an assertion the
+// argument validator cannot enforce. Tool schemas are acyclic and inline.
+func supportedSchema(s *jsonschema.Schema) bool {
+	if s == nil || s == jsonschema.TrueSchema || s == jsonschema.FalseSchema {
+		return true
 	}
+	if !supportedKeywords(*s) {
+		return false
+	}
+	if s.Properties != nil {
+		for child := range s.Properties.ValuesFromOldest() {
+			if !supportedSchema(child) {
+				return false
+			}
+		}
+	}
+	for _, group := range [][]*jsonschema.Schema{
+		s.AllOf, s.AnyOf, {s.If, s.Then, s.Else, s.AdditionalProperties, s.Items},
+	} {
+		for _, child := range group {
+			if !supportedSchema(child) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// Clear only the recognized fields on a shallow copy. This also rejects a
+// newly added keyword after a jsonschema upgrade, without serializing schemas
+// or modifying the shared tool descriptor.
+func supportedKeywords(s jsonschema.Schema) bool {
+	switch s.Type {
+	case "object":
+		s.Properties, s.Required, s.AdditionalProperties = nil, nil, nil
+	case "array":
+		s.Items = nil
+	case "string":
+		s.MinLength, s.MaxLength, s.Pattern = nil, nil, ""
+	case "", "integer", "boolean", "null":
+	default:
+		return false
+	}
+
+	s.Version, s.Description, s.Title, s.Type = "", "", "", ""
+	s.AllOf, s.AnyOf, s.If, s.Then, s.Else = nil, nil, nil, nil, nil
+	s.Const, s.Enum = nil, nil
+	if len(s.Definitions) == 0 {
+		s.Definitions = nil
+	}
+
+	return reflect.ValueOf(s).IsZero()
 }
 
 func matchesArgument(value any, s *jsonschema.Schema) bool {
@@ -119,10 +140,8 @@ func matchesType(value any, s *jsonschema.Schema) bool {
 	case "boolean":
 		_, ok := value.(bool)
 		return ok
-	case "null":
-		return value == nil
 	default:
-		return false
+		return s.Type == "null" && value == nil
 	}
 }
 
@@ -201,8 +220,8 @@ func integerDigits(num json.Number) (string, int64, bool) {
 	}
 	absolute, negative := strings.CutPrefix(mantissa, "-")
 	whole, fraction, _ := strings.Cut(absolute, ".")
-	digits := whole + fraction
-	significant := strings.Trim(digits, "0")
+	digits := strings.TrimRight(whole+fraction, "0")
+	significant := strings.TrimLeft(digits, "0")
 	if significant == "" {
 		return "0", 0, true
 	}
@@ -210,7 +229,7 @@ func integerDigits(num json.Number) (string, int64, bool) {
 	// An exponent can be larger than any string length. ParseInt's
 	// saturated value still compares correctly to the number of digits.
 	shift, _ := strconv.ParseInt(exponent, 10, 64)
-	needed := int64(len(fraction) - (len(digits) - len(strings.TrimRight(digits, "0"))))
+	needed := int64(len(digits) - len(whole))
 	if shift < needed {
 		return "", 0, false
 	}

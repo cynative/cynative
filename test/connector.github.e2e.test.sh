@@ -262,6 +262,11 @@ e2e_run_with_retries read "$attempts" read_phase
 if [ "$run_canary" = 1 ]; then
 	e2e_run_with_retries canary "$attempts" canary_phase
 	e2e_run_with_retries secretscan "$attempts" secretscan_phase
+	# The mandatory release fixture also exercises MCP, with separate
+	# credentials from the model and a separate audit. Never retry a denial.
+	if [ "${GH_E2E_REQUIRE_RUN:-}" = "1" ]; then
+		python3 -B "$root/test/lib/mcp_smoke.py" "$bin" --live github --secrets "$secret_file" || exit 4
+	fi
 	printf 'connector.github.e2e: OK (read + write-canary + secret-scanning-canary)\n' >&2
 else
 	printf 'connector.github.e2e: OK (read only; canaries disabled)\n' >&2

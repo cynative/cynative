@@ -52,7 +52,7 @@ const (
 )
 
 // apiReferenceArgs is the tool's schema. The auth blocks reuse http_request's structs and JSON names; Run never
-// decodes them into these types (see lookupArgs and lookupBlocks).
+// decodes them into these types (see lookupArgs).
 type apiReferenceArgs struct {
 	Connector string `json:"connector"         jsonschema_description:"Connector name: 'aws', 'github', 'gitlab', 'gcp', 'azure', 'kubernetes', 'eks', 'gke' or 'aks'."`                                                                                                                                                                                                                                                                                                                //nolint:lll // struct tags are indivisible
 	Service   string `json:"service,omitempty" jsonschema_description:"AWS: the endpoint prefix from the request host, e.g. 'route53' or 'iam'. GCP, optional: the Discovery API name when the method id does not start with it, e.g. 'sqladmin' for 'sql.instances.list'. Azure, required: the resource-provider namespace, the azure_auth.service value, e.g. 'Microsoft.Compute'. Kubernetes: leave empty."`                                                                         //nolint:lll // struct tags are indivisible
@@ -68,37 +68,14 @@ type apiReferenceArgs struct {
 	AzureAuth      *auth.AzureAuthArgs      `json:"azure_auth,omitempty"      jsonschema_description:"Same shape as http_request's. The azure lookup reads public metadata and ignores it."`                                                                                          //nolint:lll // struct tags are indivisible
 }
 
-// lookupArgs is what Run decodes before routing: the four strings every connector shares.
+// lookupArgs keeps connector blocks raw until the selected provider reads its own.
 type lookupArgs struct {
+	transport.RawAuthBlocks
+
 	Connector string `json:"connector"`
 	Service   string `json:"service"`
 	Model     string `json:"model"`
 	Operation string `json:"operation"`
-}
-
-// lookupBlocks binds each auth block as raw bytes under the same JSON names, so a malformed block can never fail
-// the call: only the connector the call names decodes its own block, in PrepareLookup.
-type lookupBlocks struct {
-	AWS        json.RawMessage `json:"aws_auth"`
-	GCP        json.RawMessage `json:"gcp_auth"`
-	EKS        json.RawMessage `json:"eks_auth"`
-	GKE        json.RawMessage `json:"gke_auth"`
-	AKS        json.RawMessage `json:"aks_auth"`
-	Kubernetes json.RawMessage `json:"kubernetes_auth"`
-	Azure      json.RawMessage `json:"azure_auth"`
-}
-
-// of returns the block named <name>_auth, nil when the call sent none or null.
-func (b *lookupBlocks) of(name string) json.RawMessage {
-	raw := map[string]json.RawMessage{
-		"aws": b.AWS, "gcp": b.GCP, "eks": b.EKS, "gke": b.GKE, "aks": b.AKS, kubernetesConnector: b.Kubernetes,
-		"azure": b.Azure,
-	}[name]
-	if string(raw) == "null" {
-		return nil
-	}
-
-	return raw
 }
 
 type referenceOutput struct {
@@ -119,13 +96,13 @@ type minimalOutput struct {
 }
 
 type apiReferenceTool struct {
-	info      *schema.ToolInfo
+	toolContract
+
 	providers []auth.Provider
 	egress    *auth.Egress
 	sink      audit.Sink
 	newID     func() string
 	execute   readExecutor
-	surface   Surface
 }
 
 // readExecutor performs one credentialed read: transport.Client.ExecuteStructured in production.
@@ -137,7 +114,7 @@ type apiReferenceOption func(*apiReferenceTool)
 // lookup's credentialed reads as it routes http_request's (nil keeps the direct default), and sink receives their
 // child audit records (nil writes none).
 func NewAPIReferenceTool(providers []auth.Provider, egress *auth.Egress, sink audit.Sink) schema.InvokableTool {
-	return newAPIReferenceTool(providers, egress, sink)
+	return NewAPIReferenceToolFor(providers, egress, sink, SurfaceCLI, nil)
 }
 
 // NewAPIReferenceToolFor builds api_reference for the selected surface.
@@ -145,12 +122,6 @@ func NewAPIReferenceToolFor(
 	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, surface Surface, r *redact.Redactor,
 ) schema.InvokableTool {
 	return newAPIReferenceToolFor(providers, egress, sink, surface, r)
-}
-
-func newAPIReferenceTool(
-	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, opts ...apiReferenceOption,
-) *apiReferenceTool {
-	return newAPIReferenceToolFor(providers, egress, sink, SurfaceCLI, nil, opts...)
 }
 
 func newAPIReferenceToolFor(
@@ -181,17 +152,12 @@ func newAPIReferenceToolFor(
 		}
 	}
 	t := &apiReferenceTool{
-		info: &schema.ToolInfo{
-			Name:   "api_reference",
-			Desc:   desc,
-			Params: params,
-		},
-		providers: providers,
-		egress:    egress,
-		sink:      sink,
-		newID:     uuid.NewString,
-		execute:   newHTTPClientFor(egress, surface, r).ExecuteStructured,
-		surface:   surface,
+		toolContract: surface.contract("api_reference", desc, params),
+		providers:    providers,
+		egress:       egress,
+		sink:         sink,
+		newID:        uuid.NewString,
+		execute:      newHTTPClientFor(egress, surface, r).ExecuteStructured,
 	}
 	for _, o := range opts {
 		o(t)
@@ -200,20 +166,15 @@ func newAPIReferenceToolFor(
 	return t
 }
 
-// Info returns the tool's schema.
 // UngatedIO marks the tool as an I/O tool registered without the approval
 // decorator, so the agent audits it as ungated with redacted arguments.
 func (t *apiReferenceTool) UngatedIO() {}
 
-func (t *apiReferenceTool) Info() *schema.ToolInfo { return t.info }
-
 // Run looks up the operation. Every outcome is a result string; the only Go error is a fatal audit-write failure
 // during a targeted lookup, which must abort the run.
 func (t *apiReferenceTool) Run(ctx context.Context, argumentsInJSON string) (string, error) {
-	if t.surface == SurfaceMCP {
-		if err := schema.ValidateArguments(argumentsInJSON, t.info.Params); err != nil {
-			return rejected(ctx, err.Error()), nil
-		}
+	if err := t.validate(ctx, argumentsInJSON); err != nil {
+		return referenceRejection(err.Error()), nil
 	}
 	var args lookupArgs
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
@@ -223,11 +184,8 @@ func (t *apiReferenceTool) Run(ctx context.Context, argumentsInJSON string) (str
 		return rejected(ctx, "operation is required"), nil
 	}
 	q := apiref.Query{Connector: args.Connector, Service: args.Service, Model: args.Model, Operation: args.Operation}
-	// The arguments are valid JSON, and a json.RawMessage field takes any value, so this decode cannot fail.
-	var blocks lookupBlocks
-	_ = json.Unmarshal([]byte(argumentsInJSON), &blocks)
 	if p, td, err := auth.TargetDocumenterFor(t.providers, args.Connector); err == nil {
-		own := blocks.of(p.Name())
+		own := args.Selected(p.Name())
 		_, public := p.(auth.OperationDocumenter)
 		switch {
 		case td != nil && own != nil:
@@ -270,9 +228,11 @@ func (t *apiReferenceTool) answer(ctx context.Context, res apiref.Result) string
 }
 
 func rejected(ctx context.Context, reason string) string {
-	audit.MarkFailed(ctx)
-	audit.MarkReason(ctx, audit.ReasonRefused)
+	markRefused(ctx)
+	return referenceRejection(reason)
+}
 
+func referenceRejection(reason string) string {
 	return capped(referenceOutput{Outcome: apiref.OutcomeNotFound, Reason: reason})
 }
 

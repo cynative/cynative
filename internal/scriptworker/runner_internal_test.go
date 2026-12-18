@@ -1,0 +1,291 @@
+package scriptworker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/sandbox"
+)
+
+func unchanged(text string, _ bool) string { return text }
+
+func pipeWorker(ctx context.Context) (*process, error) {
+	childIn, parentOut := io.Pipe()
+	parentIn, childOut := io.Pipe()
+	finished := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() { _ = parentOut.Close(); _ = parentIn.Close() })
+	go func() {
+		err := Serve(childIn, childOut, unchanged)
+		_ = childOut.Close()
+		_ = childIn.Close()
+		finished <- err
+	}()
+	return &process{in: parentOut, out: parentIn, wait: func() error { defer stop(); return <-finished }}, nil
+}
+
+func TestRunner_ConcurrentCalls(t *testing.T) {
+	t.Parallel()
+	const private = "private-fixture"
+	redact := func(s string, _ bool) string { return strings.ReplaceAll(s, private, "masked") }
+	both := make(chan struct{})
+	var started atomic.Int32
+	type contextKey struct{}
+	var probeKey contextKey
+	ctx := context.WithValue(t.Context(), probeKey, "local state")
+	tools := map[string]sandbox.ToolFunc{"probe": func(ctx context.Context, args string) (string, error) {
+		if ctx.Value(probeKey) != "local state" {
+			t.Error("lost host call state")
+		}
+		if started.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		if args == `{"reject":true}` {
+			return "", errors.New(private)
+		}
+		return `{"label":"private-fixture"}`, nil
+	}}
+	r := New(tools, 2, redact)
+	r.launch = pipeWorker
+	got, err := r.Run(ctx, `
+		const values=await Promise.all([probe({}),probe({reject:true}).catch(e=>e.message)]);
+		console.log(values[0].label,values[1]);
+	`, 5*time.Second)
+	if err != nil || got != "masked masked\n" || started.Load() != 2 {
+		t.Fatalf("reply %q, err=%v, starts=%d", got, err, started.Load())
+	}
+}
+
+func TestRunner_Execution(t *testing.T) {
+	t.Parallel()
+
+	r := New(nil, 0, unchanged)
+	r.launch = pipeWorker
+	got, err := r.Run(t.Context(), `throw new Error("private");`, time.Second)
+	if !errors.Is(err, sandbox.ErrScript) || !strings.Contains(got, "script execution failed") ||
+		strings.Contains(got, "private") {
+		t.Fatalf("script error: %q, %v", got, err)
+	}
+	got, err = r.Run(t.Context(), `console.log("ready")`, time.Second)
+	if err != nil || got != "ready\n" {
+		t.Fatalf("next call: %q, %v", got, err)
+	}
+
+	r.tools = map[string]sandbox.ToolFunc{"undefined": nil}
+	got, err = r.Run(t.Context(), "1", time.Second)
+	if !errors.Is(err, sandbox.ErrScript) || !strings.Contains(got, "build sandbox") {
+		t.Fatalf("setup failure: %q, %v", got, err)
+	}
+}
+
+type discardWriter struct{ io.Writer }
+
+func (discardWriter) Close() error { return nil }
+
+func encoded(t *testing.T, f frame) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := writeFrame(&buf, f); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestRunner_Stops(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		want string
+	}{
+		{"start", workerFailure},
+		{"start timeout", "[execution timed out after 0s]"},
+		{"start cancel", "[execution cancelled]"},
+		{"exit", workerFailure},
+		{"init write", workerFailure},
+		{"cancel", "[execution cancelled]"},
+		{"timeout", "[execution timed out after 0s]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := New(nil, 1, unchanged)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timeout := time.Second
+			if strings.HasSuffix(test.name, "timeout") {
+				timeout = 0
+			}
+			var waited bool
+			r.launch = func(context.Context) (*process, error) {
+				if strings.HasSuffix(test.name, "cancel") {
+					cancel()
+				}
+				if strings.HasPrefix(test.name, "start") {
+					return nil, io.ErrClosedPipe
+				}
+				in := discardWriter{io.Discard}
+				if test.name == "init write" {
+					in = discardWriter{brokenWriter{}}
+				}
+				data := encoded(t, frame{kind: complete, text: "must not escape"})
+				return &process{
+					in:   in,
+					out:  bytes.NewReader(data),
+					wait: func() error { waited = true; return io.ErrUnexpectedEOF },
+				}, nil
+			}
+			got, err := r.Run(ctx, "1", timeout)
+			if !errors.Is(err, sandbox.ErrScript) || got != test.want ||
+				waited == strings.HasPrefix(test.name, "start") ||
+				errors.Is(err, context.DeadlineExceeded) != (timeout == 0) {
+				t.Fatalf("reply %q, err=%v, reaped=%v", got, err, waited)
+			}
+		})
+	}
+}
+
+func TestRunner_RejectsWorkerInput(t *testing.T) {
+	t.Parallel()
+
+	r := New(map[string]sandbox.ToolFunc{"registered": func(context.Context, string) (string, error) {
+		t.Error("unexpected dispatch")
+		return "", nil
+	}}, 1, unchanged)
+	for _, data := range [][]byte{
+		{},
+		encoded(t, frame{kind: resolve, id: 1}), encoded(t, frame{kind: call, id: 2, text: "registered\x00{}"}),
+		encoded(t, frame{kind: call, id: 1, text: "unregistered\x00{}"}),
+		encoded(t, frame{kind: call, id: 1, text: "registered\x00{"}),
+		encoded(t, frame{kind: call, id: 1, text: "registered\x00" + strings.Repeat(" ", sandbox.MaxArgumentBytes) + "{}"}),
+	} {
+		r.launch = func(context.Context) (*process, error) {
+			return &process{
+				in:   discardWriter{io.Discard},
+				out:  bytes.NewReader(data),
+				wait: func() error { return nil },
+			}, nil
+		}
+		got, err := r.Run(t.Context(), "1", time.Second)
+		if !errors.Is(err, sandbox.ErrScript) || got != workerFailure {
+			t.Fatalf("invalid worker input: %q, %v", got, err)
+		}
+	}
+}
+
+func TestSession_AdmissionAndFailure(t *testing.T) {
+	t.Parallel()
+
+	f := frame{kind: call, id: 1, text: "probe\x00{}"}
+	for _, mode := range []string{"full", "cancelled", "audit", "write"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var hits atomic.Int32
+			tools := map[string]sandbox.ToolFunc{"probe": func(context.Context, string) (string, error) {
+				hits.Add(1)
+				if mode == "audit" {
+					return "", audit.ErrLog
+				}
+				return "ok", nil
+			}}
+			s := session{
+				runner: New(tools, 1, unchanged), ctx: ctx, kill: cancel,
+				slots: make(chan struct{}, 1), proc: &process{in: discardWriter{brokenWriter{}}},
+			}
+			if mode == "full" {
+				s.slots <- struct{}{}
+			}
+			if mode == "cancelled" {
+				cancel()
+			}
+			ok := s.dispatch(f)
+			s.work.Wait()
+			wantCall := mode == "audit" || mode == "write"
+			if ok == (mode == "full") || (hits.Load() == 1) != wantCall || (ctx.Err() != nil) != ok {
+				t.Fatalf("admitted=%t, calls=%d, stop=%v", ok, hits.Load(), ctx.Err())
+			}
+		})
+	}
+}
+
+func TestServe_RejectsMissingParent(t *testing.T) {
+	t.Parallel()
+	for _, f := range []frame{{kind: start, text: "{}"}, {kind: call, text: "{}"}, {kind: start, text: "{"}} {
+		if err := Serve(bytes.NewReader(encoded(t, f)), io.Discard, unchanged); !errors.Is(err, errProtocol) {
+			t.Fatalf("invalid setup: %v", err)
+		}
+	}
+	data, err := json.Marshal(setup{Code: "while(true){}", Timeout: time.Second, Concurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := encoded(t, frame{kind: start, text: string(data)})
+	if err = Serve(bytes.NewReader(in), io.Discard, unchanged); !errors.Is(err, errProtocol) {
+		t.Fatalf("EOF: %v", err)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
+type headerWriter struct{}
+
+func (headerWriter) Write(p []byte) (int, error) {
+	if len(p) != headerBytes {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func TestProtocol_Framing(t *testing.T) {
+	t.Parallel()
+
+	packet := frame{kind: call, id: 3, text: "abc"}
+	valid := encoded(t, packet)
+	if f, err := readFrame(bytes.NewReader(valid), 3); err != nil || f != packet {
+		t.Fatalf("packet %+v, err=%v", f, err)
+	}
+	if _, err := readFrame(bytes.NewReader(valid), 2); !errors.Is(err, errProtocol) {
+		t.Fatalf("oversize: %v", err)
+	}
+	if _, err := readFrame(bytes.NewReader(valid[:len(valid)-1]), 3); !errors.Is(err, errProtocol) {
+		t.Fatalf("truncated: %v", err)
+	}
+	if err := writeFrame(headerWriter{}, packet); !errors.Is(err, errProtocol) {
+		t.Fatalf("payload write: %v", err)
+	}
+	for _, f := range []frame{{kind: 0, text: "bad"}, {kind: call, text: strings.Repeat("x", maxWorkerBytes+1)}} {
+		if err := writeFrame(io.Discard, f); !errors.Is(err, errProtocol) {
+			t.Fatalf("oversized or unknown frame: %v", err)
+		}
+	}
+}
+
+func TestClient_ProtocolErrors(t *testing.T) {
+	t.Parallel()
+	c := &client{out: brokenWriter{}, waiting: make(map[uint32]chan frame)}
+	if _, err := c.invoke(t.Context(), "probe", "{}"); !errors.Is(err, errProtocol) {
+		t.Fatalf("write failure: %v", err)
+	}
+	c.out = io.Discard
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.invoke(ctx, "probe", "{}"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled call: %v", err)
+	}
+	c.listen(bytes.NewReader(encoded(t, frame{kind: resolve, id: 99})))
+}

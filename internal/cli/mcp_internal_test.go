@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -22,9 +24,27 @@ import (
 	"github.com/cynative/cynative/internal/mcpserver"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/scriptworker"
 	"github.com/cynative/cynative/internal/tools"
 	"github.com/cynative/cynative/internal/workgate"
 )
+
+// TestMain routes re-exec of the test binary to the same private protocol.
+// The built binary tests exercise the OS limits without the race runtime's
+// address space reservations.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == scriptworker.Command {
+		if err := scriptworker.Serve(
+			os.Stdin,
+			os.Stdout,
+			redact.NewMCP(auth.IsSignedRedirectHost).RedactUnit,
+		); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 const (
 	mcpFixtureToken = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
@@ -143,7 +163,8 @@ func TestMCP_CommandWiring(t *testing.T) {
 	d.mcpPorts.openAudit = func(
 		_ config.Config, prov *audit.AgentProvenance, opts auditSinkOptions,
 	) (audit.Sink, func() error, error) {
-		if prov != nil || opts.actor != "mcp" || opts.maxBackups != 10 || len(opts.options) != 4 ||
+		if prov != nil || opts.actor != "mcp" || opts.auditFailed == nil || opts.auditFailed() ||
+			len(opts.options) != 4 ||
 			opts.diagnostics != d.errOut {
 			t.Errorf("MCP sink options = %#v, provenance = %v", opts, prov)
 		}
@@ -472,5 +493,111 @@ func TestMCP_StopWhileConnecting(t *testing.T) {
 	releaseConnect()
 	if err := awaitMCP(t, done); err != nil || awaitMCP(t, p.exits) != 0 {
 		t.Fatalf("clean shutdown during Connect: %v", err)
+	}
+}
+
+func TestSharedAuditBackupLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, actor := range []string{"research", mcpCommandName} {
+		t.Run(actor, func(t *testing.T) {
+			t.Parallel()
+			testAuditBackupLimit(t, actor)
+		})
+	}
+}
+
+func testAuditBackupLimit(t *testing.T, actor string) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := validCfg()
+	cfg.Audit.Enabled, cfg.Audit.Path, cfg.Audit.MaxSizeMB = true, filepath.Join(dir, "audit.log"), 1
+	cfg.Audit.RetentionDays = 30
+	const capBackups = 10
+	now := time.Now().UTC().Add(-time.Hour)
+	for i := range capBackups + 1 {
+		stamp := now.Add(time.Duration(i) * time.Second).Format("2006-01-02T15-04-05.000")
+		if err := os.WriteFile(filepath.Join(dir, "audit-"+stamp+".log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(cfg.Audit.Path, make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertCount := func(want int) {
+		t.Helper()
+		archives, err := filepath.Glob(filepath.Join(dir, "audit-*.log*"))
+		if err != nil || len(archives) != want {
+			t.Fatalf("backups=%d want=%d err=%v", len(archives), want, err)
+		}
+	}
+	open := newAuditSinkShell
+	if actor == mcpCommandName {
+		open = func(c config.Config, p *audit.AgentProvenance) (audit.Sink, func() error, error) {
+			return openAuditSinkShell(c, p, auditSinkOptions{actor: mcpCommandName, diagnostics: io.Discard})
+		}
+	}
+	sink, closeAudit, err := open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCount(capBackups + 1)
+	if err = sink.Log(audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = closeAudit(); err != nil {
+		t.Fatal(err)
+	}
+	assertCount(capBackups)
+}
+
+// Delay the timer callback and move the settlement clock to the deadline
+// only once the real active file has been created by the probe.
+type probeClock struct {
+	workgate.Clock
+
+	path string
+}
+
+func (c probeClock) Now() time.Time {
+	start := time.Unix(0, 0)
+	if _, err := os.Stat(c.path); err == nil {
+		return start.Add(mcpserver.AuditOpenTimeout)
+	}
+	return start
+}
+
+func (c probeClock) AfterFunc(d time.Duration, f func()) workgate.Timer {
+	if d == mcpserver.AuditOpenTimeout {
+		d = time.Hour
+	}
+	return c.Clock.AfterFunc(d, f)
+}
+
+func TestMCP_ExpiredProbeDoesNotClaimBackupNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit")
+	p := newMCPTestPorts(t)
+	p.d.mcpPorts.clock = probeClock{Clock: workgate.RealClock(), path: path}
+	p.d.loadConfig = func(string) (config.Config, error) {
+		cfg := validCfg()
+		cfg.Audit.Enabled, cfg.Audit.Path = true, path
+		return cfg, nil
+	}
+	if err := awaitMCP(t, p.execute(t, "mcp")); err == nil || !strings.Contains(p.diag.String(), "audit failed") {
+		t.Fatalf("expected audit startup failure, got %v, %q", err, p.diag.String())
+	}
+	for _, name := range []string{path, path + ".lock"} {
+		if info, err := os.Stat(name); err != nil || info.Size() != 0 {
+			t.Fatalf("late probe left an unexpected claim on %q: %v, %v", name, info, err)
+		}
+	}
+	next, err := audit.Open(audit.FileConfig{Path: path + ".gz"})
+	if err != nil {
+		t.Fatalf("sibling blocked by late MCP probe: %v", err)
+	}
+	if err = next.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

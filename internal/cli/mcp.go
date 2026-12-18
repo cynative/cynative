@@ -19,10 +19,7 @@ import (
 	"github.com/cynative/cynative/internal/workgate"
 )
 
-const (
-	mcpCommandName  = "mcp"
-	mcpAuditBackups = 10
-)
+const mcpCommandName = "mcp"
 
 type mcpStreams struct {
 	In               io.Reader
@@ -34,7 +31,8 @@ type mcpStreams struct {
 type auditSinkOptions struct {
 	actor       string
 	diagnostics io.Writer
-	maxBackups  int
+	auditFailed func() bool
+	interrupted func() bool
 	options     []audit.Option
 }
 
@@ -174,7 +172,8 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	providers, views := p.discover(cfg, egress)
 	sink, err := p.supervisor.OpenAudit(p.root, func() (audit.Sink, func() error, error) {
 		return p.deps.mcpPorts.openAudit(cfg, nil, auditSinkOptions{
-			actor: mcpCommandName, diagnostics: io.Discard, maxBackups: mcpAuditBackups,
+			actor: mcpCommandName, diagnostics: io.Discard,
+			auditFailed: p.gate.AuditFailed,
 			options: []audit.Option{
 				audit.WithAppendSettlement(p.gate.StartAppend, mcpserver.AuditAppendTimeout),
 				audit.WithTextRedactor(p.redactor.Redact),
@@ -195,10 +194,15 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	}
 	meta := connectorMeta(views, managedClusterRoles(cfg))
 	newID := p.deps.mcpPorts.newID
+	// Bound total simultaneous script processes and their independent inner
+	// call pools. A single-slot operator configuration remains serial.
+	const processSlots = 2
 	server := mcpserver.New(mcpserver.ServerConfig{
-		Root: p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
+		MaxActive: min(processSlots, cfg.SandboxMaxConcurrency),
+		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
 		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
+		OnStop: p.supervisor.Stop,
 	})
 	if !p.supervisor.AttachServer(server) {
 		return workgate.ErrShutdown
@@ -212,7 +216,7 @@ func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Pr
 	var views []ui.ConnectorView
 	providers := p.deps.getProvidersContext(p.root, hc, p.verbose, func(s auth.ConnectorStatus) {
 		views = append(views, statusToView(s))
-		p.diag.Connector(s.Name, s.Available, s.Warn, s.Actionable)
+		p.diag.Connector(s)
 	})
 	return providers, views
 }

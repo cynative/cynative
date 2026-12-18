@@ -66,6 +66,21 @@ type Record struct {
 	Facts ResultFacts `json:"-"`
 }
 
+// Attempt starts a tool record with the caller's identity and raw arguments.
+func (s Scope) Attempt(tool string, args json.RawMessage) Record {
+	return Record{
+		SessionID: s.SessionID, RunID: s.RunID, CallID: s.CallID, Depth: s.Depth, Origin: s.Origin,
+		Phase: PhaseAttempt, Tool: tool, Arguments: args,
+	}
+}
+
+// ChildAttempt links a script or metadata call to the outer tool.
+func (s Scope) ChildAttempt(id, via, tool string, args json.RawMessage) Record {
+	rec := s.Attempt(tool, args)
+	rec.ParentCallID, rec.CallID, rec.Via = s.CallID, id, via
+	return rec
+}
+
 // Phase, Decision, Outcome and Via field values. The Route values live in
 // context.go, beside the recorder that produces them.
 const (
@@ -307,6 +322,15 @@ type Holder interface {
 	Hold() (release func(), err error)
 }
 
+// Hold keeps a sink open for a late record. Sinks without a lifecycle,
+// including a disabled sink, need no release work.
+func Hold(sink Sink) (func(), error) {
+	if h, ok := sink.(Holder); ok {
+		return h.Hold()
+	}
+	return func() {}, nil
+}
+
 // errClosing refuses a hold once the closer has stopped waiting: a record it covers could land after the log
 // closed.
 var errClosing = fmt.Errorf("%w: the audit log is closing", ErrLog)
@@ -330,17 +354,13 @@ func (l *Logger) Hold() (func(), error) {
 	}
 	l.holds++
 	l.holdMu.Unlock()
-	var once sync.Once
-
-	return func() {
-		once.Do(func() {
-			l.holdMu.Lock()
-			defer l.holdMu.Unlock()
-			if l.holds--; l.holds == 0 {
-				close(l.drained)
-			}
-		})
-	}, nil
+	return sync.OnceFunc(func() {
+		l.holdMu.Lock()
+		defer l.holdMu.Unlock()
+		if l.holds--; l.holds == 0 {
+			close(l.drained)
+		}
+	}), nil
 }
 
 // pendingAfter waits up to bound for every hold to be released and returns how many are still held. It re-reads

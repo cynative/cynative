@@ -374,7 +374,7 @@ console.log(JSON.stringify(all.filter((x) => x.clusters.length > 0), null, 2));
 
 ## Audit Log
 
-Admitted tool calls are recorded in a persistent JSONL audit log (`~/.cynative/audit.log`, on by default). An audit write failure aborts the run. Give each concurrent writer its own `CYNATIVE_AUDIT_PATH`. Entries from a named agent run also record the agent's name, source and file digest.
+Admitted tool calls are recorded in a persistent JSONL audit log (`~/.cynative/audit.log`, on by default). An audit write failure aborts the run. Concurrent writers on one machine can share the same regular file. Keep its `.lock` file in place. Use separate private directories for independent logs. On rotation, both modes keep up to 10 backup generations per path. Archive older CLI history before upgrading if you need to keep more. [Audit and rotation](docs/mcp.md#audit-and-shutdown). Entries from a named agent run also record the agent's name, source and file digest.
 
 Tool results are redacted before writing. The research CLI stores approval-prompt arguments verbatim, so the log can hold sensitive values. MCP records have redacted arguments and identify the server process. The file is readable only by the user who ran Cynative. Rotation and retention are configurable. See [MCP audit records](docs/mcp.md#audit-and-shutdown).
 

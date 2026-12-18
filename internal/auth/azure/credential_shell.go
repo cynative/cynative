@@ -2,11 +2,14 @@ package azure
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
+	"github.com/cynative/cynative/internal/auth/credhelper"
 	"github.com/cynative/cynative/internal/workgate"
 )
 
@@ -73,13 +76,13 @@ func NewCredentialChainWithWorkGate(
 	add("WorkloadIdentityCredential", wiCred, wiErr)
 
 	cliCred, cliErr := azidentity.NewAzureCLICredential(nil)
-	add("AzureCLICredential", chargeDeveloperCredential(cliCred, gate), cliErr)
+	add("AzureCLICredential", developerSource(cliCred, gate, azureCLI), cliErr)
 
 	azdCred, azdErr := azidentity.NewAzureDeveloperCLICredential(nil)
-	add("AzureDeveloperCLICredential", chargeDeveloperCredential(azdCred, gate), azdErr)
+	add("AzureDeveloperCLICredential", developerSource(azdCred, gate, developerCLI), azdErr)
 
 	pwshCred, pwshErr := azidentity.NewAzurePowerShellCredential(nil)
-	add("AzurePowerShellCredential", chargeDeveloperCredential(pwshCred, gate), pwshErr)
+	add("AzurePowerShellCredential", developerSource(pwshCred, gate, powerShell), pwshErr)
 
 	// Managed identity LAST and non-fatal: only reached when no operator
 	// credential authenticates, and never able to abort the chain (see
@@ -98,10 +101,18 @@ func NewCredentialChainWithWorkGate(
 	return azidentity.NewChainedTokenCredential(sources, nil)
 }
 
-func chargeDeveloperCredential(cred azcore.TokenCredential, gate *workgate.Gate) azcore.TokenCredential {
+func developerSource(cred azcore.TokenCredential, gate *workgate.Gate, name string) azcore.TokenCredential {
 	if gate == nil {
 		return cred
 	}
+	inner := developerHelper{name: name, lookup: lookupDeveloperTool, run: credhelper.Run, now: time.Now}
+	return developerCredential{inner: inner, gate: gate, lock: make(chan struct{}, 1)}
+}
 
-	return developerCredential{inner: cred, gate: gate}
+func lookupDeveloperTool(name string) (string, error) {
+	path, err := credhelper.LookPath(name)
+	if err != nil && name == powerShell && runtime.GOOS == "windows" {
+		return credhelper.LookPath("powershell.exe")
+	}
+	return path, err
 }

@@ -531,6 +531,8 @@ func TestMCP_StdioUnterminatedLimit(t *testing.T) {
 func TestMCP_StdioEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, frame := range []string{
+		`{"jsonrpc":"2.0","id":"\ud800","method":"ping"}`,
+		`{"jsonrpc":"2.0","id":"\udfff","method":"ping"}`,
 		"", "{", "{} {}", "null", "[]", "[{}]", "[[]]", `{"jsonrpc":"2.0","method":1}`,
 		`{"jsonrpc":"2.0","id":1.0,"method":"ping"}`, `{"jsonrpc":"2.0","id":1e0,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":9223372036854775808,"method":"ping"}`, `{"jsonrpc":"2.0","id":null,"method":"ping"}`,
@@ -689,6 +691,19 @@ func (p stdioPeer) observeLegacyInit(t *testing.T) {
 	p.write(t, initReply)
 }
 
+func TestMCP_StdioLegacyReplyAfterDiscovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newStdioPeer(t, mcpserver.StdioConfig{}, nil)
+		p.send(t, discover)
+		p.read(t)
+		p.write(t, `{"jsonrpc":"2.0","id":"discovery","result":{}}`)
+		p.observeLegacyInit(t)
+		p.send(t, "["+pingOne+"]")
+		p.expectStop(t, "cynative mcp: invalid stdio frame")
+	})
+}
+
 func TestMCP_StdioMixedBatch(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -725,6 +740,34 @@ func TestMCP_StdioMixedBatch(t *testing.T) {
 			`{"content":[{"type":"text","text":"cynative mcp: busy, retry shortly"}],"isError":true}}]` + "\n"
 		if got := p.out.frames[1]; got != want {
 			t.Fatalf("mixed batch = %s, want %s", got, want)
+		}
+	})
+}
+
+func TestMCP_StdioBatchContinuesAfterCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Refuse the second ping locally. Cancelling the first leaves no
+		// forwarded calls until the third ping arrives in the same frame.
+		var charged int
+		p := newStdioPeer(t, mcpserver.StdioConfig{AllowRequest: func() bool {
+			charged++
+			return charged != 3
+		}}, nil)
+		p.observeLegacyInit(t)
+		const third = `{"jsonrpc":"2.0","id":3,"method":"ping"}`
+		p.send(t, "["+pingOne+","+pingTwo+","+cancelled("1")+","+third+"]")
+		p.counts(t, 1, 1)
+		if got := p.read(t); got != "["+third+"]\n" {
+			t.Fatalf("forwarded %q", got)
+		}
+		const reply = `{"jsonrpc":"2.0","id":3,"result":{}}`
+		p.write(t, "["+reply+"]")
+		p.counts(t, 0, 0)
+		want := `[{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"cynative mcp: request rate exceeded"}},` +
+			reply + "]\n"
+		if len(p.out.frames) != 2 || p.out.frames[1] != want {
+			t.Fatalf("frames = %q, want one combined batch reply %q", p.out.frames, want)
 		}
 	})
 }
@@ -1078,4 +1121,23 @@ func checkStdioDrainAfterCleanStop(t *testing.T, writeErr error) {
 	if first != nil || drain == nil || drain.Error() != want || len(stopped) != 0 {
 		t.Fatalf("EOF notification = %v, Drain = %v, later stop notifications = %d", first, drain, len(stopped))
 	}
+}
+
+func TestMCP_UnicodeIDs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newStdioPeer(t, mcpserver.StdioConfig{}, nil)
+		p.send(t, `{"jsonrpc":"2.0","id":"\ud83e\udd80","method":"ping"}`)
+		if got := p.read(t); got != `{"jsonrpc":"2.0","id":"🦀","method":"ping"}`+"\n" {
+			t.Fatalf("valid pair = %q", got)
+		}
+		p.write(t, `{"jsonrpc":"2.0","id":"🦀","result":{}}`)
+		const replacement = `{"jsonrpc":"2.0","id":"�","method":"ping"}`
+		p.send(t, replacement)
+		p.send(t, cancelled(`"\ud800"`))
+		p.counts(t, 1, 0)
+		if got := p.read(t); got != replacement+"\n" {
+			t.Fatalf("malformed cancellation affected valid ID: %q", got)
+		}
+	})
 }

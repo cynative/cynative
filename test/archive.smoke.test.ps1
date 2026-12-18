@@ -9,7 +9,7 @@
 # root, its PE machine field matches the expected architecture (Windows 11
 # ARM transparently emulates x64, so execution alone cannot catch an x64 exe
 # misplaced in the arm64 zip), and the binary runs and reports exactly the
-# expected version. No LLM or connector coverage by design.
+# expected version. Python 3 exercises stdio, workers, cancellation and audit.
 #
 # Usage: powershell -File test\archive.smoke.test.ps1
 #
@@ -136,6 +136,12 @@ try {
     if ($firstLine -cne "cynative $version") {
         throw "--version reported '$firstLine', expected 'cynative $version'"
     }
+
+    # Keep the binary inside the verified extraction until the stdio check finishes.
+    $smoke = Join-Path $PSScriptRoot 'lib\mcp_smoke.py'
+    $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    & $python -B $smoke $exePath
+    if ($LASTEXITCODE -ne 0) { throw "packaged MCP smoke exited $LASTEXITCODE" }
 
     Write-Host "archive.smoke: OK ($archiveName extracts, cynative $version runs)"
     $status = 0

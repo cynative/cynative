@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -112,11 +111,6 @@ func skipsConfigLoad(cmd *cobra.Command) bool {
 	}
 
 	return false
-}
-
-// Execute wires the production dependencies and runs the root command.
-func Execute() error {
-	return executeCommand(os.Args[1:], newProcessDeps(), (*deps).wireCLI)
 }
 
 func executeCommand(args []string, d *deps, wireCLI func(*deps)) error {

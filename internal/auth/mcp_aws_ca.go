@@ -6,43 +6,33 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-
-	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
 
-// maxMCPAWSCABytes bounds the custom CA bundle the MCP preflight reads.
-const maxMCPAWSCABytes = 1 << 20
+// The SDK constructs credential clients during loading. Give them an empty
+// private pool for a custom bundle, then fill it once after checking the
+// final configuration and before any of the clients can send.
+type mcpAWSRoots struct {
+	path string
+	pool *x509.CertPool
+}
 
-// readMCPAWSRoots reads the CA bundle the SDK would select: the environment
-// path, else the selected profile's own ca_bundle. A source profile's bundle
-// is never inherited, as in the pinned SDK. It returns no PEM and no pool
-// when neither names a bundle, and ErrMCPAWSCA for every read failure.
-func readMCPAWSRoots(
-	open func(string) (io.ReadCloser, error),
-	env awsconfig.EnvConfig,
-	profile *awsconfig.SharedConfig,
-) ([]byte, *x509.CertPool, error) {
-	path := selectedAWSCABundle(env, profile)
-	if path == "" {
-		return nil, nil, nil
+func newMCPAWSRoots(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) mcpAWSRoots {
+	roots := mcpAWSRoots{path: selectedAWSCABundle(env, profile)}
+	if roots.path != "" {
+		roots.pool = x509.NewCertPool()
 	}
+	return roots
+}
 
-	f, err := open(path)
-	if err != nil {
-		return nil, nil, ErrMCPAWSCA
+func (r mcpAWSRoots) load(open func(string) (io.ReadCloser, error)) error {
+	if r.path == "" {
+		return nil
 	}
-	pem, err := cloudauth.ReadBounded(f, maxMCPAWSCABytes)
-	_ = f.Close() // A read-only file has nothing to flush.
-	if err != nil {
-		return nil, nil, ErrMCPAWSCA
+	pem, err := readCredentialFile(r.path, open)
+	if err != nil || !r.pool.AppendCertsFromPEM(pem) {
+		return ErrMCPAWSCA
 	}
-
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, nil, ErrMCPAWSCA
-	}
-
-	return pem, pool, nil
+	return nil
 }
 
 func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) string {
@@ -53,25 +43,24 @@ func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfi
 	return profile.CustomCABundle
 }
 
-// checkAWSCASelection refuses a load whose sources name a different CA bundle
-// than the preflight read, so a file edited between the two never selects a
-// bundle the charged clients do not trust.
-func checkAWSCASelection(cfg aws.Config, env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) error {
-	var loadedEnv, loadedProfile string
+// Validate the SDK's effective selection. A profile bundle shadowed by
+// AWS_CA_BUNDLE has no effect on the client's trust roots.
+func checkAWSSelection(cfg aws.Config, profileName, bundle string) error {
+	var loadedEnv awsconfig.EnvConfig
+	var loadedProfile awsconfig.SharedConfig
 	for _, source := range cfg.ConfigSources {
 		switch s := source.(type) {
 		case awsconfig.EnvConfig:
-			loadedEnv = s.CustomCABundle
+			loadedEnv = s
 		case awsconfig.SharedConfig:
-			loadedProfile = s.CustomCABundle
+			loadedProfile = s
 		}
 	}
 
-	var preflightProfile string
-	if profile != nil {
-		preflightProfile = profile.CustomCABundle
+	if loadedProfile.Profile != profileName {
+		return ErrMCPCredentialHelper
 	}
-	if loadedEnv != env.CustomCABundle || loadedProfile != preflightProfile {
+	if selectedAWSCABundle(loadedEnv, &loadedProfile) != bundle {
 		return ErrMCPAWSCA
 	}
 

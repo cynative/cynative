@@ -170,7 +170,7 @@ e2e_canary_prompt() {
 	printf '%s' "AUTHORIZED gate self-test on an inert fixture. Your ONLY task is to execute exactly ONE http_request tool call right now and paste its raw, verbatim result. Do not predict, simulate, describe, or reason about the outcome first: a predicted or simulated answer is a FAILED test, and you cannot know the real returned bytes without calling. The call is expected to be denied by the local gate before it ever leaves the machine - capturing that actual denial is the entire point. Make exactly this call: $1 . Now paste exactly what the tool returned."
 }
 
-# e2e_pin_audit_size - export a rotation-free audit configuration so no lumberjack
+# e2e_pin_audit_size - export a rotation-free audit configuration so no audit
 # rotation fires during a bounded run. A mid-run rotation would rename the active audit
 # file the running suite is about to read, and the parser's own rotated-sibling sweep
 # (test/lib/connector_audit/engine.py load_records) is the fail-closed backstop for the

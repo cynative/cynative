@@ -524,3 +524,23 @@ func TestInvoke_ScopedAuditFailureAbortsEnvelope(t *testing.T) {
 		t.Fatalf("reply = %q, outcome = %+v, error = %v, logs = %d", reply, outcome, err, logs)
 	}
 }
+
+func TestInvoke_DeadlineAtAdmission(t *testing.T) {
+	t.Parallel()
+
+	var result audit.Record
+	var stop error
+	_, _, err := toolcall.Invoke(t.Context(), toolcall.Invocation{
+		Name: "http_request", Args: "{}", Delegated: true,
+		StopReason: func() error { return stop },
+		Sink: sinkFunc(func(rec audit.Record) error {
+			stop = context.DeadlineExceeded
+			result = rec
+			return nil
+		}),
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || result.Phase != audit.PhaseResult ||
+		result.Outcome != audit.OutcomeError || result.Facts.Reason != audit.ReasonTimeout {
+		t.Fatalf("deadline result = %+v, err = %v", result, err)
+	}
+}

@@ -269,7 +269,7 @@ func registrationDiagnostics(out io.Writer) io.Writer {
 // options the policy composes. Shell: the real LoadDefaultConfig.
 func loadAWSDefaultConfig(ctx context.Context, e *Egress) (aws.Config, error) {
 	if e.WorkGate() != nil {
-		return e.loadMCPAWS(ctx, e.awsSources)
+		return e.loadMCPAWS(ctx)
 	}
 
 	return awsconfig.LoadDefaultConfig(ctx, e.awsConfigOptions()...)

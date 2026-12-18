@@ -21,6 +21,10 @@ const credentialProbeTimeout = 5 * time.Second
 // fetch on a healthy credential does not false-skip the connector.
 const ceilingValidationTimeout = 30 * time.Second
 
+// transientProbeError carries the retry decision across sanitization.
+// Its only payload is a fixed diagnostic.
+type transientProbeError struct{ error }
+
 // isTransientProbeErr reports whether a registration-probe error is operational
 // /transient (a timeout/cancellation, a network timeout, or an HTTP 429/5xx)
 // as opposed to a definitive answer (no credential, access denied).
@@ -31,16 +35,15 @@ const ceilingValidationTimeout = 30 * time.Second
 // (a known, accepted limitation — the dominant transient case, a metadata/token
 // hang, is a timeout and IS caught).
 func isTransientProbeErr(err error) bool {
-	if err == nil {
-		return false
+	if _, ok := errors.AsType[transientProbeError](err); ok {
+		return true
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
 
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return true
 	}
 
@@ -72,7 +75,7 @@ func escalateForTransient(policy emitPolicy, err error) emitPolicy {
 // retry shares the same deadline and cannot extend the bounded window.
 func retryProbe(fn func() error) error {
 	err := fn()
-	if err != nil && isTransientProbeErr(err) {
+	if isTransientProbeErr(err) {
 		return fn()
 	}
 

@@ -18,19 +18,31 @@ different file, launch `cynative mcp --config /absolute/path/config.yaml`.
 ### Claude Code
 
 ```sh
-claude mcp add --transport stdio --env CYNATIVE_AUDIT_PATH=/absolute/path/claude-audit.log cynative -- cynative mcp
+claude mcp add --transport stdio cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/claude/audit.log -- cynative mcp
 ```
 
-Check the connection with `claude mcp get cynative` or `/mcp`. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
+Keep the server name before `--env` so Claude Code reads it as a name.
+Check for `Connected` with `claude mcp list` or use `/mcp`. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
 ### Codex CLI
 
 ```sh
-codex mcp add cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/codex-audit.log -- cynative mcp
+codex mcp add cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/codex/audit.log -- cynative mcp
 ```
 
 The entry goes in the Codex MCP configuration. Use `codex mcp list` to view it
 and `/mcp` to check the running connection. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+Codex allows 10 seconds for startup and 60 seconds per call by default.
+Connector discovery runs before the server answers. A script can run for
+120 seconds by default. For slow startup or longer calls, set
+`startup_timeout_sec` and `tool_timeout_sec` under
+`[mcp_servers.cynative]` in your Codex configuration. Allow time for the
+reply as well as the script. For example, a 150-second tool timeout leaves
+30 seconds for startup of the worker, cleanup and delivery of the result
+from a 120-second script. On a cold cache the first GCP request also builds
+the Discovery catalog. A client timeout can leave a request already sent.
+Check the audit and resource state before retrying a write.
 
 ### Antigravity
 
@@ -45,7 +57,7 @@ Antigravity CLI can also manage the connection through `/mcp`. [Antigravity MCP 
       "command": "cynative",
       "args": ["mcp"],
       "env": {
-        "CYNATIVE_AUDIT_PATH": "/absolute/path/antigravity-audit.log"
+        "CYNATIVE_AUDIT_PATH": "/absolute/path/antigravity/audit.log"
       }
     }
   }
@@ -88,19 +100,31 @@ const results = await Promise.all(["repo-a", "repo-b"].map(async (repo) => {
 console.log(JSON.stringify(results));
 ```
 
-Every script starts with fresh state, including `globalThis`. The sandbox only
-has the supplied tools and has no independent shell, network, filesystem, or
-package access. Native JavaScript engine operations can run past the script
-deadline and hold the active call slot. A script can also exhaust process
-memory and end the server for every chat that shares it.
+Every script runs in a fresh worker process. Properties you add to
+`globalThis` disappear when the call ends.
+JavaScript has no independent shell, network, filesystem or package access.
+Only the server has the connector credentials. It validates and audits the
+worker's requests, makes the HTTP calls and redacts results before sending
+them back. The worker receives the script, tool names and redacted results.
 
-Only one tool call can be active per process. If the client gets
-`cynative mcp: busy, retry shortly`, it can retry using a fresh request ID after
-the active call finishes. Keep request IDs unique for the session. Reusing an
-ID while it is active or its reply is queued can close the connection. A
-`notifications/cancelled` notification stops the named pending call and
-suppresses its reply. An admitted call still gets a result audit record, subject
-to audit settlement.
+On Linux, the worker must be able to list `/proc/self/fd` to close inherited
+descriptors and read `/proc/self/statm` and `/proc/self/status` to enforce
+memory limits. If a container blocks these reads, the worker exits and
+`code_execution` returns a tool error.
+
+The server terminates the worker at the script deadline or on cancellation.
+A worker crash or memory limit failure returns a tool error. You can make a
+new call on the same connection. Work already sent to a connector can still
+finish. Check the audit before retrying any operation with side effects.
+
+Two tool calls can run at once per process. Setting `sandbox_max_concurrency`
+to 1 also limits the process to one active call. If you get
+`cynative mcp: busy, retry shortly`, retry with a fresh request ID after a
+slot opens. Keep IDs unique while a call is active or its reply is queued.
+A duplicate ID or an invalid request ID, including a string with an unpaired
+UTF-16 surrogate, can close the connection. A `notifications/cancelled`
+notification stops the named pending call and suppresses its reply. An
+admitted call still gets a result audit record, subject to audit settlement.
 
 ## Credentials and returned data
 
@@ -121,21 +145,34 @@ metadata through the connector. Pass `--verbose` to include skipped connectors
 and a fixed event for each completed outer or child call. The event carries
 the tool, outcome, reason code, and HTTP status when available.
 
-MCP refuses AWS profiles that select `credential_process`, including through
-a source profile, and Google executable ADC sources. AWS and EKS honor a
-custom CA bundle from `AWS_CA_BUNDLE` or the selected profile's `ca_bundle` for
-their own control calls, as the research CLI does. MCP reads the bundle once,
-caps it at 1 MiB and skips the connector when it cannot be read or parsed. The
-bundle does not reach the guarded transport or the container credential
-endpoint. MCP can use `gh` and
-`glab` for eligible credentials. The `glab` command has a 30-second timeout.
-Cynative can stop waiting for the `gh` credential lookup, which runs without
-a cancellation context. Azure's developer credential chain can invoke its
-configured helpers as well. Cynative accounts for each opaque helper invocation
-until it returns. It cannot count or cancel each network action inside a
-helper. AWS SDK refreshes can continue beyond the caller's cancellation, under
-their own transport deadlines. Work committed before a shutdown or audit
-latch can still finish remotely.
+MCP reports `executable_credentials_disabled` for AWS profiles that select
+`credential_process`, including through a source profile, and for Google
+executable ADC sources. Use a supported credential source to enable the
+connector. AWS and EKS honor a custom CA bundle from `AWS_CA_BUNDLE` or
+the selected profile's `ca_bundle` for their own control calls. MCP checks
+that the SDK selected the same profile and effective bundle path, then
+reads the selected regular file once at startup, up to 1 MiB. Even with
+`defaults_mode=auto`, instance metadata discovery waits for these checks.
+Restart the process after replacing a running server's bundle. A changed
+bundle path or a missing, invalid, oversized or non-regular bundle
+disables the connector with `aws_ca_unavailable`. The guarded transport and
+the container credential endpoint retain their own roots. Clients see a
+fixed message if an AWS credential refresh fails.
+
+For GitHub, MCP checks `GH_TOKEN`, `GITHUB_TOKEN` and the active token in
+`hosts.yml` before invoking `gh` for a keyring entry. GitLab can use `glab`.
+Azure tries `az`, `azd` and PowerShell in order before managed identity.
+A missing utility or recognized signed-out response lets Azure try the
+next source. Invalid token responses, other helper failures, timeouts
+and output limits stop the chain.
+
+These operator-installed programs run outside the JavaScript worker.
+Cynative accounts for each invocation until it reaps the helper. It cannot
+count individual network actions inside the helper. On cancellation,
+deadline or output overflow, the server stops the helper's process group
+on Unix or its job on Windows. AWS SDK refreshes can continue beyond the
+caller's cancellation under their own HTTP deadlines. Work committed
+before a shutdown or audit failure can still finish remotely.
 
 ### Reading redacted responses
 
@@ -204,11 +241,12 @@ and the per-call bounds listed below.
 | MCP request rate | 16 requests per second, burst of 32. Excess tool requests get busy. Other excess requests get a JSON-RPC rate error. |
 | Downstream work | 32 work units per second, burst of 64, and 16 detached worker slots per process. A round trip, extra connection acquisition, or eligible opaque credential invocation costs a unit. A send inside an opaque invocation has its own unit when routed through Cynative. SDK cache hits can avoid work. A worker keeps its detached slot until the worker exits. |
 | `http_request` | 20-second default timeout, range 1 to 60 seconds. Response body limit defaults to 32 KiB and can be up to 10 MiB. |
-| `code_execution` | 120-second default timeout, range 1 to 600 seconds. The configured `sandbox_max_concurrency` defaults to 16, range 1 to 64. Pending calls are capped at the greater of 64 and that setting. Argument conversion permits 4,096 nodes or enumerated candidates, depth 32, and 64 KiB per argument. Console and host diagnostics each cap output at 32 KiB plus a truncation marker. |
+| Script worker | The Go memory target is 192 MiB. Linux limits additional address space to 384 MiB. Windows limits per-process committed memory to 384 MiB. Linux and macOS also check peak resident memory against 384 MiB every 5 ms. macOS treats its OS limit as advisory. A process can briefly exceed a sampled limit. |
+| `code_execution` | 120-second default timeout, range 1 to 600 seconds. The configured `sandbox_max_concurrency` defaults to 16, range 1 to 64. Pending calls are capped at the greater of 64 and that setting. Argument conversion permits 4,096 nodes or enumerated candidates, depth 32, and 64 KiB per argument. Console capture and host diagnostics each have a 32 KiB budget plus a truncation marker. Final redaction can change the reply size. Dates use ISO strings, sets and typed arrays become arrays and maps become arrays of key-value pairs. JMESPath accepts a 64 KiB expression and 10 MiB of JSON data with up to 65,536 nodes at depth 32. |
 | Signed downloads | At most 8 exact URLs per outer call, each at most 4,096 bytes. |
 | AWS refresh | Each HTTP request has a 20-second timeout. A caller waits up to 10 seconds for credential retrieval. Fast IMDS uses a 250 ms dial timeout, a 500 ms header timeout, and a 1-second HTTP timeout. |
 | Google ADC | 1 MiB credential file cap. Metadata probe timeout 500 ms, per-request timeout 2 seconds, body cap 64 KiB, refresh deadline 5 seconds, and 30-second early token refresh. The file-backed refresh HTTP client uses 15 seconds for headers and 30 seconds overall. |
-| GitLab helper | `glab` has a 30-second command timeout and 5 seconds to settle pending I/O after exit or cancellation. stdout and stderr caps are 64 KiB and 8 KiB. |
+| Credential helpers | Each `gh` or `glab` invocation has at most 30 seconds. Azure developer utilities have at most 10 seconds. An earlier caller or startup deadline still applies. Each invocation permits 64 KiB on stdout and 8 KiB on stderr, with 250 ms to drain pipes after exit or cancellation. |
 | Public metadata | GitHub and GitLab OpenAPI fetches cap reads at 16 MiB. AWS metadata is capped at 256 MiB, with a 32 MiB cap per archive entry. Azure catalogs allow 64 MiB per read. GCP Discovery caps the directory at 8 MiB and 2,048 entries, and catalog documents at 16 MiB each with at most 16 fetches in flight. GCP reference documents and IAM data cap reads at 32 MiB, and tokeninfo at 1 MiB. |
 | Azure reference | 120-second lookup deadline, 160 MiB lookup download budget, and at most 8 concurrent downloads. Its Git listing allows 256 MiB, archive inflation 128 MiB, and individual archive entries 1 MiB. |
 | Kubernetes metadata | 120-second targeted lookup deadline. OpenAPI directory reads allow 2 MiB and 20 seconds, documents 10 MiB and 60 seconds, and version reads 64 KiB and 10 seconds. ClusterRole bodies allow 1 MiB. Shared cluster bootstrap times out after 35 seconds and lazy cloud initialization after 90 seconds. |
@@ -260,22 +298,29 @@ bounded response body byte count before rendering, and truncation flag. HTTP
 results carry the egress route when selected. A script result carries its
 progress count and whether the script ended before completion. The reason
 codes are `ok`, `gate_denied`, `refused`, `http_error`, `transport_error`,
-`cancelled`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
+`cancelled`, `timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
 
 The MCP audit and stderr omit URL queries, fragments, and userinfo, request
 bodies, header values and caller-supplied header names, script source,
 `api_reference` service, model, and operation, and upstream or result text.
 A value deliberately placed in a host or path segment can appear in the
-audit. The hostname is normalized and the path passes through the MCP
-redactor. The connector audit checker can validate projected records and
-their parent links. Its read and canary assertions require the research
-CLI's evidence.
+audit. Hostnames over 253 bytes become `unrecognized`. The path passes through
+the MCP redactor. A deadline observed by the server is recorded as `timeout`.
+A client that sends a cancellation after its own timeout is indistinguishable
+from a user pressing Stop. Both appear as `cancelled`. The connector audit
+checker can validate projected records and their parent links. Its read and
+canary assertions require the research CLI's evidence.
 
-stderr carries fixed connector, connector warning, lifecycle, audit, and verbose call events.
-The server drains SDK, Go logger, and child-process output to discard it,
-including with `--verbose`. A config or proxy setting that cannot be loaded
-prints `config failed` or `egress failed` without the cause. For connector
-and configuration details, run `cynative doctor` with the same `--config`.
+If `cynative mcp` reports `session failed` before connecting, check the flags
+and arguments against `cynative mcp --help`. The command uses this fixed
+message for invalid flags and arguments. A config or proxy setting that cannot
+be loaded prints `config failed` or `egress failed` without the cause. For
+connector and configuration details, run `cynative doctor` with the same
+`--config`.
+
+After startup, stderr carries fixed connector, warning, lifecycle, audit and
+verbose call events. The server discards SDK logs, Go logger output and
+child-process diagnostics, including with `--verbose`.
 
 Discovery, startup probes, credential refresh, and bootstrap outside a
 targeted lookup do not have per-call records. Busy calls, SDK-level errors,
@@ -283,13 +328,105 @@ wire breaches, and calls cancelled before admission likewise have no call
 records. A failed append can leave results incomplete for work that already
 committed. If audit cannot open, the server does not start serving.
 
-Use a distinct `CYNATIVE_AUDIT_PATH` for **every concurrent writer**, including
-each MCP process and each research CLI process. The supported audit guarantee
-requires this setup. Concurrent rotation can lose records in a file shared
-by multiple writers ([#483](https://github.com/cynative/cynative/issues/483)).
-The default path is `~/.cynative/audit.log`. The MCP writer keeps up to 10
-rotated backups, subject to the configured retention window. To disable
-recording, set `audit.enabled: false` in config or
+CLI and MCP processes can share the same regular file on a local filesystem.
+The default is `~/.cynative/audit.log`. Before upgrading, verify that each
+account running the CLI or MCP can **read and write** the active log. The
+writer checks the last byte of a nonempty log at startup even with age
+retention disabled. Append permission alone is insufficient.
+
+Each writer locks a persistent sibling named `audit.log.lock` while it
+checks size and age, rotates, prunes and appends. Leave the lock in
+place. Each writer waits up to 5 seconds for the lock.
+A CLI interrupt can end a wait sooner. An expired or
+interrupted wait fails the audit operation. Use a private directory, the
+same path and the same rotation settings for all writers. Avoid aliases,
+symlinks, network filesystems and concurrent writers from older versions.
+Sequence numbers are local to a process. Use session and call IDs to group
+records. For independent histories, give each client a private directory,
+for example `CYNATIVE_AUDIT_PATH=/home/me/.cynative/client-a/audit.log`.
+
+Leave the lock, timestamped backups and their compression files exclusively
+to the writer. Cynative refuses active log names ending in a dot, a space
+or `.lock`. It also reserves backup names such as
+`audit-2026-06-22T12-00-00.000.log` and the corresponding `.gz`,
+`.gz.part` and `.gz.job` names.
+
+**Before upgrading**, check for older logs that used these reserved names.
+For example, a log named `audit-2026-06-22T12-00-00.000.log.gz.part` beside
+the matching plain backup can be pruned with it, even with compression off.
+Preserve that directory and start the new writer in a fresh one before
+appending any records.
+
+An extensionless log such as `audit` and a log named `audit.gz` would use
+the same backup names. Cynative treats all case variants of this pair as
+conflicting. At startup they share a lock called `audit.lock.lock`.
+Pairs whose names have no equivalent ASCII lock name share
+`.unicode.lock.lock` in the same directory during startup. Each log
+keeps its own lock for appends and rotation.
+
+The writer has 5 seconds in total to acquire both locks. After probing
+the log, MCP checks its startup deadline before writing a one-byte mark
+on the log's own lock. This mark reserves the names across rotations.
+A failed or expired probe can leave an empty lock. A write that starts
+before the deadline can finish late and reserve the names even if
+startup fails. Leave both locks in place and reopen the same log or
+use a fresh private directory.
+
+An older writer can stop between rotation and creation of a new log.
+A plain backup such as `audit-2026-06-22T12-00-00.000` belongs to
+`audit`. A backup ending in `.gz.gz` belongs to `audit.gz`. Each writer
+can reopen its own history. A backup ending in a single `.gz` could
+belong to either log. Without a claim or active records to identify its
+owner, Cynative refuses both names and leaves that backup untouched.
+
+If logs conflict, stop all writers and preserve the entire original
+directory, including both histories, locks and unfinished backups.
+Configure **both writers** to use fresh, separate private directories,
+for example `client-a/audit.log` and `client-b/audit.log`. Moving just
+one writer can leave the other blocked by an existing claim. For a
+single log with a reserved name or ambiguous backups, preserve its
+directory and start a fresh one with a name such as `audit.log`.
+
+**Both the research CLI and MCP keep up to 10 backup generations per path
+on rotation.** A change from `audit.log` to `audit.LOG` keeps the same
+history on a case-insensitive filesystem. On a case-sensitive filesystem
+they are separate histories. Archive any older CLI history you need to
+keep beyond that count. Opening the log leaves the backups alone. The first
+append and each rotation also prune backups older than `audit.retention_days`.
+With age retention enabled, an unreadable first timestamp in a nonempty
+active file causes the next append to preserve the file as a backup.
+
+A short write or a stopped process can leave the last record unfinished.
+Before appending, each writer checks that a nonempty log ends in a newline.
+If the newline is missing, the writer rotates the whole file, including
+the unfinished bytes, and starts the new record in a fresh log. This also
+applies with age retention disabled. The backup can contain an incomplete
+last line and follows the usual compression and retention settings.
+Preserve a copy before investigating a failed write. If the final byte
+cannot be read or the file cannot be rotated, the writer fails the audit.
+
+Backup names use UTC with millisecond precision, in the format earlier
+releases recognize. Backups stay plain by default (`audit.compress: false`).
+When you enable compression, the writer creates a `.gz.part` file and a
+temporary `.gz.job` file beside the plain backup. It compresses outside the
+lock, then checks the files under the lock before publishing the gzip copy.
+The job file holds no audit data. It lets another writer signal that it
+is pruning that backup, even if the clock changes.
+
+A rotation, compression or pruning failure stops the writer. An interrupted
+or failed compression can leave temporary files. Leave them in place while
+writers are running. Retention treats the plain backup, gzip copy and
+temporary files as one generation. A partial or job file without a
+corresponding backup stays in place for manual recovery.
+
+**Before downgrading**, stop all writers. Older releases ignore `.gz.part`
+and `.gz.job` files. Check for a complete plain or gzip backup for each
+partial file. Remove redundant partial copies and job files according to
+your audit retention policy. If a complete backup is missing, secure the
+partial file for recovery under the same policy. Give each older writer a
+separate private audit directory.
+
+To disable recording, set `audit.enabled: false` in config or
 `CYNATIVE_AUDIT_ENABLED=false` in the environment.
 
 Clean stdin EOF or a handled interrupt or termination signal exits with
@@ -299,9 +436,15 @@ The server stops admitting calls, cancels the root context, waits for active
 and detached work, closes the audit sink, and gives the session close and
 then the stdout writer up to 250 ms each. A session that does not close in
 that time exits with status 1. Audit open and each append have 5-second
-deadlines. The audit closer waits up to 40 seconds for held records. The 50-second shutdown
-deadline starts at the trigger and runs independently of startup, blocked
-pipes, and cleanup. If an open audit sink has not finished closing when
+deadlines, including lock waits. A slow filesystem or another writer
+holding the lock can end the session. A filesystem operation already in
+progress can still finish after the deadline. An append can also reach the
+log before compression fails. Check the log and the target's state before
+retrying a call with side effects. Use separate private audit directories
+if one client's lock waits must never affect another. The audit closer
+waits up to 40 seconds for held records. The 50-second shutdown deadline
+starts at the trigger and runs independently of startup, blocked pipes and
+cleanup. If an open audit sink has not finished closing when
 the deadline expires, the server attempts to report `audit incomplete` on
 stderr. Any other expiry without an earlier failure reports
 `shutdown deadline exceeded`. Runtime crash output is discarded so a stalled

@@ -24,32 +24,12 @@ func parseXMLString(s string) (any, error) {
 	return map[string]any(m), nil
 }
 
-// normalizeJSON round-trips a value through JSON so JMESPath sees the canonical
-// JSON data model: sobek exports integral JS numbers as int64, but go-jmespath
-// type-asserts float64 in comparisons, so an un-normalized int64 silently breaks
-// numeric filters (e.g. comparing n against 30).
-func normalizeJSON(data any) (any, error) {
-	b, err := json.Marshal(data)
-	if err != nil {
+// jmesSearch decodes the bounded JSON representation. This gives go-jmespath
+// its expected float64 numbers, including for integral JavaScript values.
+func jmesSearch(data, expr string) (any, error) {
+	var norm any
+	if err := json.Unmarshal([]byte(data), &norm); err != nil {
 		return nil, fmt.Errorf("sandbox: normalize jmespath input: %w", err)
-	}
-
-	var v any
-	err = json.Unmarshal(b, &v)
-
-	// Re-decoding json.Marshal output cannot fail; err (always nil here) is
-	// returned without an `if` so the only reachable branch stays the marshal
-	// error above — keeping this helper 100%-coverable with no seam.
-	return v, err
-}
-
-// jmesSearch evaluates a JMESPath expression against data, normalizing data to
-// the canonical JSON model first. A no-match yields (nil, nil), which the caller
-// renders as JS null.
-func jmesSearch(data any, expr string) (any, error) {
-	norm, err := normalizeJSON(data)
-	if err != nil {
-		return nil, err
 	}
 
 	result, err := jmespath.Search(expr, norm)
@@ -82,12 +62,31 @@ func (s *Sandbox) xmlParse(call sobek.FunctionCall) sobek.Value {
 // npm jmespath package (data first). A missing expression, an unmarshalable data
 // value, or an invalid expression throws a JS exception.
 func (s *Sandbox) jmespathSearch(call sobek.FunctionCall) sobek.Value {
-	expr := call.Argument(1)
-	if sobek.IsUndefined(expr) || sobek.IsNull(expr) {
+	expr, ok := call.Argument(1).(sobek.String)
+	if !ok {
 		panic(s.vm.NewTypeError("jmespath.search: expected (data, expression) arguments"))
 	}
 
-	result, err := jmesSearch(call.Argument(0).Export(), expr.String())
+	if s.converting {
+		panic(s.hostError(errConversionReentry.Error()))
+	}
+
+	query := conversionSink{maxBytes: MaxArgumentBytes}
+	if !query.writeString(expr, true) {
+		panic(s.hostError(errConversionLimit.Error()))
+	}
+
+	data, err := s.convert(call.Argument(0), dataConversion, maxSearchBytes)
+	//nolint:errorlint // Only inspect host sentinels. Propagate a VM interrupt unchanged.
+	switch err {
+	case nil:
+	case errConversionLimit, errConversionFailed:
+		panic(s.hostError(err.Error()))
+	default:
+		panic(err)
+	}
+
+	result, err := jmesSearch(data, query.out.String())
 	if err != nil {
 		panic(s.vm.NewGoError(err))
 	}

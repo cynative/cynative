@@ -331,7 +331,7 @@ func collectResourceMethods(resources map[string]json.RawMessage, servicePath st
 // fetchedDoc is one directory item's REST-doc result, retained in directory order
 // so the multi-version service merge stays deterministic regardless of the order
 // the concurrent fetches complete in. A failed fetch (ok=false) — whether a
-// transient error or a permanent 404/410 — is skipped.
+// transient error or a permanent 404/410 — excludes the whole service.
 type fetchedDoc struct {
 	name string
 	doc  restDoc
@@ -367,7 +367,7 @@ func fetchCatalog(ctx context.Context, cfg CatalogConfig) (DiscoveryData, error)
 
 // fetchAllDocs reserves a slot before launching each document fetch and joins
 // the workers before returning the results in directory order. Each worker
-// writes only its own slot. A failed document is skipped during assembly.
+// writes only its own slot. Assembly checks every version before merging.
 func fetchAllDocs(ctx context.Context, cfg CatalogConfig, items []directoryItem) []fetchedDoc {
 	results := make([]fetchedDoc, len(items))
 	var group errgroup.Group
@@ -384,17 +384,44 @@ func fetchAllDocs(ctx context.Context, cfg CatalogConfig, items []directoryItem)
 	return results
 }
 
-// assembleCatalog merges fetched Discovery docs into DiscoveryData in input
-// (directory) order: skips !ok docs, applies serviceShortName + serviceDocFrom,
-// and merges multi-version collisions via mergeServiceDocs. Returns
-// ErrCatalogUnavailable("empty directory") on zero services.
+// incompleteServices excludes all versions of an API with a missing
+// document. Treat directory names and root-host names as aliases. A directory
+// name can span two roots, and two directory names can share a root. Follow
+// both directions so the answer never depends on directory order.
+func incompleteServices(docs []fetchedDoc) map[string]bool {
+	aliases := make(map[string][]string)
+	var missing []string
+	for _, r := range docs {
+		if !r.ok {
+			missing = append(missing, r.name)
+			continue
+		}
+		if svc := serviceShortName(r.doc.RootURL, r.name); svc != r.name {
+			aliases[r.name] = append(aliases[r.name], svc)
+			aliases[svc] = append(aliases[svc], r.name)
+		}
+	}
+	blocked := make(map[string]bool)
+	for i := 0; i < len(missing); i++ {
+		name := missing[i]
+		if !blocked[name] {
+			blocked[name] = true
+			missing = append(missing, aliases[name]...)
+		}
+	}
+	return blocked
+}
+
+// assembleCatalog merges complete services in directory order. Matching only a
+// subset of a service's routes can change which permission a request needs.
 func assembleCatalog(docs []fetchedDoc) (DiscoveryData, error) {
 	out := DiscoveryData{Services: map[string]ServiceDoc{}}
-	for _, r := range docs { // directory order → deterministic multi-version merge.
-		if !r.ok {
-			continue // an unreachable or permanently-gone doc is skipped.
-		}
+	blocked := incompleteServices(docs)
+	for _, r := range docs {
 		svc := serviceShortName(r.doc.RootURL, r.name)
+		if !r.ok || blocked[svc] {
+			continue
+		}
 		sd := serviceDocFrom(r.doc)
 		if existing, ok := out.Services[svc]; ok {
 			out.Services[svc] = mergeServiceDocs(existing, sd)

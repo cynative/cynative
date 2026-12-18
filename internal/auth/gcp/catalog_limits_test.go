@@ -290,7 +290,8 @@ func testCatalogDocumentOverflow(t *testing.T) {
 	t.Parallel()
 
 	const storageDocURL = "https://discovery.example/storage"
-	directory := discoveryDirectory(computeDocURL, storageDocURL)
+	directory := `{"items":[{"name":"compute","discoveryRestUrl":"` + computeDocURL +
+		`"},{"name":"storage","discoveryRestUrl":"` + storageDocURL + `"}]}`
 	oversized := strings.ReplaceAll(computeDoc, "compute", "storage") + " "
 	var sends atomic.Int32
 	cfg := gcp.CatalogConfig{

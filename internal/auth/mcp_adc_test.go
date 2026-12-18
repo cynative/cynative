@@ -558,15 +558,21 @@ func testMCPExecutableADC(t *testing.T) {
 func testCachedADC(t *testing.T) {
 	gate := workgate.New(t.Context(), workgate.Config{WireBurst: 3, WireRate: 0.001})
 	var sends int
-	e := adcFixtureWithGate(auth.NoProxy(), gate, nil, func(string) ([]byte, error) {
-		return []byte(adcJSON("cached")), nil
-	}, func(req *http.Request) (*http.Response, error) {
-		sends++
-		if req.URL.Host != "oauth.test" || req.Method != http.MethodPost {
-			t.Errorf("unexpected refresh %s %s", req.Method, req.URL)
-		}
-		return adcOAuthReply(), nil
-	})
+	e := adcFixtureWithGate(
+		auth.NoProxy(),
+		gate,
+		map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": adcExplicitPath},
+		func(string) ([]byte, error) {
+			return []byte(adcJSON("cached")), nil
+		},
+		func(req *http.Request) (*http.Response, error) {
+			sends++
+			if req.URL.Host != "oauth.test" || req.Method != http.MethodPost {
+				t.Errorf("unexpected refresh %s %s", req.Method, req.URL)
+			}
+			return adcOAuthReply(), nil
+		},
+	)
 	creds, findErr := auth.FindGCPADCForTest(t.Context(), e)
 	if findErr != nil {
 		t.Fatal(findErr)
@@ -602,13 +608,19 @@ func testOpaqueADC(t *testing.T) {
 	started, finish := make(chan struct{}), make(chan struct{})
 	finishToken := sync.OnceFunc(func() { close(finish) })
 	defer finishToken()
-	e := adcFixtureWithGate(auth.NoProxy(), gate, nil, func(string) ([]byte, error) {
-		return []byte(adcJSON("opaque")), nil
-	}, func(*http.Request) (*http.Response, error) {
-		close(started)
-		<-finish
-		return nil, errADCWire
-	})
+	e := adcFixtureWithGate(
+		auth.NoProxy(),
+		gate,
+		map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": adcExplicitPath},
+		func(string) ([]byte, error) {
+			return []byte(adcJSON("opaque")), nil
+		},
+		func(*http.Request) (*http.Response, error) {
+			close(started)
+			<-finish
+			return nil, errADCWire
+		},
+	)
 	creds, findErr := auth.FindGCPADCForTest(t.Context(), e)
 	if findErr != nil {
 		t.Fatal(findErr)

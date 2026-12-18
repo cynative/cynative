@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"io"
 	"testing"
 )
 
@@ -41,35 +42,6 @@ func TestParseXMLString_Malformed(t *testing.T) {
 	}
 }
 
-func TestNormalizeJSON_IntToFloat(t *testing.T) {
-	t.Parallel()
-
-	got, err := normalizeJSON(map[string]any{"n": int64(5)})
-	if err != nil {
-		t.Fatalf("normalizeJSON: %v", err)
-	}
-
-	m, ok := got.(map[string]any)
-	if !ok {
-		t.Fatalf("got %T, want map[string]any", got)
-	}
-
-	if _, isFloat := m["n"].(float64); !isFloat {
-		t.Errorf("n is %T, want float64 (canonical JSON number)", m["n"])
-	}
-}
-
-func TestNormalizeJSON_MarshalError(t *testing.T) {
-	t.Parallel()
-
-	cyclic := map[string]any{}
-	cyclic["self"] = cyclic
-
-	if _, err := normalizeJSON(cyclic); err == nil {
-		t.Fatal("expected a marshal error for a cyclic value, got nil")
-	}
-}
-
 func TestJmesSearch(t *testing.T) {
 	t.Parallel()
 
@@ -103,7 +75,7 @@ func TestJmesSearch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := jmesSearch(tt.data, tt.expr)
+			got, err := jmesSearch(mustJSONNatives(t, tt.data), tt.expr)
 			if err != nil {
 				t.Fatalf("jmesSearch: %v", err)
 			}
@@ -118,7 +90,7 @@ func TestJmesSearch(t *testing.T) {
 func TestJmesSearch_InvalidExpression(t *testing.T) {
 	t.Parallel()
 
-	if _, err := jmesSearch(map[string]any{"a": int64(1)}, "[0"); err == nil {
+	if _, err := jmesSearch(`{"a":1}`, "[0"); err == nil {
 		t.Fatal("expected an error for an invalid JMESPath expression, got nil")
 	}
 }
@@ -126,10 +98,7 @@ func TestJmesSearch_InvalidExpression(t *testing.T) {
 func TestJmesSearch_NormalizeError(t *testing.T) {
 	t.Parallel()
 
-	cyclic := map[string]any{}
-	cyclic["self"] = cyclic
-
-	if _, err := jmesSearch(cyclic, "self"); err == nil {
+	if _, err := jmesSearch(`{"incomplete":`, "self"); err == nil {
 		t.Fatal("expected a normalization error for a cyclic value, got nil")
 	}
 }
@@ -143,4 +112,24 @@ func mustJSONNatives(t *testing.T, v any) string {
 	}
 
 	return string(b)
+}
+
+type stalledReader struct{ calls int }
+
+func (r *stalledReader) ReadRune() (rune, int, error) {
+	r.calls++
+	if r.calls > 1 {
+		return 0, 0, io.EOF
+	}
+	return 0, 0, io.ErrUnexpectedEOF
+}
+
+func TestWriteRunes_StopsOnReaderError(t *testing.T) {
+	t.Parallel()
+
+	var r stalledReader
+	sink := conversionSink{maxBytes: 64}
+	if sink.writeRunes(&r, true) || r.calls != 1 || sink.out.Len() != 0 {
+		t.Fatalf("reader called %d times, output %q", r.calls, sink.out.String())
+	}
 }

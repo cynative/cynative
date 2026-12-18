@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -118,10 +119,8 @@ func boundedIdentity(
 func awaitStartupProbe[T any](
 	ctx context.Context, gate *workgate.Gate, probe func(context.Context) T,
 ) (T, error) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := workgate.LinkedContext(ctx, gate.Root(), 0)
 	defer cancel()
-	stop := context.AfterFunc(gate.Root(), cancel)
-	defer stop()
 
 	done := make(chan T, 1)
 	var zero T
@@ -187,7 +186,7 @@ func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connec
 		explicit := awsExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir, d.awsDefaultProfileCreds)
 
 		return skipOutcome(awsProviderName, explicit, verbose,
-			escalateForTransient(policy, cmpErr(loadErr, credErr)), msg)
+			escalateForTransient(policy, cmp.Or(loadErr, credErr)), msg)
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
@@ -252,7 +251,7 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 
 		probeErr = retryProbe(func() error { return d.probeGCP(pctx) })
 	}
-	if errors.Is(cmpErr(findErr, probeErr), ErrMCPCredentialHelper) {
+	if errors.Is(cmp.Or(findErr, probeErr), ErrMCPCredentialHelper) {
 		return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
 	}
 
@@ -260,7 +259,7 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
 
 		return skipOutcome(gcpProviderName, explicit, verbose,
-			escalateForTransient(emitWhenExplicitOrVerbose, cmpErr(findErr, probeErr)), msg)
+			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(findErr, probeErr)), msg)
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
@@ -316,7 +315,7 @@ func (d *registrationDeps) registerAzure(ctx context.Context, verbose bool) conn
 		explicit := azureExplicitlyConfigured(d.lookupEnv)
 
 		return skipOutcome(azureProviderName, explicit, verbose,
-			escalateForTransient(emitWhenExplicitOrVerbose, cmpErr(chainErr, probeErr)), msg)
+			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(chainErr, probeErr)), msg)
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)

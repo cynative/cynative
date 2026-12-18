@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/schema"
+	"github.com/cynative/cynative/internal/scriptworker"
 	"github.com/cynative/cynative/internal/toolcall"
 	"github.com/cynative/cynative/internal/tools"
 )
@@ -128,22 +130,12 @@ func TestMCP_ToolArgumentContract(t *testing.T) {
 		{"Code empty", code, `{"code":""}`, false},
 		{"Code whitespace", code, `{"code":" \r\t\n\u2003"}`, false},
 		{"Code extra", code, `{"code":"1","other":true}`, false},
-		{"Code valid", code, `{"code":"console.log('ok')","timeout_seconds":10.0e-1}`, true},
+		{"Code valid", code, `{"code":"console.log('ok')","timeout_seconds":100.0e-1}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if err := schema.ValidateArguments(tt.args, tt.tool.Info().Params); (err == nil) != tt.ok {
-				t.Errorf("advertised schema validation = %v, want accepted = %t", err, tt.ok)
-			}
-			out, err := tt.tool.Run(t.Context(), tt.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rejected := strings.Contains(out, "invalid arguments") ||
-				strings.Contains(out, "failed to parse"); rejected == tt.ok {
-				t.Errorf("parser output = %q, want accepted = %t", out, tt.ok)
-			}
+			checkToolArguments(t, tt.tool, tt.args, tt.ok)
 		})
 	}
 
@@ -165,6 +157,27 @@ func TestMCP_ToolArgumentContract(t *testing.T) {
 	}
 	if !strings.Contains(desc, "is returned; a tool result") || strings.Contains(desc, "substrings cut from JSON") {
 		t.Errorf("MCP description must omit the CLI logging rule: %s", desc)
+	}
+}
+
+func checkToolArguments(t *testing.T, tool schema.InvokableTool, args string, accepted bool) {
+	t.Helper()
+
+	if err := schema.ValidateArguments(args, tool.Info().Params); (err == nil) != accepted {
+		t.Errorf("advertised schema validation = %v, want accepted = %t", err, accepted)
+	}
+	ctx, failures := audit.WithFailure(t.Context())
+	ctx, result := audit.WithResult(ctx)
+	out, err := tool.Run(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !accepted && (failures.Count() != 1 || result.Facts().Reason != audit.ReasonRefused) {
+		t.Errorf("invalid arguments recorded %d failures, facts = %+v", failures.Count(), result.Facts())
+	}
+	if rejected := strings.Contains(out, "invalid arguments") ||
+		strings.Contains(out, "failed to parse"); rejected == accepted {
+		t.Errorf("parser output = %q, want accepted = %t", out, accepted)
 	}
 }
 
@@ -276,4 +289,50 @@ func TestMCP_ValidatedArgumentsReachLookupAndAuditUnchanged(t *testing.T) {
 	if outcome.Decision != audit.DecisionUnprompted || !strings.Contains(outcome.Result, "fixture selector failed") {
 		t.Errorf("targeted lookup outcome = %+v", outcome)
 	}
+}
+
+func TestMCP_ScriptDeadline(t *testing.T) {
+	t.Parallel()
+
+	code := newMCPCodeTool(t, nil, nil, redact.NewMCP(auth.IsSignedRedirectHost))
+	ctx, failures := audit.WithFailure(t.Context())
+	ctx, result := audit.WithResult(ctx)
+	out, err := code.Run(ctx, `{"code":"while (true) {}","timeout_seconds":1}`)
+	if err != nil || out != "[execution timed out after 1s]" || result.Facts().Reason != audit.ReasonTimeout ||
+		!failures.ScriptIncomplete() || !failures.Failed() {
+		t.Fatalf("deadline = %q %v, facts = %+v", out, err, result.Facts())
+	}
+	if got, runErr := code.Run(t.Context(), `{"code":"console.log(42)"}`); runErr != nil || got != "42\n" {
+		t.Fatalf("next script failed: %q %v", got, runErr)
+	}
+}
+
+func TestMCP_WorkerPreservesAuditScope(t *testing.T) {
+	t.Parallel()
+
+	sink := &refSink{}
+	code := newMCPCodeTool(t, []schema.InvokableTool{mcpProgressTool{}}, sink, redact.NewMCP(auth.IsSignedRedirectHost))
+	out := invokeMCPTool(t, sink, code, `{"code":"console.log(await http_request({}))"}`)
+	if out.Progress != 1 || out.Outcome != audit.OutcomeOK || !strings.Contains(out.Result, "read") ||
+		len(sink.recs) != 4 {
+		t.Fatalf("worker outcome = %+v, audit = %+v", out, sink.recs)
+	}
+	assertMCPChildPair(t, sink.recs[1:3], "http_request", audit.ViaCodeExecution, "delegated")
+}
+
+// TestMain routes re-exec of the test binary to the same private protocol.
+// The built binary tests exercise the OS limits without the race runtime's
+// address space reservations.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == scriptworker.Command {
+		if err := scriptworker.Serve(
+			os.Stdin,
+			os.Stdout,
+			redact.NewMCP(auth.IsSignedRedirectHost).RedactUnit,
+		); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
 }

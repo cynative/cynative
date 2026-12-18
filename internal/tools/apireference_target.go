@@ -112,13 +112,8 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 	}
 	args := m.arguments(r)
 	scope, _ := audit.ScopeFrom(ctx)
-	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
-		SessionID: scope.SessionID, RunID: scope.RunID, CallID: m.tool.newID(), ParentCallID: scope.CallID,
-		Depth: scope.Depth, Origin: scope.Origin, Phase: audit.PhaseAttempt,
-		Via: audit.ViaAPIReference, Tool: audit.ToolLookupRead,
-		Arguments: audit.RawArgs(args),
-	}
-	if err := m.log(rec); err != nil {
+	rec := scope.ChildAttempt(m.tool.newID(), audit.ViaAPIReference, audit.ToolLookupRead, audit.RawArgs(args))
+	if err := m.fatal.LogChild(m.tool.sink, rec); err != nil {
 		return auth.MetadataResponse{}, err
 	}
 	// The read's failures and progress are its own: the lookup marks the call once, by its outcome.
@@ -133,7 +128,7 @@ func (m *metadataReader) Read(ctx context.Context, r auth.MetadataRead) (auth.Me
 		rec.Facts.Status, rec.Facts.ResponseBytes, rec.Facts.Truncated = resp.Status, len(resp.Body), resp.Truncated
 	}
 	rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, err)
-	if lerr := m.log(rec); lerr != nil {
+	if lerr := m.fatal.LogChild(m.tool.sink, rec); lerr != nil {
 		return auth.MetadataResponse{}, lerr
 	}
 	if err != nil {
@@ -188,22 +183,6 @@ func (m *metadataReader) arguments(r auth.MetadataRead) string {
 	return string(fixed[:len(fixed)-1]) + "," + string(name) + ":" + string(block) + "}"
 }
 
-// log writes one child record when audit is enabled, latching a failed write.
-func (m *metadataReader) log(rec audit.Record) error { return m.tool.logChild(m.fatal, rec) }
-
-// logChild writes one of a lookup's child records when audit is enabled, latching a failed write on fatal.
-func (t *apiReferenceTool) logChild(fatal *audit.Fatal, rec audit.Record) error {
-	if t.sink == nil {
-		return nil
-	}
-	if err := t.sink.Log(rec); err != nil {
-		fatal.Set(err)
-		return err
-	}
-
-	return nil
-}
-
 // bootstrapOK is a bootstrap result record's result when the call succeeded.
 const bootstrapOK = "ok"
 
@@ -232,7 +211,7 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 	}
 	// The result record can be written after the lookup returns, so the call holds the log open until it is. A log
 	// that is closing refuses the hold, and the call is never sent.
-	release, err := hold(b.tool.sink)
+	release, err := audit.Hold(b.tool.sink)
 	if err != nil {
 		b.fatal.Set(err)
 
@@ -240,12 +219,8 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 	}
 	// bootstrapArgs is three strings, so json.Marshal cannot fail on it.
 	args, _ := json.Marshal(bootstrapArgs{Connector: connector, Call: call, Target: target})
-	rec := audit.Record{ //nolint:exhaustruct // an attempt carries no decision, outcome or result.
-		SessionID: b.scope.SessionID, RunID: b.scope.RunID, CallID: b.tool.newID(), ParentCallID: b.scope.CallID,
-		Depth: b.scope.Depth, Origin: b.scope.Origin, Phase: audit.PhaseAttempt, Via: audit.ViaAPIReference,
-		Tool: audit.ToolLookupBootstrap, Arguments: args,
-	}
-	if err = b.tool.logChild(b.fatal, rec); err != nil {
+	rec := b.scope.ChildAttempt(b.tool.newID(), audit.ViaAPIReference, audit.ToolLookupBootstrap, args)
+	if err = b.fatal.LogChild(b.tool.sink, rec); err != nil {
 		release()
 
 		return nil, err
@@ -260,19 +235,9 @@ func (b *bootstrapRecorder) Begin(connector, call, target string) (func(error), 
 			rec.Result = apiref.Truncate(b.tool.egress.ScrubError(callErr).Error(), apiref.MaxReason)
 		}
 		rec.Facts.Reason = rec.Facts.ReasonCode(rec.Outcome, callErr)
-		// Nothing waits on this error: logChild latched it on fatal, and the Logger keeps it for the closer.
-		_ = b.tool.logChild(b.fatal, rec)
+		// Both the outer tool and the logger retain a late failure.
+		_ = b.fatal.LogChild(b.tool.sink, rec)
 	}, nil
-}
-
-// hold takes a hold on sink when it can wait for a late record at close (audit.Holder), and returns its release;
-// any other sink, nil included, holds nothing.
-func hold(sink audit.Sink) (func(), error) {
-	if h, ok := sink.(audit.Holder); ok {
-		return h.Hold()
-	}
-
-	return func() {}, nil
 }
 
 // readOutcome classifies a read for its result record: ok below 400, error at 400 or more or on a transport

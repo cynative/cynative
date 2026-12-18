@@ -2,6 +2,7 @@
 package toolcall
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,11 +51,7 @@ func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
 		return "", Outcome{}, stop
 	}
 
-	rec := audit.Record{
-		SessionID: in.Scope.SessionID, RunID: in.Scope.RunID, CallID: in.Scope.CallID, Depth: in.Scope.Depth,
-		Origin: in.Scope.Origin, Phase: audit.PhaseAttempt, Tool: in.Name,
-		Arguments: audit.RawArgs(in.Args),
-	}
+	rec := in.Scope.Attempt(in.Name, audit.RawArgs(in.Args))
 	if in.Delegated {
 		rec.AdmissionContext = ctx
 	}
@@ -81,9 +78,7 @@ func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
 		return "", Outcome{}, err
 	}
 	// A stop during the result append also suppresses the reply.
-	if latest := in.stop(ctx); latest != nil {
-		stop = latest
-	}
+	stop = cmp.Or(in.stop(ctx), stop)
 	if errors.Is(stop, audit.ErrLog) {
 		return "", Outcome{}, stop
 	}
@@ -110,7 +105,10 @@ func (in Invocation) runAdmitted(ctx context.Context) (Outcome, bool, error) {
 	}
 
 	switch {
-	case errors.Is(stop, context.Canceled), errors.Is(stop, context.DeadlineExceeded):
+	case errors.Is(stop, context.DeadlineExceeded):
+		outcome.Outcome = audit.OutcomeError
+		outcome.Facts.Reason = audit.ReasonTimeout
+	case errors.Is(stop, context.Canceled):
 		outcome.Outcome = audit.OutcomeCancelled
 	case stop != nil:
 		outcome.Outcome = audit.OutcomeError
@@ -234,13 +232,10 @@ func (in Invocation) stop(ctx context.Context) error {
 	if !in.Delegated {
 		return nil
 	}
-	if in.StopReason != nil {
-		if err := in.StopReason(); err != nil {
-			return err
-		}
+	if in.StopReason == nil {
+		return ctx.Err()
 	}
-
-	return ctx.Err()
+	return cmp.Or(in.StopReason(), ctx.Err())
 }
 
 func (in Invocation) log(rec audit.Record) error {

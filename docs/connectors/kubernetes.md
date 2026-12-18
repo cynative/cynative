@@ -15,6 +15,7 @@ The model is built for read-oriented Kubernetes API research. Every model-author
 | Host pinning | ✓ host and port (cloud-API endpoint, or kubeconfig server for self-managed) |
 | Dial-time IP authorization | ✓ (EKS/AKS pin to the resolved endpoint IP set; GKE requires an IP-literal endpoint and fails closed on DNS-based endpoints; self-managed pins exact IP / resolved set and allows RFC1918) |
 | Model-supplied-credential rejection | ✓ |
+| Kubernetes impersonation headers | The gate rejects all `Impersonate-*` headers, regardless of case, on `kubernetes`, `eks`, `gke` and `aks`. |
 | Response redaction | ✓ |
 
 ## Cluster targeting

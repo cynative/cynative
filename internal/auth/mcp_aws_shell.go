@@ -9,9 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"io"
 	"math/big"
-	"os"
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -24,13 +22,9 @@ func defaultAWSConfigSources() awsConfigSources {
 		profile:       loadAWSSharedProfile,
 		load:          awsconfig.LoadDefaultConfig,
 		newIMDS:       imds.NewFromConfig,
-		openCA:        openMCPAWSCA,
+		openCA:        regularCredentialFile,
 		placeholderCA: throwawayAWSCA,
 	}
-}
-
-func openMCPAWSCA(path string) (io.ReadCloser, error) {
-	return os.Open(path)
 }
 
 // throwawayAWSCA mints a short-lived self-signed CA whose key is discarded.

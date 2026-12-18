@@ -16,14 +16,13 @@ import (
 
 // NewCodeExecutionToolWithOpts exposes the variadic-options constructor for
 // package-internal tests that need to inject seams (sandbox factory, ID func).
-// It forwards a nil sink so all 10 existing callers compile unchanged.
 func NewCodeExecutionToolWithOpts(
 	inner []schema.InvokableTool,
 	verbose io.Writer,
 	maxConcurrency int,
 	opts ...codeExecOption,
 ) (schema.InvokableTool, error) {
-	return newCodeExecutionToolWithOpts(inner, verbose, maxConcurrency, nil, opts...)
+	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, nil, SurfaceCLI, nil, opts...)
 }
 
 // NewCodeExecutionToolWithSink exposes the constructor with an explicit audit
@@ -35,7 +34,7 @@ func NewCodeExecutionToolWithSink(
 	sink audit.Sink,
 	opts ...codeExecOption,
 ) (schema.InvokableTool, error) {
-	return newCodeExecutionToolWithOpts(inner, verbose, maxConcurrency, sink, opts...)
+	return newCodeExecutionToolFor(inner, verbose, maxConcurrency, sink, SurfaceCLI, nil, opts...)
 }
 
 // CodeRunner re-exports the unexported codeRunner interface for tests.
@@ -66,7 +65,7 @@ type ReadExecutor = readExecutor
 func NewAPIReferenceToolWithOpts(
 	providers []auth.Provider, egress *auth.Egress, sink audit.Sink, opts ...apiReferenceOption,
 ) schema.InvokableTool {
-	return newAPIReferenceTool(providers, egress, sink, opts...)
+	return newAPIReferenceToolFor(providers, egress, sink, SurfaceCLI, nil, opts...)
 }
 
 // WithReferenceExecutor replaces the targeted reader's transport.Client.ExecuteStructured.

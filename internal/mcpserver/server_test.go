@@ -623,3 +623,76 @@ func TestMCP_ConnectCleanStops(t *testing.T) {
 		})
 	}
 }
+
+func TestMCP_UnexpectedAuditFailureStopsSession(t *testing.T) {
+	t.Parallel()
+
+	var server *mcpserver.Server
+	stops := make(chan error, 2)
+	cfg := configFor(t, fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) {
+		return "ok", nil
+	}})
+	cfg.Sink = auditFunc(func(rec audit.Record) error {
+		if rec.Phase == audit.PhaseResult {
+			return io.ErrShortWrite
+		}
+		return nil
+	})
+	cfg.OnStop = func(err error) {
+		server.StopAdmission()
+		stops <- err
+	}
+	server = mcpserver.New(cfg)
+	p := connect(t, server, nil)
+	for _, id := range []string{"initial", "retry"} {
+		p.tool(t, id, httpToolName, "{}")
+		requireRPCError(t, p.response(t, id), -32003, "cynative mcp: audit failed")
+	}
+	if len(stops) != 1 || !errors.Is(<-stops, audit.ErrLog) {
+		t.Fatal("expected one fixed audit stop")
+	}
+}
+
+func TestMCP_ConcurrentCallsAndDrain(t *testing.T) {
+	t.Parallel()
+
+	const limit = 2
+	start := make(chan struct{}, limit)
+	first, second := make(chan struct{}), make(chan struct{})
+	cfg := configFor(t, fixtureTool{name: httpToolName, run: func(ctx context.Context, args string) (string, error) {
+		unblock := first
+		if strings.Contains(args, "second") {
+			unblock = second
+		}
+		start <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-unblock:
+			return "ok", nil
+		}
+	}})
+	cfg.MaxActive = limit
+	server := mcpserver.New(cfg)
+	p := connect(t, server, nil)
+	p.tool(t, "first", httpToolName, "{}")
+	p.tool(t, "second", httpToolName, `{"value":"second"}`)
+	p.await(t, start)
+	p.await(t, start)
+	p.tool(t, "third", httpToolName, "{}")
+	requireReply(t, p.response(t, "third"), mcpserver.BusyText, true)
+	close(first)
+	requireReply(t, p.response(t, "first"), "<tool_output tool=\"http_request\">\nok\n</tool_output>", false)
+
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(server.Wait(expired), context.Canceled) {
+		t.Fatal("drain finished with the second tool still running")
+	}
+	close(second)
+	requireReply(t, p.response(t, "second"), "<tool_output tool=\"http_request\">\nok\n</tool_output>", false)
+	server.StopAdmission()
+	if err := server.Wait(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+}

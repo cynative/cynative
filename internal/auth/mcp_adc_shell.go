@@ -9,14 +9,12 @@ import (
 
 	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2/google"
-
-	"github.com/cynative/cynative/internal/auth/cloudauth"
 )
 
 func defaultADCInputs() adcInputs {
 	return adcInputs{
 		lookup:    os.LookupEnv,
-		readFile:  readMCPADCFile,
+		readFile:  readRegularCredentialFile,
 		homeDir:   adcUnixHome,
 		goos:      runtime.GOOS,
 		transport: func(tr http.RoundTripper) http.RoundTripper { return tr },
@@ -32,16 +30,6 @@ func adcUnixHome() string {
 	}
 
 	return ""
-}
-
-func readMCPADCFile(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // The operator alone selects the ADC file path.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	return cloudauth.ReadBounded(f, mcpADCFileBytes)
 }
 
 func (e *Egress) findCLIADC(ctx context.Context, scopes ...string) (*google.Credentials, error) {

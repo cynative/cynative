@@ -50,14 +50,14 @@ func testOpaqueGitHub(t *testing.T) {
 	finishHelper := sync.OnceFunc(func() { close(finish) })
 	defer finishHelper()
 
-	absent := func(string) (string, string) { return "", "" }
+	absent := func(string) string { return "" }
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := auth.GithubCredentialForTest(caller, gate, absent, func(string) (string, string) {
+		_, _, err := auth.GithubCredentialForTest(caller, gate, absent, func(context.Context, string) (string, error) {
 			close(started)
 			<-finish
 
-			return "fixture", ""
+			return "fixture", nil
 		})
 		done <- err
 	}()
@@ -76,11 +76,19 @@ func testOpaqueGitHub(t *testing.T) {
 	waitForRetainedWork(t, gate)
 	gate.Close(workgate.ErrAuditFailure)
 
-	if _, _, err := auth.GithubCredentialForTest(t.Context(), gate, absent, func(string) (string, string) {
-		t.Error("closed gate launched gh")
+	if _, _, err := auth.GithubCredentialForTest(
+		t.Context(),
+		gate,
+		absent,
+		func(context.Context, string) (string, error) {
+			t.Error("closed gate launched gh")
 
-		return "", ""
-	}); !errors.Is(err, workgate.ErrAuditFailure) {
+			return "", nil
+		},
+	); !errors.Is(
+		err,
+		workgate.ErrAuditFailure,
+	) {
 		t.Fatalf("closed gh returned %v", err)
 	}
 	finishHelper()
@@ -98,25 +106,31 @@ func testGitHubStaticCredential(t *testing.T) {
 	}
 	defer release()
 
-	static := func(string) (string, string) { return fixture, "" }
-	unexpected := func(string) (string, string) {
+	static := func(string) string { return fixture }
+	unexpected := func(context.Context, string) (string, error) {
 		t.Error("unexpected credential lookup")
 
-		return "", ""
+		return "", nil
 	}
 	if token, present, err := auth.GithubCredentialForTest(t.Context(), gate, static, unexpected); token != fixture ||
 		!present || err != nil {
 		t.Fatalf("static token available=%v, err=%v", present, err)
 	}
-	if token, present, err := auth.GithubCredentialForTest(t.Context(), nil, unexpected, static); token != fixture ||
-		!present || err != nil {
+	if token, present, err := auth.GithubCredentialForTest(
+		t.Context(),
+		nil,
+		func(string) string { t.Error("CLI called static lookup"); return "" },
+		func(context.Context, string) (string, error) { return fixture, nil },
+	); token != fixture ||
+		!present ||
+		err != nil {
 		t.Fatalf("CLI token available=%v, err=%v", present, err)
 	}
 
 	// A detached worker that could start still needs to win its commit point.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	absent := func(string) (string, string) { return "", "" }
+	absent := func(string) string { return "" }
 	if _, _, err := auth.GithubCredentialForTest(
 		ctx,
 		gate,

@@ -31,6 +31,7 @@ const (
 	ReasonHTTPError        Reason = "http_error"
 	ReasonTransportError   Reason = "transport_error"
 	ReasonCancelled        Reason = "cancelled"
+	ReasonTimeout          Reason = "timeout"
 	ReasonScriptError      Reason = "script_error"
 	ReasonScriptIncomplete Reason = "script_incomplete"
 	ReasonAuditError       Reason = "audit_error"
@@ -77,12 +78,14 @@ func (f ResultFacts) ReasonCode(outcome string, err error) Reason {
 	switch {
 	case errors.Is(err, ErrLog):
 		return ReasonAuditError
-	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded):
+		return ReasonTimeout
+	case outcome == OutcomeCancelled, errors.Is(err, context.Canceled):
 		return ReasonCancelled
 	}
 	switch f.Reason {
 	case ReasonOK, ReasonGateDenied, ReasonRefused, ReasonHTTPError, ReasonTransportError,
-		ReasonCancelled, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
+		ReasonCancelled, ReasonTimeout, ReasonScriptError, ReasonScriptIncomplete, ReasonAuditError, ReasonError:
 		return f.Reason
 	}
 	switch {
@@ -292,6 +295,19 @@ func FatalFrom(ctx context.Context) (*Fatal, bool) {
 	return f, ok
 }
 
+// LogChild records one phase and latches a write failure on the outer tool.
+// An absent latch still leaves the error visible to the caller.
+func (f *Fatal) LogChild(sink Sink, rec Record) error {
+	if sink == nil {
+		return nil
+	}
+	err := sink.Log(rec)
+	if err != nil && f != nil {
+		f.Set(err)
+	}
+	return err
+}
+
 // Set latches err the first time it is called with a non-nil error.
 func (f *Fatal) Set(err error) {
 	f.mu.Lock()
@@ -301,8 +317,11 @@ func (f *Fatal) Set(err error) {
 	}
 }
 
-// Err returns the latched error, or nil.
+// Err returns the latched error, or nil when no latch or failure is present.
 func (f *Fatal) Err() error {
+	if f == nil {
+		return nil
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -370,6 +389,15 @@ func (f *Failure) Count() int { return int(f.count.Load()) }
 // Progress returns how many useful (sub-4xx) outcomes the call (or its inner sandbox
 // calls) recorded — used to keep a mixed-success fan-out off the no-progress halt.
 func (f *Failure) Progress() int { return int(f.progress.Load()) }
+
+// Propagate adds a completed child call's tallies to its parent. Each child
+// retains its own outcome even when several finish concurrently.
+func (f *Failure) Propagate(parent context.Context) {
+	if outer, ok := FailureFrom(parent); ok {
+		outer.count.Add(f.count.Load())
+		outer.progress.Add(f.progress.Load())
+	}
+}
 
 // Route values recorded on an http_request result: the route transport.do
 // selected for the request, recorded whether or not the connection then
