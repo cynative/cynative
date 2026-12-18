@@ -86,14 +86,18 @@ func (p *Provider) AuthorizeAction(ctx context.Context, v authreq.View, args aut
 		return err
 	}
 
-	classifyFn := Classify
+	readings := v.PathReadings
 	if service == storageService {
 		// Storage's JSON API routes the path as sent: GET .../o/x%2Facl reads the object x/acl on its own
 		// endpoints and on www.googleapis.com, so the decoded reading names an operation it never runs.
-		classifyFn = ClassifyAsSent
+		readings = v.WireReadings
 	}
 
-	methodID, err := classifyFn(idx, v)
+	matches := matchingMethods(idx, v, readings())
+	for _, id := range matches {
+		authreq.RecordOperation(ctx, id)
+	}
+	methodID, err := selectMethod(v, matches)
 	if err != nil {
 		// Classify has no service context; the hint needs it to find the service's methods.
 		if um, ok := errors.AsType[*authreq.UnmatchedRequestError](err); ok {

@@ -106,6 +106,7 @@ func (g *k8sGate[A]) authorizeAction(ctx context.Context, v authreq.View, args *
 	query, _ := url.ParseQuery(v.RawQuery)
 
 	ri := k8sauthz.Classify(v.Method, v.Path, query)
+	authreq.RecordOperation(ctx, vp.Operation(ri))
 
 	if authErr := k8sauthz.Authorize(ri, vp); authErr != nil {
 		return fmt.Errorf("cluster_role=%q: %w", g.clusterRole, authErr)

@@ -39,30 +39,26 @@ func Authorize(ri RequestInfo, vp *ViewPolicy) error {
 		return nil
 	}
 
-	target := ri.Resource
-	if ri.Subresource != "" {
-		target += "/" + ri.Subresource
-	}
-
-	return fmt.Errorf("%w: %s %s (group %q)", ErrForbidden, ri.Verb, target, ri.APIGroup)
+	return fmt.Errorf("%w: %s %s (group %q)", ErrForbidden, ri.Verb, ri.resourceTarget(), ri.APIGroup)
 }
 
 // allowedNonResource reports whether a read-only non-resource GET/HEAD to path
 // is permitted.
 func allowedNonResource(verb, path string) bool {
-	if verb != "get" && verb != "head" {
-		return false
-	}
+	return (verb == verbGet || verb == verbHead) && nonResourceMatch(path) != ""
+}
 
+// nonResourceMatch returns only a known path or the fixed prefix that matched it.
+func nonResourceMatch(path string) string {
 	if safeNonResourcePaths[path] {
-		return true
+		return path
 	}
 
 	for _, prefix := range safeNonResourcePrefixes {
 		if strings.HasPrefix(path, prefix) {
-			return true
+			return prefix + "*"
 		}
 	}
 
-	return false
+	return ""
 }

@@ -25,6 +25,9 @@ const (
 	verbProxy = "proxy"
 
 	verbGet    = "get"
+	verbHead   = "head"
+	verbList   = "list"
+	verbPatch  = "patch"
 	verbDelete = "delete"
 
 	resourceNamespaces = "namespaces"
@@ -150,12 +153,12 @@ func applyVerb(ri *RequestInfo, httpVerb string, query url.Values) {
 	switch httpVerb {
 	case "post":
 		ri.Verb = "create"
-	case verbGet, "head":
+	case verbGet, verbHead:
 		ri.Verb = verbGet
 	case "put":
 		ri.Verb = "update"
-	case "patch":
-		ri.Verb = "patch"
+	case verbPatch:
+		ri.Verb = verbPatch
 	case verbDelete:
 		ri.Verb = verbDelete
 	default:
@@ -165,13 +168,13 @@ func applyVerb(ri *RequestInfo, httpVerb string, query url.Values) {
 	if ri.Name == "" {
 		switch ri.Verb {
 		case verbGet:
-			ri.Verb = "list"
+			ri.Verb = verbList
 		case verbDelete:
 			ri.Verb = "deletecollection"
 		}
 	}
 
-	if ri.Verb == "list" && isWatch(query) {
+	if ri.Verb == verbList && isWatch(query) {
 		ri.Verb = verbWatch
 	}
 }

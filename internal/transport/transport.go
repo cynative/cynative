@@ -250,6 +250,10 @@ func (c *Client) do(
 		return nil, 0, false, noop, fmt.Errorf("auth_provider is required (available: %s)", providerNames(providers))
 	}
 
+	// The action gate and the redirect proof must see the same request context.
+	if c.mcpResponses {
+		ctx = authreq.WithOperationRecorder(ctx, audit.OperationRecorder(ctx, c.redactor.Redact))
+	}
 	ctx = c.redirectCheck(ctx)
 	target, resolved, err := c.resolveRequestURL(ctx, args.URL, args.AuthProvider)
 	if err != nil {

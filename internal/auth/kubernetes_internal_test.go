@@ -15,6 +15,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/authtest"
 	k8sauthz "github.com/cynative/cynative/internal/auth/k8s"
 )
 
@@ -1098,7 +1099,7 @@ func TestKubernetesProvider_AuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://h:6443/api/v1/namespaces/d/pods")
-		if err := p.AuthorizeAction(ctx, v, noArgs()); err != nil {
+		if err := p.AuthorizeAction(authtest.ExpectOperations(t, "list:core/pods"), v, noArgs()); err != nil {
 			t.Fatalf("list pods should be allowed: %v", err)
 		}
 	})
@@ -1108,7 +1109,8 @@ func TestKubernetesProvider_AuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://h:6443/api/v1/nodes")
-		if err := p.AuthorizeAction(ctx, v, noArgs()); !errors.Is(err, k8sauthz.ErrForbidden) {
+		deniedCtx := authtest.ExpectOperations(t, "list:resource")
+		if err := p.AuthorizeAction(deniedCtx, v, noArgs()); !errors.Is(err, k8sauthz.ErrForbidden) {
 			t.Fatalf("get nodes should be ErrForbidden, got %v", err)
 		}
 	})

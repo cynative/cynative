@@ -24,6 +24,7 @@ var readOnlyPOSTPaths = map[string]bool{ //nolint:gochecknoglobals // immutable 
 // it may run as (at least one), the winning path templates and the access
 // level it requires.
 type Access struct {
+	Method    string
 	Routes    []Route
 	Templates []string
 	Level     exposure.Level
@@ -72,7 +73,7 @@ func ClassifyRequest(t *Table, method, path string) (Access, error) {
 	if routes == nil {
 		return Access{}, &authreq.UnmatchedRequestError{Err: fmt.Errorf("%w: %s %s", ErrUnclassifiable, method, path)}
 	}
-	return Access{Routes: routes, Templates: templates, Level: lvl}, nil
+	return Access{Method: lookupMethod, Routes: routes, Templates: templates, Level: lvl}, nil
 }
 
 // methodLevel maps an HTTP method to its required level, honoring the read-only

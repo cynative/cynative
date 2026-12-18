@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/authtest"
 )
 
 // buildProvider builds a Provider wired with a catalog that carries the full
@@ -79,7 +80,7 @@ func TestProviderAuthorizeActionAllowRead(t *testing.T) {
 	p := buildProvider(t)
 
 	if err := p.AuthorizeAction(
-		context.Background(),
+		authtest.ExpectOperations(t, "compute.instances.list"),
 		providerView(t, "GET", "https://compute.googleapis.com/compute/v1/projects/p/zones/z/instances"),
 		gcpArgs(t, "compute"),
 	); err != nil {
@@ -94,7 +95,7 @@ func TestProviderAuthorizeActionDenyWrite(t *testing.T) {
 
 	// DELETE is a write — PermissionResolver returns SourceNone → ErrPermissionUnresolved.
 	err := p.AuthorizeAction(
-		context.Background(),
+		authtest.ExpectOperations(t, "compute.instances.delete"),
 		providerView(t, "DELETE", "https://compute.googleapis.com/compute/v1/projects/p/zones/z/instances/i"),
 		gcpArgs(t, "compute"),
 	)
@@ -815,26 +816,37 @@ func TestProviderAuthorizeAction_MarksOnlyAZeroSurvivorMiss(t *testing.T) {
 
 	const base = "https://compute.googleapis.com/compute/v1/projects/p/zones/z/"
 	for _, tc := range []struct {
-		name     string
-		p        *Provider
-		method   string
-		url      string
-		sentinel error
-		marked   bool
+		name       string
+		p          *Provider
+		method     string
+		url        string
+		sentinel   error
+		marked     bool
+		operations []string
 	}{
-		{"no method matches", p, "GET", base + "instancez", ErrClassifierUnknownOp, true},
-		{"ambiguous", ambiguous, "GET", "https://compute.googleapis.com/compute/v1/x/1", ErrClassifierUnknownOp, false},
-		{"unresolved permission", p, "DELETE", base + "instances/i", ErrPermissionUnresolved, false},
-		{"permission denied", denyAll, "GET", base + "instances", ErrPermissionDenied, false},
-		{"catalog unavailable", unavailable, "GET", base + "instances", ErrCatalogUnavailable, false},
-		{"unknown host", p, "GET", "https://madeupservice.googleapis.com/x", ErrHostPattern, false},
-		{"www path with no service", p, "GET", "https://www.googleapis.com/nope/v1/x", ErrHostPattern, false},
+		{"no method matches", p, "GET", base + "instancez", ErrClassifierUnknownOp, true, nil},
+		{
+			"ambiguous", ambiguous, "GET", "https://compute.googleapis.com/compute/v1/x/1", ErrClassifierUnknownOp, false,
+			[]string{"compute.a.get", "compute.b.get"},
+		},
+		{
+			"unresolved permission", p, "DELETE", base + "instances/i", ErrPermissionUnresolved, false,
+			[]string{"compute.instances.delete"},
+		},
+		{
+			"permission denied", denyAll, "GET", base + "instances", ErrPermissionDenied, false,
+			[]string{"compute.instances.list"},
+		},
+		{"catalog unavailable", unavailable, "GET", base + "instances", ErrCatalogUnavailable, false, nil},
+		{"unknown host", p, "GET", "https://madeupservice.googleapis.com/x", ErrHostPattern, false, nil},
+		{"www path with no service", p, "GET", "https://www.googleapis.com/nope/v1/x", ErrHostPattern, false, nil},
 	} {
 		svc := "compute"
 		if tc.name == "unknown host" {
 			svc = "madeupservice"
 		}
-		err := tc.p.AuthorizeAction(context.Background(), providerView(t, tc.method, tc.url), gcpArgs(t, svc))
+		ctx := authtest.ExpectOperations(t, tc.operations...)
+		err := tc.p.AuthorizeAction(ctx, providerView(t, tc.method, tc.url), gcpArgs(t, svc))
 		var um *authreq.UnmatchedRequestError
 		marked := errors.As(err, &um)
 		if !errors.Is(err, tc.sentinel) || marked != tc.marked || (marked && um.Service != "compute") {

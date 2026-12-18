@@ -195,6 +195,65 @@ func TestMCP_AuditProjectionResult(t *testing.T) {
 	}
 }
 
+func TestMCP_AuditOperationProjection(t *testing.T) {
+	t.Parallel()
+	scrub := redact.NewMCP(auth.IsSignedRedirectHost).Redact
+	project := mcpserver.ProjectAudit(scrub)
+	for _, tc := range []struct {
+		tool, outcome string
+		names         []string
+		want          string
+	}{
+		{
+			"http_request", "denied",
+			[]string{"s3:ListBuckets", "s3:GetObject", "s3:ListBuckets"},
+			`{"reason":"gate_denied","operations":["s3:GetObject","s3:ListBuckets"]}`,
+		},
+		{
+			"lookup_read", "ok",
+			[]string{"get:/openapi*"},
+			`{"reason":"ok","operations":["get:/openapi*"],"status":200,"response_bytes":42,"truncated":false}`,
+		},
+		{
+			"http_request", "error",
+			[]string{"GET:/repos/{owner}/{repo}", "?" + auditMarker},
+			`{"reason":"error","operations":["GET:/repos/{owner}/{repo}"],"operations_truncated":true}`,
+		},
+		{
+			"http_request", "denied",
+			[]string{"get:example.io/ghp_" + strings.Repeat("Q", 36)},
+			`{"reason":"gate_denied","operations_truncated":true}`,
+		},
+		{"api_reference", "ok", []string{auditMarker}, `{"reason":"ok"}`},
+	} {
+		t.Run(tc.tool+"/"+tc.outcome, func(t *testing.T) {
+			t.Parallel()
+			ctx, result := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+			record := audit.OperationRecorder(ctx, scrub)
+			for _, name := range tc.names {
+				record(name)
+			}
+			if tc.tool == "lookup_read" {
+				audit.MarkHTTP(ctx, 200, 42, false)
+			}
+			rec := audit.Record{
+				Tool: tc.tool, Phase: audit.PhaseAttempt, Facts: result.Facts(),
+				Arguments: audit.RawArgs(`{"operation":"` + auditMarker + `"}`),
+			}
+			attempt, line := logProjection(t, project, rec)
+			if attempt.Result != "" || strings.Contains(line, "operation") || strings.Contains(line, auditMarker) {
+				t.Fatalf("attempt contains operation data: %s", line)
+			}
+			rec.Phase, rec.Outcome = audit.PhaseResult, tc.outcome
+			got, line := logProjection(t, project, rec)
+			if got.Result != tc.want || strings.Contains(line, auditMarker) ||
+				!bytes.Equal(attempt.Arguments, got.Arguments) {
+				t.Fatalf("got %s, want result %s and identical arguments", line, tc.want)
+			}
+		})
+	}
+}
+
 func logProjection(t *testing.T, project func(audit.Record) audit.Record, rec audit.Record) (audit.Record, string) {
 	t.Helper()
 	var lines bytes.Buffer

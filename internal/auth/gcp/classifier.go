@@ -19,7 +19,7 @@ import (
 // template wins when every match spells its literals exactly (see
 // appendSurvivors). Deterministic. Pure.
 func Classify(idx MethodIndex, v authreq.View) (string, error) {
-	return classify(idx, v, v.PathReadings())
+	return selectMethod(v, matchingMethods(idx, v, v.PathReadings()))
 }
 
 // ClassifyAsSent is [Classify] over the wire reading alone, for a service whose
@@ -28,10 +28,10 @@ func Classify(idx MethodIndex, v authreq.View) (string, error) {
 // the object ACL list, and pooling both readings would deny the object read as
 // ambiguous.
 func ClassifyAsSent(idx MethodIndex, v authreq.View) (string, error) {
-	return classify(idx, v, v.WireReadings())
+	return selectMethod(v, matchingMethods(idx, v, v.WireReadings()))
 }
 
-func classify(idx MethodIndex, v authreq.View, readings [][]string) (string, error) {
+func matchingMethods(idx MethodIndex, v authreq.View, readings [][]string) []string {
 	method := strings.ToUpper(v.Method)
 
 	keys := slices.Sorted(maps.Keys(idx)) // deterministic iteration.
@@ -43,7 +43,11 @@ func classify(idx MethodIndex, v authreq.View, readings [][]string) (string, err
 	for _, segs := range readings {
 		survivors = appendSurvivors(survivors, seen, idx, keys, method, trimEmptyEdges(segs))
 	}
+	return survivors
+}
 
+func selectMethod(v authreq.View, survivors []string) (string, error) {
+	method := strings.ToUpper(v.Method)
 	switch len(survivors) {
 	case 1:
 		return survivors[0], nil

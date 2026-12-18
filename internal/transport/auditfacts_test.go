@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -77,10 +78,14 @@ func TestMCP_AuditHTTPResponseFacts(t *testing.T) {
 
 func TestMCP_AuditActionGateReason(t *testing.T) {
 	t.Parallel()
-	ctx, result := audit.WithResult(t.Context())
+	ctx, result := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	authreq.RecordOperation(ctx, "outside:request")
 	denial := errors.New("synthetic action denial")
 	provider := &locationProvider{
-		authorize: func(context.Context, authreq.View, authreq.ProviderArgs) error { return denial },
+		authorize: func(ctx context.Context, _ authreq.View, _ authreq.ProviderArgs) error {
+			authreq.RecordOperation(ctx, "example:Read")
+			return denial
+		},
 	}
 	c := newLocationClient(redact.NewMCP(auth.IsSignedRedirectHost), func(*http.Request) (*http.Response, error) {
 		t.Error("dispatched after action denial")
@@ -89,5 +94,8 @@ func TestMCP_AuditActionGateReason(t *testing.T) {
 	_, err := executeLocation(ctx, c, requestArgsForLocation(t, locationIssuer, 128), provider, false)
 	if !errors.Is(err, denial) || result.Facts().Reason != audit.ReasonGateDenied {
 		t.Fatalf("reason = %q, error = %v", result.Facts().Reason, err)
+	}
+	if ops, truncated := result.Facts().Operations(); truncated || !slices.Equal(ops, []string{"example:Read"}) {
+		t.Fatalf("denied operations = %q, truncated = %v", ops, truncated)
 	}
 }

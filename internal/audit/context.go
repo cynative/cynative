@@ -3,6 +3,8 @@ package audit
 import (
 	"context"
 	"errors"
+	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -44,6 +46,29 @@ type ResultFacts struct {
 	Truncated        bool
 	Progress         int
 	ScriptIncomplete bool
+	operations       *operationSet
+}
+
+const (
+	maxOperations     = 16
+	maxOperationBytes = 256
+)
+
+// Only gate-owned identifiers and route templates belong in the projection.
+var operationName = regexp.MustCompile(`^[a-zA-Z0-9_./:{}*+-]+$`)
+
+type operationSet struct {
+	names     []string
+	truncated bool
+}
+
+// Operations returns the sorted, distinct gate matches and whether any
+// names were omitted. The caller owns the returned slice.
+func (f ResultFacts) Operations() ([]string, bool) {
+	if f.operations == nil {
+		return nil, false
+	}
+	return slices.Clone(f.operations.names), f.operations.truncated
 }
 
 // ReasonCode returns a closed reason code from the outcome and recorded facts.
@@ -86,6 +111,46 @@ func WithResult(ctx context.Context) (context.Context, *Result) {
 	return context.WithValue(ctx, resultKey, r), r
 }
 
+// OperationRecorder binds the transport's redactor to the current MCP result.
+// Only a transport request, including a lookup read, collects gate matches.
+func OperationRecorder(ctx context.Context, redact func(string) string) func(string) {
+	scope, _ := ScopeFrom(ctx)
+	r, _ := ctx.Value(resultKey).(*Result)
+	if scope.Origin != "mcp" || r == nil {
+		return nil
+	}
+	return func(name string) { r.recordOperation(name, redact) }
+}
+
+// Limit the set while collecting it. Keeping the first names in lexical
+// order gives the same record regardless of catalog traversal order.
+func (r *Result) recordOperation(name string, redact func(string) string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.facts.operations == nil {
+		r.facts.operations = &operationSet{}
+	}
+	ops := r.facts.operations
+	// A catalog can contain token-shaped text. Drop it before sorting so
+	// final log redaction cannot replace a name with a non-identifier.
+	if len(name) > maxOperationBytes || !operationName.MatchString(name) || redact(name) != name {
+		ops.truncated = true
+		return
+	}
+	i, found := slices.BinarySearch(ops.names, name)
+	if found {
+		return
+	}
+	if len(ops.names) == maxOperations {
+		ops.truncated = true
+		if i == maxOperations {
+			return
+		}
+		ops.names = ops.names[:maxOperations-1]
+	}
+	ops.names = slices.Insert(ops.names, i, name)
+}
+
 // MarkReason records a reason at the point where the classification is known.
 func MarkReason(ctx context.Context, reason Reason) {
 	if r, ok := ctx.Value(resultKey).(*Result); ok {
@@ -108,7 +173,11 @@ func MarkHTTP(ctx context.Context, status, responseBytes int, truncated bool) {
 func (r *Result) Facts() ResultFacts {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.facts
+	f := r.facts
+	if ops := f.operations; ops != nil {
+		f.operations = &operationSet{names: slices.Clone(ops.names), truncated: ops.truncated}
+	}
+	return f
 }
 
 // Scope is the per-call correlation threaded from the agent dispatch loop into

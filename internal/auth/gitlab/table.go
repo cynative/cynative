@@ -256,10 +256,15 @@ func anchorIndex(segs []string) int {
 // before matching; this is safe because a "{param}" last segment matches any value
 // while a literal one now matches its format-suffixed form.
 func (t *Table) Lookup(method, escapedPath string) (Route, bool) {
+	tmpl, ok := t.lookupTemplate(method, escapedPath)
+	return tmpl.Route, ok
+}
+
+func (t *Table) lookupTemplate(method, escapedPath string) (Templ, bool) {
 	segs := decodeSegs(escapedPath)
 	at := anchorIndex(segs)
 	if at < 0 {
-		return Route{}, false
+		return Templ{}, false
 	}
 	reqSegs := segs[at:]
 	// Strip the optional Rails ".:format" suffix from the last segment so a literal
@@ -278,9 +283,9 @@ func (t *Table) Lookup(method, escapedPath string) (Route, bool) {
 		}
 	}
 	if bestIdx == -1 {
-		return Route{}, false
+		return Templ{}, false
 	}
-	return tmpls[bestIdx].Route, true
+	return tmpls[bestIdx], true
 }
 
 // matchTemplate reports whether tmpl matches req and a score (count of param

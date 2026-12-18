@@ -22,6 +22,13 @@ func BuildViewPolicy(rules []PolicyRule) *ViewPolicy {
 	return &ViewPolicy{rules: rules}
 }
 
+func (ri RequestInfo) resourceTarget() string {
+	if ri.Subresource != "" {
+		return ri.Resource + "/" + ri.Subresource
+	}
+	return ri.Resource
+}
+
 // Allows reports whether ri (a resource request) is permitted by any rule,
 // using RBAC matching: group, (resource or resource/subresource), and verb must
 // each match a rule entry or its "*" wildcard. A nil ViewPolicy denies all.
@@ -30,11 +37,7 @@ func (vp *ViewPolicy) Allows(ri RequestInfo) bool {
 		return false
 	}
 
-	target := ri.Resource
-	if ri.Subresource != "" {
-		target = ri.Resource + "/" + ri.Subresource
-	}
-
+	target := ri.resourceTarget()
 	for _, r := range vp.rules {
 		if matchItem(r.Verbs, ri.Verb) &&
 			matchItem(r.APIGroups, ri.APIGroup) &&

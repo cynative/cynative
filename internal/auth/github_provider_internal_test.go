@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/authtest"
 	"github.com/cynative/cynative/internal/auth/exposure"
 	githubhardening "github.com/cynative/cynative/internal/auth/github"
 	"github.com/cynative/cynative/internal/cache"
@@ -169,7 +170,12 @@ func TestGithubProvider_downloadHostGetOnly(t *testing.T) {
 
 	p, _ := testGithubProvider(t, githubhardening.BaselineExposure(), okFetch)
 	if err := p.AuthorizeAction(
-		context.Background(), actionView(t, "GET", "https://codeload.github.com/o/r/tarball/main"), noArgs(),
+		authtest.ExpectOperations(
+			t,
+			"download",
+		),
+		actionView(t, "GET", "https://codeload.github.com/o/r/tarball/main"),
+		noArgs(),
 	); err != nil {
 		t.Errorf("download GET = %v, want nil", err)
 	}
@@ -394,13 +400,28 @@ func TestGithubProvider_AuthorizeAction_EveryRouteCeiling(t *testing.T) {
 	}
 }
 
+func TestGithubOperationsIncludeEveryTiedRoute(t *testing.T) {
+	t.Parallel()
+	exp := exposure.MergeExposure(githubhardening.BaselineExposure(),
+		exposure.Exposure{"codespaces/secrets": exposure.LevelNone})
+	p, _ := testGithubProvider(t, exp, shadowFetch)
+	ctx := authtest.ExpectOperations(t,
+		"GET:/user/codespaces/secrets/{secret_name}",
+		"GET:/user/codespaces/{codespace_name}/machines")
+	view := actionView(t, http.MethodHead, "https://api.github.com/user/codespaces/secrets/machines")
+	if err := p.AuthorizeAction(ctx, view, noArgs()); !errors.Is(err, githubhardening.ErrExposureExceeded) {
+		t.Fatalf("HEAD = %v, want exposure denial", err)
+	}
+}
+
 func TestGithubProvider_AuthorizeAction_ShadowedDenialText(t *testing.T) {
 	t.Parallel()
 
 	exp := exposure.MergeExposure(githubhardening.BaselineExposure(),
 		exposure.Exposure{"branches/branch-protection": exposure.LevelNone})
 	p, _ := testGithubProvider(t, exp, shadowFetch)
-	err := p.AuthorizeAction(context.Background(),
+	ctx := authtest.ExpectOperations(t, "GET:/repos/{owner}/{repo}/branches/{branch}/protection")
+	err := p.AuthorizeAction(ctx,
 		actionView(t, http.MethodGet, "https://api.github.com/repos/o/r/branches/main/protection"), noArgs())
 	want := `github_hardening: request exceeds configured exposure: ` +
 		`GET /repos/o/r/branches/main/protection needs read on "branches" (ceiling none)`

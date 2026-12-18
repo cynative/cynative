@@ -234,6 +234,26 @@ redactor and is limited to 512 bytes on a UTF-8 boundary with a truncation flag.
 Host-written lookup reads also record the fixed `Accept` header name. An
 unparseable request records only the projection version and `malformed: true`.
 
+An `http_request` or `lookup_read` result can include `operations`, the names
+matched by the action gate. A policy denial can have matches even when no
+request was sent. A classification miss or a refusal before classification
+leaves the list absent. Attempts and the research CLI keep their existing
+format. The `operation` argument to `api_reference` is never copied into this list.
+
+| Connector | Source and example |
+| --- | --- |
+| AWS | Smithy model directory and operation, such as `s3:GetObject`. One operation can require several IAM permissions. |
+| Azure | Lowercase catalog permission, such as `microsoft.compute/virtualmachines/read`. |
+| GCP | Discovery method ID, such as `compute.instances.list`. |
+| GitHub and GitLab | Method and route template, such as `GET:/repos/{owner}/{repo}` or `GET:/api/v4/projects/{id}`. HEAD and OPTIONS use the GET route. GitHub download hosts use `download`. |
+| Kubernetes, EKS, GKE and AKS | Verb and a literal group and resource from the configured ClusterRole, such as `list:core/pods`, or a fixed discovery pattern such as `get:/openapi*`. Unrecognized targets and wildcard-only matches use `resource` or `nonresource` after the verb. An unknown verb becomes `other`. |
+
+Tied matches appear once each in lexical order. The list retains the first 16
+distinct names of up to 256 ASCII bytes each. If a name exceeds these limits,
+contains unsupported characters or triggers redaction, `operations_truncated`
+is true. If every name was omitted, only that flag appears alongside the
+usual result fields.
+
 Each result is a compact JSON object inside the audit record's `result` string.
 It carries a reason code and, when there is an HTTP response, the status,
 bounded response body byte count before rendering, and truncation flag. HTTP

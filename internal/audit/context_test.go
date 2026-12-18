@@ -3,10 +3,13 @@ package audit_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/redact"
 )
 
 func TestFailure_MarkAndNoRecorder(t *testing.T) {
@@ -234,6 +237,73 @@ func TestResultFacts(t *testing.T) {
 	}
 	audit.MarkHTTP(t.Context(), 200, 0, false)
 	audit.MarkReason(t.Context(), audit.ReasonOK)
+}
+
+func TestOperationRecorderIsolation(t *testing.T) {
+	t.Parallel()
+	scrub := redact.New().Redact
+	mcp := audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"})
+	ctx, parent := audit.WithResult(mcp)
+	audit.OperationRecorder(ctx, scrub)("parent")
+	child, result := audit.WithResult(ctx)
+	cli, cliResult := audit.WithResult(audit.WithScope(ctx, audit.Scope{Origin: "cli"}))
+	if audit.OperationRecorder(cli, scrub) != nil || audit.OperationRecorder(mcp, scrub) != nil {
+		t.Fatal("only MCP calls with a result recorder should collect operations")
+	}
+	record := audit.OperationRecorder(child, scrub)
+	record("two")
+	first := result.Facts()
+	record("one")
+	record("two")
+	ops, _ := first.Operations()
+	if !slices.Equal(ops, []string{"two"}) {
+		t.Fatalf("snapshot changed after later matches: %q", ops)
+	}
+	ops[0] = "mutated"
+	for _, tc := range []struct {
+		facts audit.ResultFacts
+		want  []string
+	}{
+		{parent.Facts(), []string{"parent"}},
+		{result.Facts(), []string{"one", "two"}},
+		{first, []string{"two"}},
+		{cliResult.Facts(), nil},
+	} {
+		if got, truncated := tc.facts.Operations(); truncated || !slices.Equal(got, tc.want) {
+			t.Fatalf("operations = %q, truncated = %v, want %q", got, truncated, tc.want)
+		}
+	}
+}
+
+func TestOperationRecorderLimits(t *testing.T) {
+	t.Parallel()
+	ctx, r := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	scrub := func(s string) string { return strings.ReplaceAll(s, "sensitive", "[removed]") }
+	record := audit.OperationRecorder(ctx, scrub)
+	want := strings.Split("abcdefghijklmnop", "")
+	for name := range strings.SplitSeq("bcdefghijklmnopq", "") {
+		record(name)
+	}
+	record("q")
+	if names, truncated := r.Facts().Operations(); truncated || len(names) != len(want) {
+		t.Fatalf("set at capacity = %q, truncated = %v", names, truncated)
+	}
+	record("z")
+	record("a")
+	if names, truncated := r.Facts().Operations(); !truncated || !slices.Equal(names, want) {
+		t.Fatalf("bounded operations = %q, truncated = %v", names, truncated)
+	}
+
+	boundary := strings.Repeat("a", 256)
+	for _, bad := range []string{"", boundary + "x", "path?private", "multi\nline", "non-ascii-界", "sensitive"} {
+		child, result := audit.WithResult(ctx)
+		add := audit.OperationRecorder(child, scrub)
+		add(boundary)
+		add(bad)
+		if names, truncated := result.Facts().Operations(); !truncated || !slices.Equal(names, []string{boundary}) {
+			t.Fatalf("with invalid %q, operations = %q, truncated = %v", bad, names, truncated)
+		}
+	}
 }
 
 func TestResultReasonCode(t *testing.T) {

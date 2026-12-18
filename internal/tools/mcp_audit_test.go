@@ -4,19 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/auth"
+	"github.com/cynative/cynative/internal/redact"
 	"github.com/cynative/cynative/internal/sandbox"
 	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/toolcall"
 	"github.com/cynative/cynative/internal/tools"
+	"github.com/cynative/cynative/internal/transport"
 )
 
 type mcpProgressTool struct{ echoTool }
 
 func (mcpProgressTool) Run(ctx context.Context, _ string) (string, error) {
+	audit.OperationRecorder(ctx, redact.New().Redact)("s3:GetObject")
 	audit.MarkProgress(ctx)
 
 	return "read", nil
@@ -41,6 +45,7 @@ func TestCodeExecution_MCPAudit(t *testing.T) {
 		t.Fatalf("outcome = %+v; records = %+v", outcome, sink.recs)
 	}
 	assertMCPChildPair(t, sink.recs[1:3], "http_request", audit.ViaCodeExecution, "delegated")
+	assertMCPChildOperation(t, sink.recs, "http_request", "s3:GetObject")
 }
 
 func TestCodeExecution_MCPChildAuditFailureAbortsEnvelope(t *testing.T) {
@@ -71,8 +76,12 @@ func TestAPIReference_MCPAudit(t *testing.T) {
 	p.lookup.resolve = bootstrapsThen([]bootstrapStep{{"eks", "DescribeCluster", "eks/us-east-1/c", nil}}, &sent)
 	sink := &refSink{}
 	executor := &fakeExec{}
+	read := func(ctx context.Context, args string, providers []auth.Provider) (*transport.Response, error) {
+		audit.OperationRecorder(ctx, redact.New().Redact)("get:/openapi*")
+		return executor.exec(ctx, args, providers)
+	}
 	ids := 0
-	tool := tools.NewAPIReferenceToolWithOpts([]auth.Provider{p}, nil, sink, tools.WithReferenceExecutor(executor.exec),
+	tool := tools.NewAPIReferenceToolWithOpts([]auth.Provider{p}, nil, sink, tools.WithReferenceExecutor(read),
 		tools.WithReferenceIDFunc(func() string { ids++; return fmt.Sprintf("child-%d", ids) }))
 
 	public := invokeMCPTool(t, sink, tool, `{"connector":"eks","operation":"listCoreV1Namespace"}`)
@@ -88,6 +97,20 @@ func TestAPIReference_MCPAudit(t *testing.T) {
 	}
 	assertMCPChildPair(t, sink.recs[1:3], audit.ToolLookupBootstrap, audit.ViaAPIReference, "unprompted")
 	assertMCPChildPair(t, sink.recs[3:5], audit.ToolLookupRead, audit.ViaAPIReference, "unprompted")
+	assertMCPChildOperation(t, sink.recs, audit.ToolLookupRead, "get:/openapi*")
+}
+
+func assertMCPChildOperation(t *testing.T, records []audit.Record, tool, operation string) {
+	t.Helper()
+	for _, r := range records {
+		var want []string
+		if r.Tool == tool && r.Phase == audit.PhaseResult {
+			want = []string{operation}
+		}
+		if got, truncated := r.Facts.Operations(); truncated || !slices.Equal(got, want) {
+			t.Fatalf("%s %s operations = %q, truncated = %v, want %q", r.Tool, r.Phase, got, truncated, want)
+		}
+	}
 }
 
 func invokeMCPTool(t *testing.T, sink *refSink, tool schema.InvokableTool, args string) toolcall.Outcome {

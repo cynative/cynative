@@ -548,6 +548,7 @@ func (p *gitlabProvider) AuthorizeAction(ctx context.Context, v authreq.View, _ 
 	if cerr != nil {
 		return cerr
 	}
+	authreq.RecordOperation(ctx, access.Operation)
 	category := access.Category
 	ceiling := gitlabclass.Resolve(p.exposure, category)
 	if !exposure.Allows(ceiling, access.Level) {
