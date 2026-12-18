@@ -148,8 +148,10 @@ credentials the operator supplies.
   logger, child-process, and runtime crash output. Its audit projection and
   stderr omit URL queries, fragments, and userinfo, request bodies, header
   values and caller-supplied header names, script source, `api_reference`
-  service, model, and operation, and upstream or result text. A caller can
-  deliberately place a value in a retained hostname or path segment. The audit
+  service, model, and operation, and upstream or result text. The optional
+  operation list on HTTP results uses bounded catalog identifiers and fixed
+  classifications. It excludes request parameters and object names. A caller
+  can deliberately place a value in a retained hostname or path segment. The audit
   normalizes the ASCII hostname and passes the bounded path through the MCP
   redactor. [MCP operator guide](../mcp.md)
 - **Memory and concurrency bugs** - pure Go, no cgo; the full test suite

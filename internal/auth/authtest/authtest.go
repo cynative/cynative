@@ -6,9 +6,25 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
+	"testing"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
 )
+
+// ExpectOperations checks what a synchronous gate reports, independent of
+// catalog iteration order. With no names it checks for a classification miss.
+func ExpectOperations(t *testing.T, want ...string) context.Context {
+	t.Helper()
+	var got []string
+	t.Cleanup(func() {
+		slices.Sort(got)
+		if !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+			t.Errorf("gate operations = %q, want %q", got, want)
+		}
+	})
+	return authreq.WithOperationRecorder(t.Context(), func(name string) { got = append(got, name) })
+}
 
 // FailingProvider is an auth.Provider that always returns an error from InjectAuth.
 type FailingProvider struct{}

@@ -94,6 +94,11 @@ func (p *Provider) AuthorizeAction(ctx context.Context, v authreq.View, args aut
 			continue
 		}
 		matched++
+		// A permissionless operation still matched. Keep every tied model
+		// operation even if resolving the first one's permissions fails.
+		for _, op := range ops {
+			authreq.RecordOperation(ctx, model.Dir+":"+op)
+		}
 		actions, actErr := p.requiredActions(ctx, model, ops)
 		if actErr != nil {
 			return actErr

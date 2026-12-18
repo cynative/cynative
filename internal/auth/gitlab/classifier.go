@@ -77,10 +77,11 @@ func stripFormatSuffix(seg string) string {
 	return seg
 }
 
-// Access is the classification of a request: its category and required level.
+// Access carries the matched catalog operation, category and required level.
 type Access struct {
-	Category string
-	Level    exposure.Level
+	Operation string
+	Category  string
+	Level     exposure.Level
 }
 
 // RequiredLevel returns the read/write level a REST request requires from the
@@ -119,11 +120,14 @@ func ClassifyRequest(t *Table, method, escapedPath string) (Access, error) {
 	if lookupMethod == http.MethodHead || lookupMethod == http.MethodOptions {
 		lookupMethod = http.MethodGet
 	}
-	route, ok := t.Lookup(lookupMethod, escapedPath)
+	tmpl, ok := t.lookupTemplate(lookupMethod, escapedPath)
 	if !ok {
 		return Access{}, &authreq.UnmatchedRequestError{
 			Err: fmt.Errorf("%w: %s %s", ErrUnclassifiable, method, escapedPath),
 		}
 	}
-	return Access{Category: route.Category, Level: lvl}, nil
+	return Access{
+		Operation: lookupMethod + ":/" + strings.Join(tmpl.Segments, "/"),
+		Category:  tmpl.Route.Category, Level: lvl,
+	}, nil
 }

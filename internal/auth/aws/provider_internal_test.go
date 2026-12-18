@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/authtest"
 )
 
 // awsToolCall projects a whole http_request tool call down to the aws_auth
@@ -341,7 +342,9 @@ func TestProvider_AuthorizeAction_tieRequiresEveryCandidate(t *testing.T) {
 				c.write: {actions: []string{"example:Write"}, source: SourceServiceRef},
 			}}
 			p, ev := tieProvider([]*ServiceModel{tieModel("example", c.read, c.write)}, resolver, c.allowed...)
-			err := tieCall(t, p)
+			ctx := authtest.ExpectOperations(t, "example:"+c.read, "example:"+c.write)
+			v := mustProviderView(t, http.MethodPost, "https://example.us-east-1.amazonaws.com/resource")
+			err := p.AuthorizeAction(ctx, v, awsToolCall(`{"aws_auth":{"service":"example","region":"us-east-1"}}`))
 			if !errors.Is(err, c.wantErr) {
 				t.Fatalf("err = %v, want %v", err, c.wantErr)
 			}

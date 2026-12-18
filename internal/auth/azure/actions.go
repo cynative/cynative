@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/cynative/cynative/internal/auth/authreq"
 )
 
 // ValidateAction confirms the derived Action exists in the official
 // providerOperations catalog with isDataAction == false. Membership and the
 // data-plane flag are looked up via the catalog's LookupOperation (the only
-// source — never iamlive). Pure modulo the injected Catalog port.
+// source — never iamlive). A gate observer receives a confirmed catalog
+// match even when the data-plane check denies the action.
 //
 // Safety against the listKeys/readonlykeys landmines lives in DeriveAction (the
 // structural /action verb + ambiguity-deny); ValidateAction is the catalog
@@ -32,6 +35,8 @@ func ValidateAction(ctx context.Context, cat Catalog, a Action) error {
 		return fmt.Errorf("%w: %q absent from providerOperations catalog", ErrActionUnresolved, a.Full)
 	}
 
+	// Only the normalized key confirmed by the catalog can be recorded.
+	authreq.RecordOperation(ctx, namespace+"/"+typePath+"/"+token)
 	if isData {
 		return fmt.Errorf("%w: %q is a dataAction", ErrDataPlaneNotSupported, a.Full)
 	}

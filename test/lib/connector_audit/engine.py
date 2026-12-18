@@ -716,6 +716,21 @@ def _check_mcp_arguments(tool, args):
         insecure("MCP audit arguments have unexpected fields")
 
 
+def _check_mcp_operations(result):
+    # Mirror the gate identifier limits in internal/audit. Every name can be
+    # omitted, in which case only the truncation flag is present.
+    if "operations_truncated" in result and result["operations_truncated"] is not True:
+        insecure("MCP audit result has an invalid operation truncation flag")
+    if "operations" not in result:
+        return
+    names = result["operations"]
+    if (not isinstance(names, list) or not 1 <= len(names) <= 16
+            or not all(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_./:{}*+-]{1,256}", name)
+                       for name in names)
+            or names != sorted(set(names))):
+        insecure("MCP audit result has invalid gate operations")
+
+
 def _check_mcp_result(tool, rec):
     raw = rec.get("result")
     if not isinstance(raw, str):
@@ -728,6 +743,9 @@ def _check_mcp_result(tool, rec):
     if not isinstance(reason, str) or reason not in _MCP_REASONS:
         insecure("MCP audit result has an invalid reason")
     allowed = {"reason"}
+    if tool in _MCP_REQUESTS:
+        allowed.update(("operations", "operations_truncated"))
+        _check_mcp_operations(result)
     if tool in _MCP_REQUESTS and "status" in result:
         allowed.update(("status", "response_bytes", "truncated"))
         if (not _mcp_integer(result["status"], 100) or result["status"] > 999
@@ -2223,6 +2241,23 @@ def _mcp_audit_selftest() -> None:
                   '{"reason":"ok","status":200,"response_bytes":0,"truncated":0}',
                   '{"reason":"ok","response_bytes":0,"truncated":false}'):
         cases.append(("invalid result %r" % (value,), replacing(script, 2, dict(script[2], result=value)), 4))
+    for fields, expected in [
+            ({"operations": ["GET:/repos/{owner}/{repo}", "s3:GetObject"]}, 0),
+            ({"operations": ["a" * 256], "operations_truncated": True}, 0),
+            ({"operations": list("abcdefghijklmnop")}, 0),
+            ({"operations_truncated": True}, 0),
+            ({"operations_truncated": False}, 4), ({"operations_truncated": 1}, 4)]:
+        value = json.dumps(dict(reason="gate_denied", **fields))
+        rec = dict(script[2], outcome="denied", result=value)
+        cases.append(("operation fields %r" % fields, replacing(script, 2, rec), expected))
+    for names in (None, "op", [1], [[]], [], [""], ["b", "a"], ["a", "a"], ["x" * 257],
+                  list("abcdefghijklmnopq"), ["a?private"], ["line\n"], ["é"]):
+        value = json.dumps(dict(reason="ok", operations=names))
+        cases.append(("invalid operations %r" % (names,), replacing(script, 2, dict(script[2], result=value)), 4))
+    read = json.dumps(dict(json.loads(http_result), operations=["get:/version"]))
+    cases.append(("lookup read operations", replacing(lookup, 4, dict(lookup[4], result=read)), 0))
+    unexpected = '{"reason":"ok","operations":["caller"]}'
+    cases.append(("reference operations", replacing(public, 1, dict(public[1], result=unexpected)), 4))
     invalid_script = '{"reason":"ok","progress":false,"script_incomplete":false}'
     cases.append(("invalid script progress", replacing(script, 3, dict(script[3], result=invalid_script)), 4))
     cases.append(("valid host and path limit", script[:1] + _lk_with(

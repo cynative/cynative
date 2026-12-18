@@ -66,16 +66,18 @@ type projectionInput struct {
 }
 
 type projectedResult struct {
-	Reason           audit.Reason `json:"reason"`
-	Status           int          `json:"status,omitempty"`
-	ResponseBytes    *int         `json:"response_bytes,omitempty"`
-	Truncated        *bool        `json:"truncated,omitempty"`
-	Progress         *int         `json:"progress,omitempty"`
-	ScriptIncomplete *bool        `json:"script_incomplete,omitempty"`
+	Reason              audit.Reason `json:"reason"`
+	Operations          []string     `json:"operations,omitempty"`
+	OperationsTruncated bool         `json:"operations_truncated,omitempty"`
+	Status              int          `json:"status,omitempty"`
+	ResponseBytes       *int         `json:"response_bytes,omitempty"`
+	Truncated           *bool        `json:"truncated,omitempty"`
+	Progress            *int         `json:"progress,omitempty"`
+	ScriptIncomplete    *bool        `json:"script_incomplete,omitempty"`
 }
 
-// ProjectAudit builds a projection for the MCP audit sink. Caller and upstream
-// text can reach it only through the narrowly specified URL fields.
+// ProjectAudit builds a projection for the MCP audit sink. Only the URL
+// fields carry free-form caller text. Gate matches are bounded identifiers.
 func ProjectAudit(redactPath func(string) string) func(audit.Record) audit.Record {
 	return func(rec audit.Record) audit.Record {
 		rec.Tool = auditTool(rec.Tool)
@@ -86,10 +88,7 @@ func ProjectAudit(redactPath func(string) string) func(audit.Record) audit.Recor
 		rec.Result = ""
 		if rec.Phase == audit.PhaseResult {
 			rec.Outcome = auditOutcome(rec.Outcome)
-			res := resultProjection(rec)
-			// Only fixed strings and numeric and boolean values are serialized.
-			b, _ := json.Marshal(res)
-			rec.Result = string(b)
+			rec.Result = string(encodeProjection(resultProjection(rec)))
 		}
 		return rec
 	}
@@ -189,8 +188,11 @@ func projectRequest(
 func resultProjection(rec audit.Record) projectedResult {
 	f := rec.Facts
 	out := projectedResult{Reason: f.ReasonCode(rec.Outcome, nil)}
-	if (rec.Tool == httpRequest || rec.Tool == audit.ToolLookupRead) && f.Status != 0 {
-		out.Status, out.ResponseBytes, out.Truncated = f.Status, &f.ResponseBytes, &f.Truncated
+	if rec.Tool == httpRequest || rec.Tool == audit.ToolLookupRead {
+		out.Operations, out.OperationsTruncated = f.Operations()
+		if f.Status != 0 {
+			out.Status, out.ResponseBytes, out.Truncated = f.Status, &f.ResponseBytes, &f.Truncated
+		}
 	}
 	if rec.Tool == codeExecution {
 		out.Progress, out.ScriptIncomplete = &f.Progress, &f.ScriptIncomplete

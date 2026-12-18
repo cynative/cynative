@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cynative/cynative/internal/auth/authreq"
+	"github.com/cynative/cynative/internal/auth/authtest"
 )
 
 // providerFakeCatalog wires both ResourceTypes (for derivation) and
@@ -107,34 +108,52 @@ func providerView(t *testing.T, method, rawurl string) authreq.View {
 	return authreq.NewView(&http.Request{Method: method, URL: u, Header: http.Header{}}, "")
 }
 
+func TestDataPlaneDenialReportsMatchedPermission(t *testing.T) {
+	t.Parallel()
+	const name = "microsoft.compute/virtualmachines/read"
+	cat := providerCatalog()
+	cat.data = map[string]bool{name: true}
+	p := NewProvider(cat, NewRoleEvaluator(RolePermissions{Actions: []string{"*/read"}}), "Reader")
+	v := providerView(t, http.MethodGet,
+		"https://management.azure.com/subscriptions/s/providers/Microsoft.Compute/virtualMachines/private")
+	err := p.AuthorizeAction(authtest.ExpectOperations(t, name), v, azArgs(t, "Microsoft.Compute"))
+	if !errors.Is(err, ErrDataPlaneNotSupported) {
+		t.Fatalf("data-plane read = %v, want data-plane denial", err)
+	}
+}
+
 func TestProviderAuthorizeAction(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		method  string
-		url     string
-		service string
-		wantErr error // nil means allowed.
+		name       string
+		method     string
+		url        string
+		service    string
+		operations []string
+		wantErr    error // nil means allowed.
 	}{
 		{
-			name:    "H1 list VMs allowed under Reader",
-			method:  "GET",
-			url:     "https://management.azure.com/subscriptions/s/providers/Microsoft.Compute/virtualMachines",
-			service: "Microsoft.Compute",
+			name:       "H1 list VMs allowed under Reader",
+			method:     "GET",
+			url:        "https://management.azure.com/subscriptions/s/providers/Microsoft.Compute/virtualMachines",
+			service:    "Microsoft.Compute",
+			operations: []string{"microsoft.compute/virtualmachines/read"},
 		},
 		{
-			name:    "H6 ResourceGraph POST-read allowed under Reader",
-			method:  "POST",
-			url:     "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
-			service: "Microsoft.ResourceGraph",
+			name:       "H6 ResourceGraph POST-read allowed under Reader",
+			method:     "POST",
+			url:        "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+			service:    "Microsoft.ResourceGraph",
+			operations: []string{"microsoft.resourcegraph/resources/read"},
 		},
 		{
-			name:    "S4 listKeys POST denied under Reader (/action)",
-			method:  "POST",
-			url:     "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a/listKeys",
-			service: "Microsoft.Storage",
-			wantErr: ErrActionDenied,
+			name:       "S4 listKeys POST denied under Reader (/action)",
+			method:     "POST",
+			url:        "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a/listKeys",
+			service:    "Microsoft.Storage",
+			operations: []string{"microsoft.storage/storageaccounts/listkeys/action"},
+			wantErr:    ErrActionDenied,
 		},
 		{
 			name:    "A9 Cosmos readonlykeys POST dual → ambiguity DENY",
@@ -157,7 +176,8 @@ func TestProviderAuthorizeAction(t *testing.T) {
 			t.Parallel()
 
 			p := buildProvider(t)
-			err := p.AuthorizeAction(context.Background(), providerView(t, tc.method, tc.url), azArgs(t, tc.service))
+			ctx := authtest.ExpectOperations(t, tc.operations...)
+			err := p.AuthorizeAction(ctx, providerView(t, tc.method, tc.url), azArgs(t, tc.service))
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("AuthorizeAction err = %v, want %v", err, tc.wantErr)

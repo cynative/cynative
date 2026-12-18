@@ -132,6 +132,7 @@ func (p *githubProvider) AuthorizeAction(ctx context.Context, v authreq.View, _ 
 	}
 
 	if host := effectiveDownloadHost(v.Hostname); host != "" {
+		authreq.RecordOperation(ctx, "download")
 		if v.Method == http.MethodGet || v.Method == http.MethodHead {
 			return nil
 		}
@@ -155,6 +156,9 @@ func (p *githubProvider) AuthorizeAction(ctx context.Context, v authreq.View, _ 
 	access, err := githubhardening.ClassifyRequest(table, v.Method, v.EscapedPath)
 	if err != nil {
 		return err
+	}
+	for _, template := range access.Templates {
+		authreq.RecordOperation(ctx, access.Method+":"+template)
 	}
 
 	// GitHub runs exactly one of the routes, and nothing in the request says

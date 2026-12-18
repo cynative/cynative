@@ -3991,7 +3991,7 @@ func TestEKSAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://example/api/v1/namespaces/d/pods")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); err != nil {
+		if err := p.AuthorizeAction(authtest.ExpectOperations(t, "list:core/pods"), v, rawArgs); err != nil {
 			t.Fatalf("list pods should be allowed: %v", err)
 		}
 	})
@@ -4001,7 +4001,8 @@ func TestEKSAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://example/api/v1/namespaces/d/secrets")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
+		ctx := authtest.ExpectOperations(t, "list:resource")
+		if err := p.AuthorizeAction(ctx, v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
 			t.Fatalf("list secrets should be ErrForbidden, got %v", err)
 		}
 	})
@@ -4087,7 +4088,7 @@ func TestGKEAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://example/apis/apps/v1/namespaces/d/deployments")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); err != nil {
+		if err := p.AuthorizeAction(authtest.ExpectOperations(t, "list:apps/deployments"), v, rawArgs); err != nil {
 			t.Fatalf("list deployments should be allowed: %v", err)
 		}
 	})
@@ -4097,7 +4098,8 @@ func TestGKEAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodPost, "https://example/apis/apps/v1/namespaces/d/deployments")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
+		ctx := authtest.ExpectOperations(t, "create:apps/deployments")
+		if err := p.AuthorizeAction(ctx, v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
 			t.Fatalf("create should be ErrForbidden, got %v", err)
 		}
 	})
@@ -4169,7 +4171,7 @@ func TestAKSAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodGet, "https://example/api/v1/pods")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); err != nil {
+		if err := p.AuthorizeAction(authtest.ExpectOperations(t, "list:core/pods"), v, rawArgs); err != nil {
 			t.Fatalf("list pods should be allowed: %v", err)
 		}
 	})
@@ -4179,7 +4181,8 @@ func TestAKSAuthorizeAction(t *testing.T) {
 
 		p := newProv()
 		v := actionView(t, http.MethodPost, "https://example/api/v1/namespaces/d/pods/web/exec")
-		if err := p.AuthorizeAction(context.Background(), v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
+		ctx := authtest.ExpectOperations(t, "create:resource")
+		if err := p.AuthorizeAction(ctx, v, rawArgs); !errors.Is(err, k8sauthz.ErrForbidden) {
 			t.Fatalf("pods/exec should be ErrForbidden, got %v", err)
 		}
 	})

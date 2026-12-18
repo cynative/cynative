@@ -3,10 +3,13 @@ package audit_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/auth/authreq"
 )
 
 func TestFailure_MarkAndNoRecorder(t *testing.T) {
@@ -234,6 +237,62 @@ func TestResultFacts(t *testing.T) {
 	}
 	audit.MarkHTTP(t.Context(), 200, 0, false)
 	audit.MarkReason(t.Context(), audit.ReasonOK)
+}
+
+func TestOperationRecorderIsolation(t *testing.T) {
+	t.Parallel()
+	ctx, parent := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	authreq.RecordOperation(ctx, "parent")
+	child, result := audit.WithResult(ctx)
+	cli, cliResult := audit.WithResult(audit.WithScope(ctx, audit.Scope{Origin: "cli"}))
+	authreq.RecordOperation(cli, "ignored")
+	authreq.RecordOperation(child, "two")
+	first := result.Facts()
+	authreq.RecordOperation(child, "one")
+	authreq.RecordOperation(child, "two")
+	ops, _ := first.Operations()
+	ops[0] = "mutated"
+	for _, tc := range []struct {
+		facts audit.ResultFacts
+		want  []string
+	}{
+		{parent.Facts(), []string{"parent"}},
+		{result.Facts(), []string{"one", "two"}},
+		{first, []string{"two"}},
+		{cliResult.Facts(), nil},
+	} {
+		if got, truncated := tc.facts.Operations(); truncated || !slices.Equal(got, tc.want) {
+			t.Fatalf("operations = %q, truncated = %v, want %q", got, truncated, tc.want)
+		}
+	}
+}
+
+func TestOperationRecorderLimits(t *testing.T) {
+	t.Parallel()
+	ctx, r := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+	want := strings.Split("abcdefghijklmnop", "")
+	for _, name := range append(slices.Clone(want[1:]), "q") {
+		authreq.RecordOperation(ctx, name)
+	}
+	authreq.RecordOperation(ctx, "q")
+	if names, truncated := r.Facts().Operations(); truncated || len(names) != len(want) {
+		t.Fatalf("set at capacity = %q, truncated = %v", names, truncated)
+	}
+	authreq.RecordOperation(ctx, "z")
+	authreq.RecordOperation(ctx, "a")
+	if names, truncated := r.Facts().Operations(); !truncated || !slices.Equal(names, want) {
+		t.Fatalf("bounded operations = %q, truncated = %v", names, truncated)
+	}
+
+	boundary := strings.Repeat("a", 256)
+	for _, bad := range []string{"", boundary + "x", "path?private", "multi\nline", "non-ascii-界"} {
+		child, result := audit.WithResult(ctx)
+		authreq.RecordOperation(child, boundary)
+		authreq.RecordOperation(child, bad)
+		if names, truncated := result.Facts().Operations(); !truncated || !slices.Equal(names, []string{boundary}) {
+			t.Fatalf("with invalid %q, operations = %q, truncated = %v", bad, names, truncated)
+		}
+	}
 }
 
 func TestResultReasonCode(t *testing.T) {

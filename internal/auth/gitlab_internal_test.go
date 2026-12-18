@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cynative/cynative/internal/auth/authtest"
 	"github.com/cynative/cynative/internal/auth/exposure"
 	gitlabclass "github.com/cynative/cynative/internal/auth/gitlab"
 	"github.com/cynative/cynative/internal/cache"
@@ -131,6 +132,26 @@ func TestGitLabProvider_AuthorizesHost(t *testing.T) {
 // TestGitLabProvider_AuthorizeAction_Exposure exercises the per-category exposure
 // ceiling: reads pass by default, writes are blocked by default, a per-category
 // write override permits the matching write, and ci-variables reads are blocked.
+func TestGitLabOperationUsesTemplate(t *testing.T) {
+	t.Parallel()
+	p := newTestGitLab(t, "gitlab.com")
+	const project = "https://gitlab.com/api/v4/projects/private%2Fproject"
+	ctx := authtest.ExpectOperations(t, "GET:/api/v4/projects/{id}/issues")
+	if err := p.AuthorizeAction(ctx, actionView(t, http.MethodHead, project+"/issues.json"), noArgs()); err != nil {
+		t.Fatal(err)
+	}
+	ctx = authtest.ExpectOperations(t, "DELETE:/api/v4/projects/{id}")
+	err := p.AuthorizeAction(ctx, actionView(t, http.MethodDelete, project), noArgs())
+	if !errors.Is(err, gitlabclass.ErrExposureExceeded) {
+		t.Fatalf("delete = %v, want exposure denial", err)
+	}
+	ctx = authtest.ExpectOperations(t)
+	err = p.AuthorizeAction(ctx, actionView(t, http.MethodGet, project+"/private"), noArgs())
+	if !errors.Is(err, gitlabclass.ErrUnclassifiable) {
+		t.Fatalf("unknown route = %v, want classification miss", err)
+	}
+}
+
 func TestGitLabProvider_AuthorizeAction_Exposure(t *testing.T) {
 	t.Parallel()
 	base := gitlabclass.BaselineExposure()
