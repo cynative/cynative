@@ -458,26 +458,33 @@ func TestRun_ConversionCollectionsAndDates(t *testing.T) {
 func TestRun_ConversionCollectionLimits(t *testing.T) {
 	t.Parallel()
 
-	s := newSandbox(t, map[string]sandbox.ToolFunc{
-		"probe": func(context.Context, string) (string, error) {
-			t.Error("argument conversion dispatched invalid data")
-			return "", nil
-		},
-	}, nil)
-	got := run(t, s, `
-		const changing = new Set();
-		const item = {get x() { changing.delete(item); changing.add(item); return 1; }};
-		changing.add(item);
-		const map = new Map();
-		for (let i = 0; i < 1400; ++i) map.set(i, i);
-		for (const v of [new Uint8Array(4096), changing, map, new Date(NaN), new DataView(new ArrayBuffer(1))]) {
-			try { await probe({v}); } catch (e) { console.log(e.message); }
-		}
-	`)
-	want := strings.Repeat("sandbox: value exceeds conversion limit\n", 3) +
-		strings.Repeat("sandbox: value conversion failed\n", 2)
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	const (
+		limit  = "sandbox: value exceeds conversion limit\n"
+		failed = "sandbox: value conversion failed\n"
+	)
+	for _, tc := range []struct{ name, setup, want string }{
+		{"typed array", `const v = new Uint8Array(4096);`, limit},
+		{"mutating set", `
+			const v = new Set();
+			const item = {get x() { v.delete(item); v.add(item); return 1; }};
+			v.add(item);`, limit},
+		{"map", `const v = new Map(); for (let i = 0; i < 1400; ++i) v.set(i, i);`, limit},
+		{"invalid date", `const v = new Date(NaN);`, failed},
+		{"data view", `const v = new DataView(new ArrayBuffer(1));`, failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t, map[string]sandbox.ToolFunc{
+				"probe": func(context.Context, string) (string, error) {
+					t.Error("argument conversion dispatched invalid data")
+					return "", nil
+				},
+			}, nil)
+			got := run(t, s, tc.setup+`try { await probe({v}); } catch (e) { console.log(e.message); }`)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

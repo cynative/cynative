@@ -410,8 +410,12 @@ def verify_calls(rows, reads, denials, route=None):
             "missing scripted guard check")
     require(all(json.loads(r["result"]).get("status") == 200 and r.get("route") in ("direct", "proxy")
                 and (not route or r.get("route") == route) for r in ok), "read audit lacks route or status")
-    require(all(json.loads(r["result"]) == {"reason": "gate_denied"} and not r.get("route")
-                for r in rejected), "denial reached transport or did not come from the gate")
+    # audit_rows already checks the result schema. A gate denial must have
+    # neither an HTTP response nor a selected route.
+    for row in rejected:
+        result = json.loads(row["result"])
+        require(result["reason"] == "gate_denied" and "status" not in result and not row.get("route"),
+                "denial reached transport or did not come from the gate")
     parents = [r for r in rows if r["tool"] == "code_execution"]
     require(len(parents) == 1 + denials // 2
             and [r["outcome"] for r in parents] == ["ok"] + ["error"] * (denials // 2),
