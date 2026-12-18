@@ -1,0 +1,224 @@
+# Runtime invariants
+
+Use the section for the code you are changing alongside the [architecture](architecture.md)
+and [threat model](threat-model.md).
+
+## Agent and tools
+
+### Research loop
+
+- Keep mutable run data on `runState` in [loop.go](../../internal/agent/loop.go). Concurrent runs
+  and their `task` sub-runs share one `*Agent`. Exercise `TestRun_ConcurrentRunsShareNoMutableState`
+  under the race detector.
+- For a new per-run stop without an answer, return through `haltOr` and update both `stopNotice`
+  in [agent.go](../../internal/agent/agent.go) and `subagentStop` in [task.go](../../internal/agent/task.go).
+  Test both parent and child behavior. A missed mapping can change the CLI exit code
+  from 2 (`ErrNoAnswer`) to 1 while other tests pass.
+  Interrupts, budget exhaustion and audit failures must propagate out of sub-runs.
+- Keep `write_todos`, `task` and `verify_findings` with the loop in `internal/agent`. They use
+  private run state and perform no credentialed I/O. Deny an unparseable verifier verdict.
+
+### Adding an I/O tool
+
+1. Implement the tool in `internal/tools` and enforce its own gates. A script or MCP client can
+   call a primitive without the CLI approval wrapper. Implement `schema.StructuredRunner` for
+   parsed script results.
+2. In [toolset.go](../../internal/cli/toolset.go), add script-callable tools to `primitives` in
+   `buildRawToolSet`. Keep standalone tools such as `api_reference` outside that list.
+   `buildToolSet` wraps guarded top-level CLI calls for approval. The MCP client handles approval.
+3. Follow [httptool.go](../../internal/tools/httptool.go). When a nil Go error accompanies a
+   failure message, call `audit.MarkFailed(ctx)`. Call `audit.MarkProgress(ctx)` on useful work.
+   HTTP status 400 and above counts as failure. The sandbox forwards both counts to the loop
+   for `max_consecutive_failures`.
+4. Preserve [toolcall.Invoke](../../internal/toolcall/invoke.go) audit ordering and result
+   fencing. When the Go error is nil, only host-authored constants with no external text
+   may bypass `toolcall.WrapUntrusted`.
+5. Update the [MCP projection](../../internal/mcpserver/auditprojection.go) or the tool will be
+   recorded as `unrecognized`. Check CLI, script and MCP behavior separately.
+
+### Sandbox lifecycle
+
+Keep the [sandbox limits and teardown order](threat-model.md#weaknesses-countered) intact.
+Reserve a pending entry before argument conversion, forbid reentry, and release the entry on
+conversion failure or before applying a postback. Bound console and host diagnostics separately.
+Cancel workers before closing `s.done` and joining them. Recheck cancellation after acquiring
+a slot. Keep the watchdog armed through result inspection, join it before `ClearInterrupt` and
+allow no script-driven conversion afterward. Native Sobek work can outlast a CLI interrupt.
+
+MCP runs each script in a fresh [worker process](../../internal/scriptworker/runner.go) without
+the operator environment. Keep frames bounded and allow only named tools. The parent owns
+authorization, credentials, I/O, audit, response redaction and the hard deadline. Cancel and
+drain outstanding calls and reap the worker before releasing the slot. See [worker limits](../mcp.md#limits).
+
+## Authorization
+
+### Adding connectors or providers
+
+- For a connector, add a [connector guide](../connectors/) and entries in both
+  [connectorDocs](../../internal/auth/connector_docs_test.go) and
+  [connectorArgsKeys](../../internal/auth/connector_args_test.go). Neither table reads the
+  registry. Match the `transport.RequestArgs` JSON tag `<name>_auth` exactly, or use an empty
+  entry for a connector with no per-call block. Review MCP's connector and argument projection.
+- Change paired defaults together. Mirror `internal/config` in `internal/auth/defaults.go` for
+  AWS, GCP and Azure and in `internal/auth/k8sgate.go` for Kubernetes.
+  [defaults_internal_test.go](../../internal/auth/defaults_internal_test.go) checks all four.
+- On every Bifrost update inspect upstream `ChatCompletion` for new and excluded providers.
+  A previously excluded provider can gain chat support silently. For chat providers update
+  [CanonicalEnvKeyLookup](../../internal/llm/providers.go) and [provider docs](../providers/).
+  For exclusions update `nonChatProviders` and `TestChatProviders_ExcludedSet`. Run
+  `go test -count=1 ./internal/llm` to check the provider roster and documentation.
+
+### Request authority
+
+Follow [transport.do](../../internal/transport/transport.go). Require HTTPS, reject caller
+`Host` headers and disable automatic redirects. Run [auth.AdmitHost](../../internal/auth/authority.go)
+on the original hostname before folding case or trimming. Use the same rule for configured GitLab
+and Kubernetes hosts. Reject non-ASCII names and zoned IPs. A percent sign alone can be an
+escaped character. Detect zones with `netip.ParseAddr` and a nonempty `Zone()`. See the
+[host tests](../../internal/auth/authority_internal_test.go) for both error sentinels.
+
+`authreq.NewView` lowercases the admitted host once. `AuthorizeHost` sees a hostname and the dial
+guard sees an IP. Each action gate must therefore bind the port with `authorizeRequestPort`
+before `Inject`. An empty expected port denies. Pin 443 for cloud APIs, GitHub and managed
+Kubernetes. Use the configured port for GitLab and the kubeconfig port for Kubernetes.
+Derive the displayed Kubernetes identity and admitted authority from the same server parse.
+
+### Path classification
+
+Backends route encoded separators differently. Account for every applicable
+[path reading](../../internal/auth/authreq/path.go), including trailing-slash variants.
+The wire reading splits on literal slashes without decoding. The decoded reading splits
+after decoding. Test the backend-specific behavior when changing path handling.
+
+- **AWS** authorizes the union of operations across `PathReadings`.
+- **GCP** requires agreement on one method. Cloud Storage JSON endpoints (`isStorageJSONHost`
+  and `www.googleapis.com`) use `WireReadings` for Storage. Deny XML bucket hosts with
+  `ErrStorageXMLHost`.
+- **Kubernetes** uses the decoded path for both routing and RBAC.
+- **Azure** uses the decoded path only after `nonCanonicalPath` rejects encoded slashes and
+  empty, `.` and `..` segments.
+- **GitHub** matches the escaped path. If it matches and ends in exactly one slash, check the
+  trimmed form too. Enforce the ceilings of every top-ranked match across both forms.
+  Multi-segment parameters can appear anywhere. Download hosts only allow GET and HEAD.
+- **GitLab** splits the escaped path on literal slashes, then decodes each segment.
+  GitLab and the GitHub API both reject raw and encoded dot segments, including ones with
+  semicolon parameters, via `authreq.HasDotSegment`.
+
+Reserve `authreq.UnmatchedRequestError` for a true metadata miss. This includes AWS with zero
+matches and no unsupported-protocol candidate, GitHub or GitLab table misses, and GCP with
+zero survivors. Ambiguity, policy denials, missing permissions and metadata failures must
+never trigger the `auth.ExplainUnmatched` hint.
+
+Record each match via [authreq.RecordOperation](../../internal/auth/authreq/operations.go) before
+applying policy. Use catalog identifiers, templates or fixed labels only. Never copy request text,
+object names or the caller's `api_reference` operation. MCP projects these matches on
+`http_request` and `lookup_read` results even for policy denials. Keep the limits and grammar in
+[audit](../../internal/audit/context.go) and the [parser](../../test/lib/connector_audit/engine.py) aligned.
+
+## Routing and data
+
+### Egress
+
+- Call `auth.NewEgress(os.LookupEnv)` only in `newProcessDeps`. Egress owns all proxy
+  variable reads and routing decisions. Startup rejects HTTPS proxies and control characters
+  in `no_proxy`. Scrub proxy credentials from errors and status messages with `Egress.Scrub`.
+- Use [Egress.ConfigureTransport](../../internal/auth/egress_route.go) for guarded transports
+  and `configureTransport` within `auth`. Direct connections retain the IP guard. Proxied
+  connections clear it and dial only the proxy's canonical authority. SDKs and reusable clients
+  use `Egress.proxyForRequest` on their own transports.
+  See [proxy behavior](../proxy.md) and run `sh test/proxy.smoke.test.sh` for
+  routing or CLI audit `route` changes.
+
+### Credentials and redaction
+
+- Keep credential headers in [credentialHeaderNames](../../internal/redact/rules.go).
+  Use `redact.CredentialHeaders` and `redact.IsCredentialHeader` for request rejection, GitLab
+  lookups, response masking and audit sanitization. Use `redact.IsCredentialParam` on decoded
+  query names, including Rack bracket suffixes.
+- Check transport success and error paths, sandbox results before JavaScript, CLI approval
+  previews, model calls, Bifrost logs, audit records and doctor output. Preserve the
+  [document limits](../../internal/redact/contract_test.go) and the rules for
+  [withholding incomplete responses](../mcp.md#reading-redacted-responses).
+- Replay `schema.ReasoningBlock` unchanged only to the issuing backend. Keep reasoning out of
+  display, logs and audit. Retain `llm.NewRedactingChatModel` and `llm.WithLogRedactor`.
+- For MCP, verify the SDK-selected AWS profile and effective CA path before reading the bundle
+  once. Only then may the charged metadata client probe the region for `defaults_mode=auto`.
+- Keep [MCP credential helpers](../../internal/auth/credhelper/run.go) separate from CLI resolution.
+  Bound time and output, and hold the work charge until reaping. A recognized signed-out exit
+  allows the Azure chain to continue. Cancellation, timeout and output limits must stop it.
+
+### API metadata
+
+- `api_reference` alone implements `UngatedIO` among the CLI I/O tools. Keep it out of
+  `code_execution`, redact the arguments and never record approval. Public vendor metadata
+  uses no credentials and the decision `ungated`.
+- For Kubernetes with a target block, use `auth.TargetDocumenter` and record `unprompted`.
+  The [metadata reader](../../internal/tools/apireference_target.go) uses connector credentials.
+  Require the lookup's `Admit` check before sending each read through `transport.Client`.
+  Give each `lookup_read` its own failure and route recorders.
+- Preserve `auth.BootstrapObserver` on the detached cache leader. Only actual resolution and
+  ClusterRole calls emit `lookup_bootstrap` pairs. Propagate audit failure through
+  `audit.WithFatal`. See [lookup evidence](ci-and-release.md#lookup-evidence).
+- Cap public catalog bodies before decoding. GCP Discovery rejects oversized directories
+  before dispatch and can fall back only to a usable cached snapshot. Acquire one of 16 slots
+  before starting a document fetch and hold it until the body closes.
+- GitHub and GitLab keep `table.json` for enforcement and `docs.json` for reference and hints.
+  [openAPIHandoff](../../internal/auth/openapi_handoff.go) passes fresh table bytes to docs
+  once, in that direction only. Limit [`internal/auth/openapidoc`](../../internal/auth/openapidoc/)
+  imports to the standard library and [`internal/apiref`](../../internal/apiref/).
+- [GitLab releases](../../internal/auth/gitlab_docref.go) use their own `docs-<ref>.json`.
+  Compute the verdict from the cached gate table on each lookup. Only the master document
+  stores admission gaps.
+
+## Audit and MCP
+
+### Shared audit logs
+
+CLI and MCP processes may share a local log. Before changing [rotation](../../internal/audit/rotate.go),
+read the [locking and compression protocol](architecture.md#mcp-process-boundary).
+
+- Keep independent logs in separate private directories. Lock a stable `.lock` sibling on open
+  and append. Never unlink the locks or reuse active descriptors after unlocking. Reserve lock
+  and backup names. Reject trailing dots and spaces. Verify alternate spellings by file identity.
+- An extensionless log and its `.gz` sibling share a startup lock. Probe competing names, locks
+  and legacy backups before marking the claim under both locks. Share a five-second deadline
+  across the two waits. Check actual MCP settlement deadlines again before writing the mark.
+- Check the last byte of a nonempty log under lock before every append. Rotate the whole file
+  if its final line is incomplete, even with age retention off. Keep at most 10 backup generations.
+- Compression is opt-in. Reserve `.gz.part` and `.gz.job` under lock. Keep those and the backup
+  open while compressing outside it. Pruning marks the job before removing partial, job and
+  backup in order. Verify the original mark and file identities under lock before publishing.
+  On Windows confirm pending deletion or absence for the exact entry before ignoring an error.
+
+### Call lifecycle
+
+- Record the attempt before execution and the result before replying. Link script and lookup
+  children by `parent_call_id` in both phases. Distinguish client cancellation from timeouts.
+- [Logger](../../internal/audit/audit.go) latches its first marshal, write or settlement
+  failure. Later writes return that failure without appending. Propagate it through
+  `Logger.Closer` even if the originating call has returned.
+- Acquire a hold through `audit.Holder` for work that can record late. Release it when done.
+  The closer waits up to `auth.BootstrapDrainTimeout` unless a failure has latched, reports
+  outstanding holds as `audit.PendingRecordsError` matching `ErrLog`, and refuses new holds
+  once waiting ends. Never send a call if its audit start failed.
+- Reserve MCP streams before config and discovery. Only the stdio adapter writes protocol
+  stdout. Keep stderr events fixed and bounded, drain SDK, Go logger and child output to
+  discard, and route crash output to null. Startup settles at SDK session binding or when
+  aborted startup returns. Require valid Unicode for string IDs. Allow two active calls, or
+  one when `sandbox_max_concurrency` is 1. See the [MCP operator guide](../mcp.md).
+- Keep actor and origin `mcp` on both phases, guarded calls `delegated`, and attribution at
+  process scope. Preserve `mcp/1` projections for arguments and typed results. Hosts and
+  bounded redacted paths can contain caller data.
+- In [MCP startup](../../internal/cli/mcp.go), attach the work gate to Egress before discovery.
+  Use the same gate for audit settlement. A pending append blocks new work commits. Expiry
+  closes the gate even if the writer is blocked. Cancellation before admission leaves the
+  audit latch clear. Drain network and detached work before closing the audit sink.
+- Apply `ChargeHTTP` after routing, TLS and timeouts, including AWS service, container and IMDS
+  clients and Google ADC refresh and metadata clients. Charge extra connection acquisitions
+  and charge opaque credential adapters or helpers once after locking. Get ADC discovery and
+  lazy resolution from Egress. Bound file and metadata reads, validate metadata flavor and
+  reject redirects.
+- Shared bootstrap work retains caller values and follows the process root and its own
+  deadline even when all waiters leave. Release the root callback and context on completion.
+  Hold the detached slot until the worker exits. Each MCP bootstrap cache retains up to
+  128 successful entries in insertion order.
