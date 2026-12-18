@@ -189,7 +189,7 @@ func WithAWSPlaceholderCA(e *Egress, placeholder func() ([]byte, error)) *Egress
 func AWSMCPOptionsForTest(
 	e *Egress, pool *x509.CertPool, caPEM []byte, sources ...any,
 ) (awsconfig.LoadOptions, *http.Client, error) {
-	options, main := e.awsMCPOptions(sources, pool, caPEM)
+	options, main, _ := e.awsMCPOptions(sources, pool, caPEM)
 	var opts awsconfig.LoadOptions
 	for _, option := range options {
 		if err := option(&opts); err != nil {
@@ -297,9 +297,15 @@ func GlabCredentialsForTest(
 }
 
 // ReadMCPAWSRoots reads the selected CA bundle into a pool.
-//
-//nolint:gochecknoglobals // test export.
-var ReadMCPAWSRoots = readMCPAWSRoots
+func ReadMCPAWSRoots(
+	open func(string) (io.ReadCloser, error), env awsconfig.EnvConfig, profile *awsconfig.SharedConfig,
+) (*x509.CertPool, error) {
+	roots := newMCPAWSRoots(env, profile)
+	if err := roots.load(open); err != nil {
+		return nil, err
+	}
+	return roots.pool, nil
+}
 
 // RemoveMCPChargedSendForTest strips the shim from one stack.
 //

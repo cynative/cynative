@@ -22,6 +22,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 
 	"github.com/cynative/cynative/internal/auth"
 	"github.com/cynative/cynative/internal/workgate"
@@ -377,15 +378,17 @@ func TestMCPAWS_SDKNeverOpensCA(t *testing.T) {
 	})
 	t.Run("bundle added after preflight", func(t *testing.T) {
 		t.Parallel()
-		env := awsProfileFixture(t, mcpAWSStaticProfile)
-		transports := &caTransports{reply: func(*http.Request) *http.Response {
-			return mcpAWSReply(http.StatusOK, mcpAWSCallerIdentityOK)
+		const profile = mcpAWSStaticProfile + "defaults_mode = auto\nec2_metadata_service_endpoint = http://metadata.test\n"
+		env := awsProfileFixture(t, profile)
+		env.EC2IMDSClientEnableState = imds.ClientEnabled
+		transports := &caTransports{reply: func(req *http.Request) *http.Response {
+			return mcpAWSMetadataReply(req.URL.Path)
 		}}
 		e := caEgress(t, env, workgate.New(t.Context(), workgate.Config{}), &caOpener{}, transports)
 		loader := realAWSLoader(env, mcpAWSRegion)
 		e = auth.WithAWSFinalLoader(e,
 			func(ctx context.Context, options ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
-				late := mcpAWSStaticProfile + "ca_bundle = /nonexistent/late-ca.pem\n"
+				late := profile + "ca_bundle = /nonexistent/late-ca.pem\n"
 				if err := os.WriteFile(env.SharedConfigFile, []byte(late), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -461,9 +464,11 @@ func TestMCPAWS_CASelectionChanged(t *testing.T) {
 func TestMCPAWS_DefaultsModeAutoUsesChargedIMDS(t *testing.T) {
 	t.Parallel()
 
+	oldPEM, _, _ := testCA(t)
 	caPEM, pool, _ := testCA(t)
 	env := awsProfileFixture(t, mcpAWSStaticProfile+"region = us-west-2\ndefaults_mode = auto\n"+
 		"ec2_metadata_service_endpoint = http://metadata.test\nca_bundle = /fixture/ca.pem\n")
+	env.EC2IMDSClientEnableState = imds.ClientEnabled
 	gate := workgate.New(t.Context(), workgate.Config{WireBurst: 2, WireRate: 0.001})
 	transports := &caTransports{reply: func(req *http.Request) *http.Response {
 		if req.URL.Path == "/latest/dynamic/instance-identity/document" {
@@ -472,10 +477,26 @@ func TestMCPAWS_DefaultsModeAutoUsesChargedIMDS(t *testing.T) {
 
 		return mcpAWSMetadataReply(req.URL.Path)
 	}}
-	cfg, err := auth.LoadAWSSDKConfigForTest(t.Context(),
-		caEgress(t, env, gate, &caOpener{files: map[string][]byte{"/fixture/ca.pem": caPEM}}, transports))
+	const path = "/fixture/ca.pem"
+	opener := &caOpener{files: map[string][]byte{path: oldPEM}}
+	e := caEgress(t, env, gate, opener, transports)
+	load := realAWSLoader(env, mcpAWSRegion)
+	e = auth.WithAWSFinalLoader(e,
+		func(ctx context.Context, options ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+			cfg, err := load(ctx, options...)
+			if n := transports.sends.Load(); n != 0 {
+				t.Errorf("sent %d metadata requests before checking the loaded CA path", n)
+			}
+			// A replacement at the same path must be picked up before the first send.
+			opener.files[path] = caPEM
+			return cfg, err
+		})
+	cfg, err := auth.LoadAWSSDKConfigForTest(t.Context(), e)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.DefaultsMode != aws.DefaultsModeAuto || len(opener.paths) != 1 || opener.paths[0] != path {
+		t.Fatalf("mode = %q, CA reads = %v", cfg.DefaultsMode, opener.paths)
 	}
 	if cfg.RuntimeEnvironment.EC2InstanceMetadataRegion != mcpAWSIMDSRegion {
 		t.Fatalf("auto mode IMDS region = %q", cfg.RuntimeEnvironment.EC2InstanceMetadataRegion)
@@ -493,6 +514,49 @@ func TestMCPAWS_DefaultsModeAutoUsesChargedIMDS(t *testing.T) {
 		}
 	}
 	assertMCPGateExhausted(t, gate)
+}
+
+func TestMCPAWS_DefaultsModeAutoUnavailable(t *testing.T) {
+	t.Parallel()
+	t.Run("no metadata", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := loadAWSWithoutMetadata(t, false)
+		if err != nil || cfg.DefaultsMode != aws.DefaultsModeAuto ||
+			cfg.RuntimeEnvironment.EC2InstanceMetadataRegion != "" {
+			t.Fatalf("metadata unavailable: mode=%q region=%q err=%v",
+				cfg.DefaultsMode, cfg.RuntimeEnvironment.EC2InstanceMetadataRegion, err)
+		}
+	})
+	t.Run("cancelled during discovery", func(t *testing.T) {
+		t.Parallel()
+		_, err := loadAWSWithoutMetadata(t, true)
+		if err == nil || err.Error() != mcpAWSConfigFailure {
+			t.Fatalf("cancelled metadata probe: %v", err)
+		}
+	})
+}
+
+func loadAWSWithoutMetadata(t *testing.T, cancelProbe bool) (aws.Config, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	env := awsProfileFixture(t, mcpAWSStaticProfile+"defaults_mode = auto\n")
+	env.EC2IMDSClientEnableState = imds.ClientEnabled
+	transports := &caTransports{reply: func(req *http.Request) *http.Response {
+		if req.URL.Path == "/latest/api/token" {
+			return mcpAWSMetadataReply(req.URL.Path)
+		}
+		if cancelProbe {
+			cancel()
+		}
+		return mcpAWSReply(http.StatusNotFound, "private metadata response")
+	}}
+	cfg, err := auth.LoadAWSSDKConfigForTest(ctx,
+		caEgress(t, env, workgate.New(t.Context(), workgate.Config{}), &caOpener{}, transports))
+	if transports.sends.Load() != 2 {
+		t.Fatalf("metadata requests = %d, want token and region", transports.sends.Load())
+	}
+	return cfg, err
 }
 
 func testMCPAWSCA(t *testing.T) {

@@ -87,7 +87,7 @@ type workGateClientCase struct {
 func workGateHTTPClients() []workGateClientCase {
 	return []workGateClientCase{
 		{"AWS SDK client", func(ctx context.Context, e *Egress) error {
-			_, main := e.awsMCPOptions(nil, nil, nil)
+			_, main, _ := e.awsMCPOptions(nil, nil, nil)
 
 			return sendWorkGateProbe(ctx, main)
 		}},

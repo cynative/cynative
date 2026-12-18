@@ -182,8 +182,12 @@ func testMCPAWSMetadataClients(t *testing.T) {
 	}
 	var ec2 ec2rolecreds.Options
 	opts.EC2RoleCredentialOptions(&ec2)
-	if opts.DefaultsModeOptions.IMDSClient != ec2.Client || opts.DefaultsModeOptions.Mode != "" {
-		t.Fatal("defaults-mode must use the same fast client and leave SDK mode selection intact")
+	metadata, ok := ec2.Client.(*imds.Client)
+	if !ok || opts.DefaultsModeOptions.IMDSClient == nil || opts.DefaultsModeOptions.Mode != "" {
+		t.Fatal("missing IMDS clients or overridden SDK mode selection")
+	}
+	if _, err := opts.DefaultsModeOptions.IMDSClient.GetRegion(t.Context(), nil); err == nil || len(sends) != 0 {
+		t.Fatalf("SDK loading must leave metadata untouched: %v, sends %v", err, sends)
 	}
 	if _, err := endpointcreds.New("http://container.test/token", opts.EndpointCredentialOptions).
 		Retrieve(t.Context()); err != nil {
@@ -192,7 +196,7 @@ func testMCPAWSMetadataClients(t *testing.T) {
 	if _, err := ec2rolecreds.New(opts.EC2RoleCredentialOptions).Retrieve(t.Context()); err != nil {
 		t.Fatalf("IMDS credentials: %v (wire paths %v)", err, sends)
 	}
-	region, regionErr := opts.DefaultsModeOptions.IMDSClient.GetRegion(t.Context(), &imds.GetRegionInput{})
+	region, regionErr := metadata.GetRegion(t.Context(), &imds.GetRegionInput{})
 	if regionErr != nil || region.Region != "us-east-1" {
 		t.Fatalf("auto-mode IMDS region = %v, error = %v", region, regionErr)
 	}

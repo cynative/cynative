@@ -43,32 +43,33 @@ type awsConfigSources struct {
 	profile func(context.Context, awsconfig.EnvConfig) (*awsconfig.SharedConfig, error)
 	load    func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error)
 	newIMDS func(aws.Config, ...func(*imds.Options)) *imds.Client
-	// openCA opens the selected CA bundle for the preflight read.
+	// openCA opens the bundle after the SDK confirms the selection.
 	openCA func(string) (io.ReadCloser, error)
 	// placeholderCA keeps the SDK from opening a CA file or retaining any
 	// operator-provided bundle bytes in its configuration sources.
 	placeholderCA func() ([]byte, error)
 }
 
-// awsMCPOptions returns the MCP load options and the charged client every
-// service call sends through. The SDK's own HTTP client during the load is the
-// placeholder; the shim routes service sends to main, and the IMDS and
-// container credential providers get their own charged clients. caPEM is
-// handed to the SDK as a reader so it never opens the CA file, and pool is the
-// trust the charged clients use.
+// awsMCPOptions gives the SDK a throwaway CA and a placeholder that refuses
+// sends. Service requests use main. Credential providers use the appropriate
+// charged client for their endpoint.
 func (e *Egress) awsMCPOptions(
 	sources []any, pool *x509.CertPool, caPEM []byte,
-) ([]func(*awsconfig.LoadOptions) error, *http.Client) {
+) ([]func(*awsconfig.LoadOptions) error, *http.Client, *imds.Client) {
 	main := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, pool)
 	// The SDK never applies the custom bundle to the container credential
 	// endpoint, which may be HTTPS on any host, so it keeps system roots as in
 	// the research CLI.
 	container := e.awsChargedClient(0, 0, mcpAWSHTTPTimeout, nil)
-	metadata := e.awsSources.newIMDS(aws.Config{
+	metaConfig := aws.Config{
 		HTTPClient:    e.awsChargedClient(mcpIMDSDialTimeout, mcpIMDSHeaderTimeout, mcpIMDSHTTPTimeout, pool),
 		Logger:        logging.Nop{},
 		ConfigSources: sources,
-	})
+	}
+	metadata := e.awsSources.newIMDS(metaConfig)
+	// Let the SDK resolve the mode and environment, but defer the automatic
+	// region probe until the selected profile and trust roots are verified.
+	disabled := e.awsSources.newIMDS(metaConfig, func(o *imds.Options) { o.ClientEnableState = imds.ClientDisabled })
 
 	return []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithLogger(logging.Nop{}),
@@ -80,9 +81,8 @@ func (e *Egress) awsMCPOptions(
 			o.APIOptions = append(slices.Clip(o.APIOptions), removeMCPChargedSend)
 		}),
 		awsconfig.WithEC2RoleCredentialOptions(func(o *ec2rolecreds.Options) { o.Client = metadata }),
-		// An empty mode leaves the SDK's environment and shared-profile selection intact.
-		awsconfig.WithDefaultsMode("", func(o *awsconfig.DefaultsModeOptions) { o.IMDSClient = metadata }),
-	}, main
+		awsconfig.WithDefaultsMode("", func(o *awsconfig.DefaultsModeOptions) { o.IMDSClient = disabled }),
+	}, main, metadata
 }
 
 func (e *Egress) awsChargedClient(dial, headers, overall time.Duration, pool *x509.CertPool) *http.Client {
@@ -136,10 +136,6 @@ func (e *Egress) loadMCPAWS(ctx context.Context) (aws.Config, error) {
 	if policyErr := validateAWSProfile(env, profile); policyErr != nil {
 		return aws.Config{}, policyErr
 	}
-	pool, err := readMCPAWSRoots(sources.openCA, env, profile)
-	if err != nil {
-		return aws.Config{}, err
-	}
 	// Only the charged clients need real trust roots. Even a valid bundle can
 	// contain unrelated material that should not live in the SDK's reader.
 	caPEM, err := sources.placeholderCA()
@@ -147,14 +143,13 @@ func (e *Egress) loadMCPAWS(ctx context.Context) (aws.Config, error) {
 		return aws.Config{}, errMCPAWSConfig
 	}
 
-	return e.loadCheckedAWS(ctx, env, profile, pool, caPEM)
+	return e.loadCheckedAWS(ctx, env, profile, caPEM)
 }
 
 func (e *Egress) loadCheckedAWS(
 	ctx context.Context,
 	env awsconfig.EnvConfig,
 	profile *awsconfig.SharedConfig,
-	pool *x509.CertPool,
 	caPEM []byte,
 ) (aws.Config, error) {
 	configSources := []any{env}
@@ -165,7 +160,8 @@ func (e *Egress) loadCheckedAWS(
 	}
 
 	processSelected := false
-	opts, main := e.awsMCPOptions(configSources, pool, caPEM)
+	roots := newMCPAWSRoots(env, profile)
+	opts, main, metadata := e.awsMCPOptions(configSources, roots.pool, caPEM)
 	opts = append(
 		opts,
 		awsconfig.WithSharedConfigFiles(awsSharedFiles(env.SharedConfigFile, awsconfig.DefaultSharedConfigFiles)),
@@ -181,11 +177,21 @@ func (e *Egress) loadCheckedAWS(
 	if err != nil {
 		return aws.Config{}, errMCPAWSConfig
 	}
-	if loadedAWSProfile(cfg) != profileName {
-		return aws.Config{}, ErrMCPCredentialHelper
+	if err = checkAWSSelection(cfg, profileName, roots.path); err != nil {
+		return aws.Config{}, err
 	}
-	if caErr := checkAWSCASelection(cfg, env, profile); caErr != nil {
-		return aws.Config{}, caErr
+	if err = roots.load(e.awsSources.openCA); err != nil {
+		return aws.Config{}, err
+	}
+	if cfg.DefaultsMode == aws.DefaultsModeAuto {
+		// Match the SDK's best-effort probe. A cancelled load still fails.
+		region, probeErr := metadata.GetRegion(ctx, &imds.GetRegionInput{})
+		if ctx.Err() != nil {
+			return aws.Config{}, errMCPAWSConfig
+		}
+		if probeErr == nil {
+			cfg.RuntimeEnvironment.EC2InstanceMetadataRegion = region.Region
+		}
 	}
 	// The shim stays in cfg.APIOptions, so a client built later from cfg also
 	// sends through main, an IMDS client included.
@@ -202,16 +208,6 @@ func awsSharedFiles(path string, defaults []string) []string {
 	}
 
 	return defaults
-}
-
-func loadedAWSProfile(cfg aws.Config) string {
-	for _, source := range cfg.ConfigSources {
-		if profile, ok := source.(awsconfig.SharedConfig); ok {
-			return profile.Profile
-		}
-	}
-
-	return ""
 }
 
 func validateAWSProfile(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) error {

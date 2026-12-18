@@ -8,24 +8,31 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
 
-// readMCPAWSRoots builds the trust pool from the environment or the selected
-// profile's own CA file. Source profiles do not supply a bundle. Only the
-// pool is retained, never the input bytes.
-func readMCPAWSRoots(
-	open func(string) (io.ReadCloser, error),
-	env awsconfig.EnvConfig,
-	profile *awsconfig.SharedConfig,
-) (*x509.CertPool, error) {
-	path := selectedAWSCABundle(env, profile)
-	if path == "" {
-		return nil, nil //nolint:nilnil // No custom CA means use system roots.
+// The SDK constructs credential clients during loading. Give them an empty
+// private pool for a custom bundle, then fill it once after checking the
+// final configuration and before any of the clients can send.
+type mcpAWSRoots struct {
+	path string
+	pool *x509.CertPool
+}
+
+func newMCPAWSRoots(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) mcpAWSRoots {
+	roots := mcpAWSRoots{path: selectedAWSCABundle(env, profile)}
+	if roots.path != "" {
+		roots.pool = x509.NewCertPool()
 	}
-	pem, err := readCredentialFile(path, open)
-	pool := x509.NewCertPool()
-	if err != nil || !pool.AppendCertsFromPEM(pem) {
-		return nil, ErrMCPAWSCA
+	return roots
+}
+
+func (r mcpAWSRoots) load(open func(string) (io.ReadCloser, error)) error {
+	if r.path == "" {
+		return nil
 	}
-	return pool, nil
+	pem, err := readCredentialFile(r.path, open)
+	if err != nil || !r.pool.AppendCertsFromPEM(pem) {
+		return ErrMCPAWSCA
+	}
+	return nil
 }
 
 func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) string {
@@ -36,10 +43,9 @@ func selectedAWSCABundle(env awsconfig.EnvConfig, profile *awsconfig.SharedConfi
 	return profile.CustomCABundle
 }
 
-// checkAWSCASelection refuses a load whose sources name a different CA bundle
-// than the preflight read, so a file edited between the two never selects a
-// bundle the charged clients do not trust.
-func checkAWSCASelection(cfg aws.Config, env awsconfig.EnvConfig, profile *awsconfig.SharedConfig) error {
+// Validate the SDK's effective selection. A profile bundle shadowed by
+// AWS_CA_BUNDLE has no effect on the client's trust roots.
+func checkAWSSelection(cfg aws.Config, profileName, bundle string) error {
 	var loadedEnv awsconfig.EnvConfig
 	var loadedProfile awsconfig.SharedConfig
 	for _, source := range cfg.ConfigSources {
@@ -51,7 +57,10 @@ func checkAWSCASelection(cfg aws.Config, env awsconfig.EnvConfig, profile *awsco
 		}
 	}
 
-	if selectedAWSCABundle(loadedEnv, &loadedProfile) != selectedAWSCABundle(env, profile) {
+	if loadedProfile.Profile != profileName {
+		return ErrMCPCredentialHelper
+	}
+	if selectedAWSCABundle(loadedEnv, &loadedProfile) != bundle {
 		return ErrMCPAWSCA
 	}
 

@@ -52,6 +52,7 @@ func TestMCPAWS_RealRefresh(t *testing.T) {
 				"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(dir, "credentials"),
 				"AWS_CA_BUNDLE=" + filepath.Join(dir, "roots.pem"),
 				"AWS_LOGIN_CACHE_DIRECTORY=" + dir, "AWS_EC2_METADATA_DISABLED=true",
+				"AWS_DEFAULTS_MODE=auto", "AWS_EXECUTION_ENV=fixture",
 				"AWS_PROFILE=default", "AWS_REGION=" + mcpAWSRegion, "AWS_MAX_ATTEMPTS=1",
 			}
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -97,6 +98,11 @@ func TestMCPAWSRefreshProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoBundleCanary(t, cfg)
+	wantRuntime := aws.RuntimeEnvironment{EnvironmentIdentifier: "fixture", Region: mcpAWSRegion}
+	if cfg.DefaultsMode != aws.DefaultsModeAuto || cfg.RuntimeEnvironment != wantRuntime ||
+		transport.sends.Load() != 0 {
+		t.Fatal("auto mode lost the environment or contacted disabled instance metadata")
+	}
 
 	_, err = cfg.Credentials.Retrieve(t.Context())
 	_, served := transport.snapshot()

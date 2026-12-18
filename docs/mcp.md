@@ -149,9 +149,12 @@ MCP reports `executable_credentials_disabled` for AWS profiles that select
 `credential_process`, including through a source profile, and for Google
 executable ADC sources. Use a supported credential source to enable the
 connector. AWS and EKS honor a custom CA bundle from `AWS_CA_BUNDLE` or
-the selected profile's `ca_bundle` for their own control calls. MCP reads
-the selected regular file once at startup, up to 1 MiB. Restart the process
-after changing the file. A missing, invalid, oversized or non-regular bundle
+the selected profile's `ca_bundle` for their own control calls. MCP checks
+that the SDK selected the same profile and effective bundle path, then
+reads the selected regular file once at startup, up to 1 MiB. Even with
+`defaults_mode=auto`, instance metadata discovery waits for these checks.
+Restart the process after replacing a running server's bundle. A changed
+bundle path or a missing, invalid, oversized or non-regular bundle
 disables the connector with `aws_ca_unavailable`. The guarded transport and
 the container credential endpoint retain their own roots. Clients see a
 fixed message if an AWS credential refresh fails.
