@@ -155,9 +155,11 @@ new call on the same connection. Work already sent to a connector can still
 finish. Check the audit before retrying any operation with side effects.
 
 Two tool calls can run at once per process. Setting `sandbox_max_concurrency`
-to 1 also limits the process to one active call. If you get
-`cynative mcp: busy, retry shortly`, retry with a fresh request ID after a
-slot opens. Keep IDs unique while a call is active or its reply is queued.
+to 1 also limits the process to one active call. A full server or a request
+rate limit returns `cynative mcp: busy, retry shortly` as a tool error.
+For MCP `2026-07-28`, the result includes `"resultType":"complete"`.
+Wait briefly and retry with a fresh request ID.
+Keep IDs unique while a call is active or its reply is queued.
 A duplicate ID or an invalid request ID, including a string with an unpaired
 UTF-16 surrogate, can close the connection. A `notifications/cancelled`
 notification stops the named pending call and suppresses its reply. An

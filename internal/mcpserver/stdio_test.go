@@ -108,7 +108,7 @@ func (p stdioPeer) write(t *testing.T, frame string) {
 	synctest.Wait()
 }
 
-func (p stdioPeer) serve(t *testing.T, cfg mcpserver.ServerConfig) {
+func (p stdioPeer) serve(t *testing.T, cfg mcpserver.ServerConfig) *mcpserver.Server {
 	t.Helper()
 	override := cfg.RequestContext
 	cfg.RequestContext = p.adapter.RequestContext
@@ -132,6 +132,7 @@ func (p stdioPeer) serve(t *testing.T, cfg mcpserver.ServerConfig) {
 		<-done
 	})
 	synctest.Wait()
+	return srv
 }
 
 func (p stdioPeer) expectStop(t *testing.T, diagnostic string) {
@@ -375,6 +376,8 @@ func testStdioBatchRevisions(t *testing.T) {
 		{name: "2024-11-05", version: "2024-11-05", allowed: true},
 		{name: "modern without initialize", singleton: discover},
 		{name: "modern member", version: "2025-03-26", batch: "[" + discover + "]"},
+		{name: "repeated metadata", version: "2025-03-26", batch: "[" +
+			strings.Replace(discover, latestMeta, latestMeta+`,"_meta":{}`, 1) + "]"},
 		{name: "2025-06-18 member", version: "2025-03-26", batch: "[" + modernList(1, "2025-06-18") + "]"},
 		{name: "initialize member", version: "2025-03-26", batch: "[" + initLegacy + "]"},
 		{name: "after discover", version: "2025-03-26", singleton: discover},
@@ -692,17 +695,80 @@ func TestMCP_WireRate(t *testing.T) {
 			p.send(t, req)
 			requireRPCError(t, p.lastReply(t), mcpserver.CodeWireRate, "redacted: "+mcpserver.WireRateText)
 		}
-		p.send(t, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":"wrong"}`)
-		result := p.lastReply(t)
-		if result.Error != nil || !bytes.Contains(result.Result, []byte("redacted: "+mcpserver.BusyText)) ||
-			!bytes.Contains(result.Result, []byte(`"isError":true`)) || audits.Load() != 0 || took != 7 {
-			t.Fatalf(
-				"rate result = %s, error = %v, audits = %d, charges = %d",
-				result.Result,
-				result.Error,
-				audits.Load(),
-				took,
-			)
+		// The last handshake revision forbids batching but still uses legacy results.
+		for _, req := range []string{
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":"wrong"}`,
+			`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"code_execution",` +
+				strings.Replace(latestMeta, latestVersion, legacyVersion, 1) + `}}`,
+		} {
+			p.send(t, req)
+			legacy := p.lastReply(t)
+			requireReply(t, legacy, "redacted: "+mcpserver.BusyText, true)
+			if bytes.Contains(legacy.Result, []byte(`"resultType"`)) {
+				t.Fatalf("legacy result = %s", legacy.Result)
+			}
+		}
+		if audits.Load() != 0 || took != 8 {
+			t.Fatalf("audits = %d, charges = %d", audits.Load(), took)
+		}
+	})
+}
+
+func TestMCP_StdioModernBusy(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var events strings.Builder
+		d := mcpserver.NewDiagnostics(&events)
+		var allow bool
+		p := newStdioPeer(t, mcpserver.StdioConfig{
+			AllowRequest: func() bool { return allow },
+			Diagnostics:  d,
+		}, nil)
+		var calls, records int
+		cfg := configFor(t, fixtureTool{name: codeToolName, run: func(context.Context, string) (string, error) {
+			calls++
+			return "ok", nil
+		}})
+		cfg.Diagnostics = d
+		cfg.Sink = auditFunc(func(audit.Record) error { records++; return nil })
+		srv := p.serve(t, cfg)
+		const call = `{"jsonrpc":"2.0","id":"%s","method":"tools/call","params":{` +
+			`"name":"code_execution","arguments":{},` + latestMeta + `}}`
+		checkBusy := func(id string) {
+			t.Helper()
+			p.send(t, fmt.Sprintf(call, id))
+			reply := p.lastReply(t)
+			busy := requireReply(t, reply, mcpserver.BusyText, true)
+			wire := decodeResult[struct {
+				ResultType string `json:"resultType"`
+			}](t, reply)
+			_, hasID := busy.Meta["io.github.cynative/callId"]
+			_, hasScript := busy.Meta["io.github.cynative/script"]
+			if reply.ID.Raw() != id || wire.ResultType != "complete" || hasID || hasScript || calls != 0 ||
+				records != 0 {
+				t.Fatalf("%s refusal = %s, calls = %d, records = %d", id, reply.Result, calls, records)
+			}
+		}
+		checkBusy("rate")
+		allow = true
+		release, err := mcpserver.AdmitForTest(t.Context(), srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBusy("slot")
+		release()
+
+		p.send(t, fmt.Sprintf(call, "retry"))
+		retry := p.lastReply(t)
+		result := decodeResult[mcp.CallToolResult](t, retry)
+		if retry.ID.Raw() != "retry" || result.IsError || result.Meta["io.github.cynative/callId"] != "host-call-1" ||
+			calls != 1 || records != 2 {
+			t.Fatalf("retry = %s, calls = %d, records = %d", retry.Result, calls, records)
+		}
+		const want = "cynative mcp: counters slot_busy=0 rate_limited=1 dropped=0\n" +
+			"cynative mcp: counters slot_busy=1 rate_limited=0 dropped=0\n"
+		if flushErr := d.Flush(t.Context()); flushErr != nil || events.String() != want {
+			t.Fatalf("refusal diagnostics = %q, %v", events.String(), flushErr)
 		}
 	})
 }

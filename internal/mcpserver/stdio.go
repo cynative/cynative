@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -358,7 +357,7 @@ func (s *Stdio) admitsBatch(frame wireFrame) bool {
 		return false
 	}
 	for _, m := range frame.messages {
-		if m.noBatch || m.method == initializeMethod {
+		if forbidsBatch(m.revision) || m.method == initializeMethod {
 			return false
 		}
 	}
@@ -426,7 +425,7 @@ func (s *Stdio) routeCall(m wireMessage, input *stdioInput) {
 	if batch := input.batch; batch != nil {
 		batch.members = append(batch.members, request)
 		batch.forwarded++
-	} else if m.noBatch || m.method == discoverMethod {
+	} else if forbidsBatch(m.revision) || m.method == discoverMethod {
 		s.batching = batchForbidden
 	}
 	s.pending[request.id] = request
@@ -531,14 +530,7 @@ func (s *Stdio) finishLocal(batch *stdioBatch) {
 }
 
 func (s *Stdio) refuseCall(m wireMessage, request *stdioRequest) {
-	var data []byte
-	if m.method == callToolMethod {
-		// The result consists only of the built-in text content and a boolean.
-		result, _ := json.Marshal(busyResult(s.cfg.Redact))
-		data = m.responseBytes("result", result)
-	} else {
-		data = m.responseBytes("error", fixedErrorBytes(CodeWireRate, nil, s.cfg.Redact))
-	}
+	data := m.refusalBytes(s.cfg.Redact)
 	if request.batch == nil {
 		s.enqueueOutput(wireLine([][]byte{data}, false), []jsonrpc.ID{request.id})
 		return

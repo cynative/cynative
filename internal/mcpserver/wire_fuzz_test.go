@@ -60,6 +60,7 @@ func FuzzStdioEnvelope(f *testing.F) {
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":{}}}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":true}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"_meta":{}}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18"}}}`,
 	} {
 		f.Add(frame)
