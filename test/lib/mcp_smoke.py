@@ -407,6 +407,7 @@ def check_pressure(first, second, completed, audit):
     # Touch the allocation so a lazy mapping is also charged on Darwin.
     large = "let a = new Uint8Array(448 * 1024 * 1024); a.fill(1); while (true) {}"
     reply = first.result(first.script(large, timeout_seconds=12), error=True)
+    require("timed out" not in reply, "allocation hit the script deadline instead of the worker memory limit")
     require("worker failed" in reply, "allocation exceeded budget without terminating the worker")
     first.healthy()
 

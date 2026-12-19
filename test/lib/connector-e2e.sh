@@ -24,6 +24,44 @@ _connector_e2e_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 # shellcheck disable=SC1091  # sourced at runtime via a $0-relative path.
 . "$_connector_e2e_dir/lib/e2e-guardrails.sh"
 
+# The macOS runners can take a while to start a cold Python interpreter.
+# Stop early on a crashed fixture and bound the wait for a stalled one.
+e2e_fixture_port() { # PORT_FILE PID DESCRIPTION
+	_i=0
+	while [ ! -s "$1" ]; do
+		_i=$((_i + 1))
+		if ! kill -0 "$2" 2>/dev/null || [ "$_i" -ge 300 ]; then
+			printf 'FAIL: %s did not start\n' "$3" >&2
+			return 1
+		fi
+		sleep 0.1
+	done
+	cat "$1"
+}
+
+e2e_stop_llm() {
+	if [ -n "${llm_pid:-}" ]; then
+		kill "$llm_pid" 2>/dev/null || true
+		wait "$llm_pid" 2>/dev/null || true
+		llm_pid=''
+	fi
+}
+
+# Set llm_port and llm_pid in the calling shell. Keep the connector and
+# hosted model credentials out of the loopback server's environment.
+e2e_start_llm() { # WORKDIR SCRIPT [ROLE]
+	e2e_stop_llm
+	_port_file=$1/llm.port
+	shift
+	rm -f "$_port_file"
+	env -i PATH="$PATH" python3 -I "$_connector_e2e_dir/lib/fake-llm.py" "$_port_file" "$@" &
+	llm_pid=$!
+	llm_port=$(e2e_fixture_port "$_port_file" "$llm_pid" "fake model") || return 1
+	case "$llm_port" in
+		'' | *[!0-9]*) printf 'FAIL: invalid fake model port\n' >&2; return 1 ;;
+	esac
+}
+
 # arbitrate PARSER_RC CLASSIFY_RC -> final phase status. Pure (no guardrail library
 # calls), so an offline caller can exercise it directly. A security breach (4)
 # dominates even a timeout or budget hit; otherwise a nonzero classifier (2 timeout /

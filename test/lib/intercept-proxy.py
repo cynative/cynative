@@ -174,7 +174,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         raise AttributeError(name)
 
 
-class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+# HTTPServer does a blocking reverse lookup before it starts listening.
+class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 

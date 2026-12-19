@@ -49,6 +49,39 @@ jobs:
       - name: Check
         run: make check
 
+  native-mcp:
+    # Exercise the release smoke on the same runners before cutting a tag.
+    # Linux already runs the complete proxy suite in make check.
+    name: MCP smoke (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-26-intel, arch: amd64 }
+          - { runner: windows-latest, arch: amd64 }
+          - { runner: windows-11-arm, arch: arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the release target
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: ${{ matrix.arch }}
+        run: go build -ldflags="-s -w" ./cmd/cynative
+      - name: Check MCP and loopback proxy on macOS
+        if: runner.os == 'macOS'
+        run: sh test/proxy.smoke.test.sh --mcp-only "$PWD/cynative"
+      - name: Check MCP on Windows
+        if: runner.os == 'Windows'
+        run: python.exe -B test/lib/mcp_smoke.py ./cynative.exe
+
   windows-test:
     # The MCP stdio server has Windows-only stderr diversion, crash-output and
     # signal code that the Linux job only cross-compiles. This leg runs those
