@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,9 +204,11 @@ func TestMCP_CommandWiring(t *testing.T) {
 	awaitMCP(t, report)
 	awaitMCP(t, p.closed)
 	const wantDiagnostics = "cynative mcp: connector_warning\n" +
-		"cynative mcp: connector connector=github state=available reason=ok\n"
-	if diag := p.diag.String(); diag != wantDiagnostics {
-		t.Fatalf("diagnostics = %q", diag)
+		"cynative mcp: connector connector=github state=available reason=ok\n" +
+		"cynative mcp: ready duration_ms="
+	elapsed := strings.TrimSuffix(strings.TrimPrefix(p.diag.String(), wantDiagnostics), "\n")
+	if _, err := strconv.ParseUint(elapsed, 10, 64); err != nil {
+		t.Fatalf("diagnostics = %q", p.diag.String())
 	}
 }
 

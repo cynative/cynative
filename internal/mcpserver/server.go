@@ -40,6 +40,7 @@ type ServerConfig struct {
 	RequestContext func(context.Context, jsonrpc.ID) (context.Context, func())
 	// AllowRequest is used when the transport has no request limiter.
 	AllowRequest func() bool
+	Diagnostics  *Diagnostics
 }
 
 // Server shares its tool slots across all SDK sessions.
@@ -144,6 +145,7 @@ func (s *Server) receive(next mcp.MethodHandler) mcp.MethodHandler {
 			defer release()
 		}
 		if s.cfg.AllowRequest != nil && !s.cfg.AllowRequest() {
+			s.cfg.Diagnostics.refused(rateLimited)
 			if method == "tools/call" {
 				return busyResult(s.cfg.Redact), nil
 			}
@@ -159,6 +161,7 @@ func (s *Server) call(
 	err := s.admit(ctx)
 	switch {
 	case errors.Is(err, errBusy):
+		s.cfg.Diagnostics.refused(slotsFull)
 		return busyResult(s.cfg.Redact), nil
 	case err != nil:
 		return nil, s.replyError(err)
@@ -168,14 +171,20 @@ func (s *Server) call(
 	ctx, cancel := workgate.LinkedContext(ctx, s.cfg.Root, 0)
 	defer cancel()
 
-	reply, outcome, err := s.invoke(ctx, tool, name, args)
+	// Set up the call identity and redirects before the audit attempt.
+	ctx, suffix := s.redirects(ctx, s.newNonce())
+	scope := audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"}
+	reply, outcome, err := toolcall.Invoke(ctx, toolcall.Invocation{
+		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true, Scope: scope,
+		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
+	})
 	s.latchAuditFailure(err)
 	// Process shutdown or an audit failure takes precedence over per-call errors.
 	if err = cmp.Or(s.stopReason(), err, ctx.Err()); err != nil {
 		return nil, s.replyError(err)
 	}
 
-	return toolResult(reply, outcome), nil
+	return toolResult(name, scope.CallID, reply, outcome), nil
 }
 
 var errBusy = errors.New(BusyText)
@@ -208,20 +217,6 @@ func (s *Server) releaseSlot() {
 		close(s.active)
 		s.active = nil
 	}
-}
-
-func (s *Server) invoke(
-	ctx context.Context, tool schema.InvokableTool, name, args string,
-) (string, toolcall.Outcome, error) {
-	// Prepare the state before the attempt so admitted calls that cancel during
-	// the append also have their own state.
-	ctx, suffix := s.redirects(ctx, s.newNonce())
-	in := toolcall.Invocation{
-		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true,
-		Scope:  audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"},
-		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
-	}
-	return toolcall.Invoke(ctx, in)
 }
 
 func (s *Server) stopReason() error {

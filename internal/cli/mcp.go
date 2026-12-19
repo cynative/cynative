@@ -150,7 +150,7 @@ func (d *deps) startMCP(ctx context.Context) (*mcpProcess, error) {
 	}
 	p.supervisor = mcpserver.NewSupervisor(supervision)
 	p.stdio = mcpserver.NewStdio(streams.In, streams.Out, mcpserver.StdioConfig{
-		OnStop: p.supervisor.Stop, Redact: r.Redact,
+		OnStop: p.supervisor.Stop, Redact: r.Redact, Diagnostics: p.verboseDiagnostics(),
 	})
 	stop := func() { p.supervisor.Stop(interrupted) }
 	stopSignals := ports.signals(stop)
@@ -213,7 +213,7 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
 		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
-		OnStop: p.supervisor.Stop,
+		OnStop: p.supervisor.Stop, Diagnostics: p.verboseDiagnostics(),
 	})
 	if !p.supervisor.AttachServer(server) {
 		return workgate.ErrShutdown
@@ -222,7 +222,17 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 		return server.CheckReadiness(p.diag, cfg.Audit.Enabled, providers, expected)
 	}
 	p.session, err = p.deps.mcpPorts.connect(p.root, server, p.stdio)
+	if err == nil && p.verbose {
+		p.diag.Ready()
+	}
 	return err
+}
+
+func (p *mcpProcess) verboseDiagnostics() *mcpserver.Diagnostics {
+	if p.verbose {
+		return p.diag
+	}
+	return nil
 }
 
 func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Provider, []ui.ConnectorView) {
