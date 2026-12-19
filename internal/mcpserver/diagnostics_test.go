@@ -63,6 +63,7 @@ func testDiagnosticEvents(t *testing.T) {
 			Phase: audit.PhaseResult, Tool: "code_execution", Outcome: audit.OutcomeOK, Result: "opaque",
 			CallID: "outer", StartedAt: time.Now().Add(-5 * time.Millisecond),
 		},
+		{Phase: audit.PhaseResult, Tool: "api_reference", Outcome: audit.OutcomeOK, CallID: "untimed"},
 	} {
 		if err := sink.Log(rec); err != nil {
 			t.Fatal(err)
@@ -81,7 +82,8 @@ func testDiagnosticEvents(t *testing.T) {
 		"cynative mcp: connector_warning\n" +
 		"cynative mcp: call tool=http_request outcome=error reason=http_error status=404" +
 		" call_id=child duration_ms=3 parent_call_id=outer\n" +
-		"cynative mcp: call tool=code_execution outcome=ok reason=ok call_id=outer duration_ms=5\n"
+		"cynative mcp: call tool=code_execution outcome=ok reason=ok call_id=outer duration_ms=5\n" +
+		"cynative mcp: call tool=api_reference outcome=ok reason=ok call_id=untimed\n"
 	if peer.String() != want {
 		t.Fatalf("fixed events = %q, want %q", peer.String(), want)
 	}

@@ -120,7 +120,10 @@ func (d *Diagnostics) call(rec audit.Record) {
 	if result.Status != 0 {
 		line += fmt.Sprintf(" status=%d", result.Status)
 	}
-	line += fmt.Sprintf(" call_id=%s duration_ms=%d", rec.CallID, time.Since(rec.StartedAt).Milliseconds())
+	line += " call_id=" + rec.CallID
+	if !rec.StartedAt.IsZero() {
+		line += fmt.Sprintf(" duration_ms=%d", time.Since(rec.StartedAt).Milliseconds())
+	}
 	if rec.ParentCallID != "" {
 		line += " parent_call_id=" + rec.ParentCallID
 	}
