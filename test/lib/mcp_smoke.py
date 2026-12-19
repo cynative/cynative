@@ -172,7 +172,9 @@ class Session:
                 "protocolVersion": self.version, "clientInfo": CLIENT, "capabilities": {}}))
             require(hello["protocolVersion"] == self.version, "unexpected negotiated version")
             if self.server_version is not None:
-                require(hello["serverInfo"] == {"name": "cynative", "version": self.server_version},
+                server_info = hello.get("serverInfo", {})
+                require(server_info.get("name") == "cynative"
+                        and server_info.get("version") == self.server_version,
                         "serverInfo does not match the binary version")
             self.send("notifications/initialized", {}, notify=True)
         tools = self.receive(self.send("tools/list", {}))["tools"]
@@ -217,7 +219,9 @@ class Session:
 def binary_version(exe):
     out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=10)
     require(out.returncode == 0, "--version failed")
-    fields = out.stdout.splitlines()[0].split()
+    lines = out.stdout.splitlines()
+    require(len(lines) > 0, "--version output is empty")
+    fields = lines[0].split()
     require(len(fields) == 2 and fields[0] == "cynative", "unexpected --version output")
     return fields[1]
 
