@@ -25,11 +25,14 @@ type ServerConfig struct {
 	Root         context.Context
 	Tools        []schema.InvokableTool
 	Instructions string
-	Sink         audit.Sink
-	SessionID    string
-	RunID        string
-	NewID        func() string
-	Redact       func(string) string
+	// Version is the short build version reported as serverInfo.version.
+	// Empty defaults to "dev" for unstamped builds.
+	Version   string
+	Sink      audit.Sink
+	SessionID string
+	RunID     string
+	NewID     func() string
+	Redact    func(string) string
 	// StopReason reports the work gate's latched shutdown or audit failure.
 	StopReason func() error
 	// OnStop reports a fatal audit failure after releasing the admission lock.
@@ -62,10 +65,13 @@ func New(cfg ServerConfig) *Server {
 	cfg.MaxActive = max(1, cfg.MaxActive)
 	s := &Server{
 		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects,
-		sdk: mcp.NewServer(&mcp.Implementation{Name: "cynative"}, &mcp.ServerOptions{
-			Instructions: cfg.Instructions,
-			Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
-		}),
+		sdk: mcp.NewServer(
+			&mcp.Implementation{Name: "cynative", Version: cmp.Or(cfg.Version, "dev")},
+			&mcp.ServerOptions{
+				Instructions: cfg.Instructions,
+				Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+			},
+		),
 	}
 	s.sdk.AddReceivingMiddleware(s.receive)
 	for _, tool := range cfg.Tools {

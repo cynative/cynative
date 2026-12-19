@@ -186,6 +186,34 @@ func TestMCP_ToolsAndRevisions(t *testing.T) {
 	}
 }
 
+func TestMCP_ServerInfoVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ version, want string }{
+		{version: "", want: "dev"},
+		{version: "1.2.3", want: "1.2.3"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			t.Parallel()
+			cfg := configFor(t)
+			cfg.Version = tc.version
+			p := connect(t, mcpserver.New(cfg), nil)
+			p.send(
+				t,
+				"initialize",
+				"initialize",
+				`{"protocolVersion":"2025-11-25","clientInfo":{"name":"caller-name","version":"test"},"capabilities":{}}`,
+			)
+			res := decodeResult[mcp.InitializeResult](t, p.response(t, "initialize"))
+			if res.ProtocolVersion != legacyVersion {
+				t.Fatalf("negotiated protocol = %q", res.ProtocolVersion)
+			}
+			if res.ServerInfo == nil || res.ServerInfo.Name != "cynative" || res.ServerInfo.Version != tc.want {
+				t.Fatalf("serverInfo = %#v, want cynative %q", res.ServerInfo, tc.want)
+			}
+		})
+	}
+}
+
 func checkDiscovery(t *testing.T, p peer, revision string) string {
 	t.Helper()
 	if revision == latestVersion {
