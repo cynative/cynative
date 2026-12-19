@@ -13,6 +13,10 @@ import (
 // run command: `cynative -p "task"` runs once, bare `cynative` opens an
 // interactive session. Config is loaded in PersistentPreRunE and stored on d.
 func NewRootCmd(d *deps) *cobra.Command {
+	return newRootCmd(d, func(*deps) {})
+}
+
+func newRootCmd(d *deps, wireCLI func(*deps)) *cobra.Command {
 	var (
 		cfgFile   string
 		printMode bool
@@ -38,13 +42,20 @@ Shell completions: "cynative completion bash|zsh|fish|powershell" prints a scrip
 Use "cynative doctor" to validate configuration and connector readiness without
 starting a research session.`,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			// Choose the process owner after Cobra has parsed doctor --mcp.
+			if cmd.Name() == mcpCommandName || d.doctorMCP {
+				return d.loadMCPConfig(cmd, cfgFile)
+			}
+			wireCLI(d)
 			// completion / __complete must work on a fresh install before any
 			// config exists — same short-circuit spirit as --version/--help.
 			if skipsConfigLoad(cmd) {
 				return nil
 			}
 
-			return d.loadCommandConfig(cmd, cfgFile)
+			cfg, err := d.loadConfig(cfgFile)
+			d.cfg = cfg
+			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Changed, not agentName != "": `--agent=` must be an error rather
@@ -114,11 +125,7 @@ func skipsConfigLoad(cmd *cobra.Command) bool {
 }
 
 func executeCommand(args []string, d *deps, wireCLI func(*deps)) error {
-	rootCmd := NewRootCmd(d)
-	cmd, _, _ := rootCmd.Find(args)
-	if cmd.Name() != mcpCommandName {
-		wireCLI(d)
-	}
+	rootCmd := newRootCmd(d, wireCLI)
 	rootCmd.SetArgs(args)
 
 	err := rootCmd.Execute()
@@ -126,17 +133,5 @@ func executeCommand(args []string, d *deps, wireCLI func(*deps)) error {
 		return fmt.Errorf("command execution failed: %w", err)
 	}
 
-	return nil
-}
-
-func (d *deps) loadCommandConfig(cmd *cobra.Command, path string) error {
-	if cmd.Name() == mcpCommandName {
-		return d.loadMCPConfig(cmd, path)
-	}
-	cfg, err := d.loadConfig(path)
-	if err != nil {
-		return err
-	}
-	d.cfg = cfg
 	return nil
 }

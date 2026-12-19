@@ -98,6 +98,7 @@ class Session:
         config = self.home / "config.yaml"
         config.write_text("{}\n", encoding="utf-8")
         with self.diag.open("wb") as err:
+            self.started = time.monotonic()
             self.child = subprocess.Popen(
                 [str(self.exe), "--config", str(config), "mcp", "--verbose"],
                 cwd=self.home, env=self.env, pass_fds=self.pass_fds,
@@ -162,7 +163,6 @@ class Session:
         return reply["result"]
 
     def connect(self):
-        started = time.monotonic()
         if self.version == STATELESS:
             hello = self.receive(self.send("server/discover", {}))
             require(set(VERSIONS) <= set(hello["supportedVersions"]), "advertised version missing")
@@ -177,7 +177,7 @@ class Session:
         require({"aws_auth", "gcp_auth", "kubernetes_auth", "headers"} <= set(props["http_request"])
                 and {"operation", "service", "model", "kubernetes_auth"} <= set(props["api_reference"])
                 and {"code", "timeout_seconds"} <= set(props["code_execution"]), "missing tool parameters")
-        return time.monotonic() - started
+        return time.monotonic() - self.started
 
     def submit(self, name, args):
         return self.send("tools/call", {"name": name, "arguments": args})
@@ -224,6 +224,31 @@ def protocols(exe, metadata):
             require(reasons(rows) == ["ok", "ok"], "missing successful call records")
             require("fixture-set" not in audit.read_text() + client.diag.read_text(), "script text in logs")
             print("MCP %s: three tools, fresh scripts, %.2fs to discovery" % (version, elapsed), flush=True)
+
+
+def doctor(exe, home, env, connector=None, status=0):
+    config = home / "config.yaml"
+    config.write_text("{}\n", encoding="utf-8")
+    args = [str(exe), "--config", str(config), "doctor", "--mcp"]
+    if connector:
+        args.append(connector)
+    result = subprocess.run(args, env=env, cwd=home, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=25, check=False)
+    require(result.returncode == status and not result.stdout, "unexpected MCP doctor status or stdout")
+    return result.stderr.decode()
+
+
+def readiness(exe, home, metadata):
+    env = clean_env(home, metadata)
+    diag = doctor(exe, home, env)
+    require("audit=open connectors=0" in diag and "worker ok" in diag, "empty MCP readiness failed")
+    require("required connector unavailable" in doctor(exe, home, env, "github", status=1),
+            "missing connector was not diagnosed")
+    require(reasons(audit_rows(home / ".cynative" / "audit.log")) == ["ok", "ok"],
+            "missing worker checks in audit")
+    require("audit failed" in doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home)), status=1),
+            "unusable audit path was not diagnosed")
+    print("MCP doctor without an LLM, missing connector and audit failure passed", flush=True)
 
 
 def child_pids(parent):
@@ -280,11 +305,33 @@ def pressure(exe, home, metadata):
         second = Session(exe, home, env)
         with first, second:
             check_pressure(first, second, completed, audit)
+            # Leave a call in flight and close stdin without sending a cancellation.
+            before = completed("attempt")
+            first.script(SPIN)
+            wait_for(lambda: completed("attempt") > before, "call before disconnect")
+            client_deadline(first)
 
     rows = audit_rows(audit)
-    require(reasons(rows).count("script_error") == (2 if sys.platform == "linux" else 1)
-            and reasons(rows)[-1] == "ok", "fault or recovery was not recorded")
+    require(reasons(rows[:-1]).count("script_error") == (2 if sys.platform == "linux" else 1)
+            and reasons(rows)[-2] == "ok", "fault or recovery was not recorded")
+    # EOF shuts down the process. Only an explicit request cancellation
+    # guarantees a cancelled outcome.
+    require(rows[-1]["outcome"] in ("cancelled", "error")
+            and json.loads(rows[-1]["result"])["script_incomplete"], "disconnect lost the in-flight script")
+    with Session(exe, home, env) as reconnected:
+        reconnected.connect()
+        reconnected.healthy()
+    require(reasons(audit_rows(audit))[-1] == "ok", "reconnect failed")
     print("MCP concurrent sessions, cancellation, timeout, memory and recovery passed", flush=True)
+
+
+def client_deadline(client):
+    """Use a short client wait so CI need not spend a minute on each case."""
+    try:
+        client.lines.get(timeout=0.1)
+    except Empty:
+        return
+    raise Failure("expected a pending call at the client deadline")
 
 
 def check_pressure(first, second, completed, audit):
@@ -295,6 +342,7 @@ def check_pressure(first, second, completed, audit):
     busy = first.result(first.script('console.log("busy")'), error=True)
     require(busy == BUSY, "server did not enforce capacity")
     second.healthy()
+    client_deadline(first)
     for request_id in pending:
         first.send("notifications/cancelled", {"requestId": request_id}, notify=True)
     wait_for(lambda: completed("result") == 3, "both cancellations to settle")
@@ -303,6 +351,13 @@ def check_pressure(first, second, completed, audit):
     rows = audit_rows(audit)
     require(reasons(rows).count("cancelled") == 2 and len(rows) == 4
             and len({r["session_id"] for r in rows}) == 2, "bad concurrent audit or cancellation")
+    # A longer client budget gets the original result without replaying the call.
+    start = time.monotonic()
+    request_id = first.script('const end = Date.now() + 250; while (Date.now() < end) {} console.log("finished")')
+    reply = first.receive(request_id, timeout=150)
+    require(time.monotonic() - start >= 0.1 and "finished" in reply["content"][0]["text"]
+            and reasons(audit_rows(audit))[-1] == "ok",
+            "longer call budget did not return the original result")
     request_id = first.script(SPIN, timeout_seconds=2)
     if sys.platform == "linux":
         # The stopped process cannot notice a deadline or interrupt Sobek.
@@ -382,12 +437,17 @@ def fail_closed(exe, home, metadata):
     print("MCP audit failure terminated the session", flush=True)
 
 
-def exercise(client, lookup, operation, read, marker, denied, denied_text):
-    reference = client.call("api_reference", lookup)
-    require(operation in reference and "found" in reference, "no usable operation reference")
+def exercise(client, lookup, operation, read, marker, denied, denied_text, repeat=False):
+    for stage in (("cold", "warm") if repeat else ("live",)):
+        start = time.monotonic()
+        reference = client.call("api_reference", lookup)
+        require(operation in reference and "found" in reference, "no usable operation reference")
+        listed = time.monotonic()
+        response = client.call("http_request", read)
+        require(marker in response, "missing fixture in direct read")
+        if repeat:
+            print("MCP %s lookup %.3fs, read %.3fs" % (stage, listed - start, time.monotonic() - listed), flush=True)
 
-    response = client.call("http_request", read)
-    require(marker in response, "missing fixture in direct read")
     code = "const r = await http_request(%s); console.log(r.status, r.body)" % json.dumps(read)
     response = client.result(client.script(code))
     require("200" in response and marker in response, "missing fixture in scripted read")
@@ -399,7 +459,7 @@ def exercise(client, lookup, operation, read, marker, denied, denied_text):
         require(phrase in direct and phrase in nested, "unexpected denial reason")
 
 
-def verify_calls(rows, reads, denials, route=None):
+def verify_calls(rows, reads, denials, route=None, references=1):
     calls = [r for r in rows if r["tool"] == "http_request"]
     ok = [r for r in calls if r["outcome"] == "ok"]
     rejected = [r for r in calls if r["outcome"] in ("denied", "error")]
@@ -421,7 +481,7 @@ def verify_calls(rows, reads, denials, route=None):
             and [r["outcome"] for r in parents] == ["ok"] + ["error"] * (denials // 2),
             "incorrect script outcomes")
     lookups = [r for r in rows if r["tool"] == "api_reference"]
-    require(reasons(lookups) == ["ok"], "reference lookup did not succeed")
+    require(reasons(lookups) == ["ok"] * references, "reference lookup did not succeed")
 
 
 def verify_proxy(logfile, authority):
@@ -434,18 +494,24 @@ def verify_proxy(logfile, authority):
             and all(e["authority"] == authority and e["allowed"] for e in tunnels),
             "extra connection or unexpected proxy traffic")
     ns = "/api/v1/namespaces"
-    expected = ["/apis/rbac.authorization.k8s.io/v1/clusterroles/view",
+    role = "/apis/rbac.authorization.k8s.io/v1/clusterroles/view"
+    # Doctor and server each register once. Only the cold lookup fetches the document.
+    expected = [role, role,
                 "/openapi/v3", "/openapi/v3/api/v1?hash=" + "A" * 128, "/version",
-                ns, ns, ns + "?limit=2", ns + "?limit=2"]
+                ns, "/openapi/v3", ns, ns, ns + "?limit=2", ns + "?limit=2"]
     require([(e["method"], e["path"], e["auth"]) for e in requests]
             == [("GET", path, "expected") for path in expected],
             "missing authenticated read or unexpected dispatch to the fixture")
 
 
 def kubernetes(exe, home, metadata, proxy):
-    url, logfile, kubeconfig, authority, marker = proxy
+    url, logfile, kubeconfig, authority, marker, probe = proxy
     env = clean_env(home, metadata)
     env.update(HTTPS_PROXY=url, KUBECONFIG=kubeconfig)
+    diag = doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home / "doctor.log")), "kubernetes")
+    require("connector=kubernetes state=available" in diag and "worker ok" in diag,
+            "local Kubernetes MCP readiness failed")
+    env["MSI_ENDPOINT"] = "http://127.0.0.1:%s/slow-msi" % metadata
     audit = home / ".cynative" / "audit.log"
     operation = "listCoreV1NamespacedPod"
     lookup = {"connector": "kubernetes", "model": "v1", "kubernetes_auth": {}, "operation": operation}
@@ -454,9 +520,13 @@ def kubernetes(exe, home, metadata, proxy):
     denied = [dict(read, method="DELETE", url=read["url"] + "/doomed"),
               dict(read, headers=[{"key": "iMpErSoNaTe-User", "value": "fixture-user"}])]
     with Session(exe, home, env) as client:
-        client.connect()
+        elapsed = client.connect()
+        start, end = json.loads(Path(probe).read_text())
+        require(client.started <= start and end - start >= 0.25 and end <= client.started + elapsed,
+                "discovery did not wait for the slow Azure metadata probe")
+        print("MCP launch through tools/list with 250 ms metadata delay %.3fs" % elapsed, flush=True)
         exercise(client, lookup, operation, read, marker, denied,
-                 ["delete namespaces", "impersonation headers are not allowed"])
+                 ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
         # A barrier inside the target ensures both reads really overlap.
         overlap = dict(read, url=read["url"] + "?limit=2")
         ids = {client.submit("http_request", overlap) for _ in range(2)}
@@ -464,9 +534,9 @@ def kubernetes(exe, home, metadata, proxy):
             require(marker in client.result(ids), "parallel reads did not both reach the target")
 
     rows = audit_rows(audit)
-    verify_calls(rows, reads=4, denials=4, route="proxy")
+    verify_calls(rows, reads=5, denials=4, route="proxy", references=2)
     children = [r for r in rows if r["tool"] == "lookup_read"]
-    require(len(children) == 3 and reasons(children) == ["ok"] * 3
+    require(len(children) == 4 and reasons(children) == ["ok"] * 4
             and all(r["route"] == "proxy" for r in children), "missing lookup child reads")
     verify_proxy(logfile, authority)
     outputs = client.diag.read_text() + audit.read_text()
@@ -535,7 +605,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--metadata", type=int, default=1)
-    parser.add_argument("--proxy", nargs=5, metavar=("URL", "LOG", "KUBECONFIG", "AUTHORITY", "MARKER"))
+    parser.add_argument("--proxy", nargs=6, metavar=("URL", "LOG", "KUBECONFIG", "AUTHORITY", "MARKER", "PROBE"))
     parser.add_argument("--live", choices=["github", "aws"])
     parser.add_argument("--secrets", type=Path)
     args = parser.parse_args()
@@ -546,6 +616,8 @@ def main():
             live(exe, Path(directory), args.live, str(args.secrets))
         return
     protocols(exe, args.metadata)
+    with TemporaryDirectory() as directory:
+        readiness(exe, Path(directory), args.metadata)
     with TemporaryDirectory() as directory:
         pressure(exe, Path(directory), args.metadata)
     with TemporaryDirectory() as directory:

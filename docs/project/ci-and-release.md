@@ -20,6 +20,10 @@ release scripts, dependencies or configuration.
   the research CLI audit `route` field. Keep `test/lib/intercept-proxy.py` and
   `test/lib/fake-llm.py` standard-library only. The connector parser validates `route` for
   MCP records but ignores it for research CLI records.
+- `sh test/proxy.smoke.test.sh --mcp-only /absolute/path/to/cynative` checks MCP readiness,
+  measures a delayed startup and cold and warm Kubernetes lookups, and tests cancellation,
+  disconnect and recovery. It uses loopback fixtures and shortened client waits. Record
+  actual client versions and timeout behavior separately when qualifying a release.
 - `make shell-complexity` also walks ignored worktrees. If it reports a path under
   `.claude/worktrees/`, check the path against `git ls-files` and verify in a clean checkout.
   Leave unrelated worktrees alone.
