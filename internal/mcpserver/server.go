@@ -65,10 +65,13 @@ func New(cfg ServerConfig) *Server {
 	cfg.MaxActive = max(1, cfg.MaxActive)
 	s := &Server{
 		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects,
-		sdk: mcp.NewServer(&mcp.Implementation{Name: "cynative", Version: cmp.Or(cfg.Version, "dev")}, &mcp.ServerOptions{
-			Instructions: cfg.Instructions,
-			Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
-		}),
+		sdk: mcp.NewServer(
+			&mcp.Implementation{Name: "cynative", Version: cmp.Or(cfg.Version, "dev")},
+			&mcp.ServerOptions{
+				Instructions: cfg.Instructions,
+				Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+			},
+		),
 	}
 	s.sdk.AddReceivingMiddleware(s.receive)
 	for _, tool := range cfg.Tools {
