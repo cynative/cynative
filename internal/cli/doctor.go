@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,20 +25,21 @@ const doctorProbePromptFmt = "Reply with exactly this token and nothing else: %s
 // probes (credentialProbeTimeout / welcomeTimeout).
 const doctorLiveProbeTimeout = 30 * time.Second
 
-// newDoctorCmd returns the `cynative doctor` subcommand. Config is loaded by the
-// root PersistentPreRunE before RunE; without --live-llm, doctor never constructs
-// a chat model or runs tools — it only prints the startup inventory and
-// structural LLM status. With --live-llm it additionally performs one tool-less
-// Generate after ValidateLLM passes.
+// newDoctorCmd selects either the research CLI checks or MCP startup.
 func newDoctorCmd(d *deps) *cobra.Command {
 	var verbose, liveLLM bool
 
 	cmd := &cobra.Command{ //nolint:exhaustruct // optional cobra fields intentionally omitted
-		Use:   "doctor",
+		Use:   "doctor [--mcp [connector]]",
 		Short: "Validate configuration and connector readiness",
 		Long: `Validate configuration and connector readiness without starting a research session.
 
-Prints the same stderr startup inventory as a normal run (banner, connectors,
+With --mcp, check MCP discovery, audit setup and a fresh local script worker
+without an LLM. Supply a connector name to require its registration. Exit 0
+on success and 1 on failure. Discovery may contact providers. When audit is
+enabled the script writes one attempt and result pair.
+
+By default, print the same stderr startup inventory as a normal run (banner, connectors,
 LLM structural status). Connector checks may perform live read-only network
 calls. The LLM check is configuration-only unless --live-llm is set. Does not
 open an interactive session or run tools.
@@ -47,11 +49,23 @@ actionable connector failures are present. Exit 1 on config-load failure,
 ValidateLLM failure, a failed --live-llm probe (ErrLLMUnavailable), or an
 actionable connector readiness failure. Ambient "no credentials" skips shown
 only under --verbose do not change the result.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			if !d.doctorMCP {
+				return cobra.NoArgs(cmd, args)
+			}
+			if liveLLM {
+				return errors.New("--mcp and --live-llm cannot be used together")
+			}
+			return cobra.MaximumNArgs(1)(cmd, args)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if d.doctorMCP {
+				return d.mcp.run(d.cfg, args)
+			}
 			return silenceGracefulStop(cmd, d.runDoctor(cmd.Context(), d.cfg, verbose, liveLLM))
 		},
 	}
+	cmd.Flags().BoolVar(&d.doctorMCP, "mcp", false, "Check MCP readiness and optionally require a connector")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false,
 		"Show skipped connectors; with --live-llm, also print redacted probe errors")
 	cmd.Flags().BoolVar(&liveLLM, "live-llm", false,

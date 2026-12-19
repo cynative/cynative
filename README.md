@@ -255,6 +255,8 @@ configuration reference.
 
 Run `cynative mcp` to connect a local MCP client to the guarded connector tools. The client controls approvals and Cynative uses its own connector configuration and credentials. See the [MCP setup guide](docs/mcp.md).
 
+Run `cynative doctor --mcp` to check startup without an LLM. Add a connector name, as in `cynative doctor --mcp github`, to require it. [Readiness checks](docs/mcp.md#check-readiness)
+
 ## Sessions and approvals
 
 `cynative` opens an interactive session (full line editing and history with arrow keys); `cynative "task"` runs the task then stays interactive; `-p` / `--print` runs a single task non-interactively and exits - for scripts and pipes (e.g. `cat main.tf | cynative -p "review this Terraform for misconfigurations"`). The exit code carries the verdict for scripts: 0 when a report was produced, 2 when the run completed without an answer (the notice names the reason - iteration or token budget, an empty or filtered model response), 130 on interrupt, 143 on SIGTERM, and 1 for any other failure.

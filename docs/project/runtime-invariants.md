@@ -210,6 +210,8 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   process scope. Preserve `mcp/1` projections for arguments and typed results. Hosts and
   bounded redacted paths can contain caller data.
 - In [MCP startup](../../internal/cli/mcp.go), attach the work gate to Egress before discovery.
+  `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
+  without starting the stdio pump or reading operator stdin.
   Use the same gate for audit settlement. A pending append blocks new work commits. Expiry
   closes the gate even if the writer is blocked. Cancellation before admission leaves the
   audit latch clear. Drain network and detached work before closing the audit sink.

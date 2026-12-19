@@ -165,6 +165,7 @@ type deps struct {
 	mcpPorts            mcpPorts
 	mcp                 *mcpProcess
 	mcpVerbose          bool
+	doctorMCP           bool
 	// newEgress builds the operator's outbound routing policy from the
 	// environment. Production reads the real variables in the shell; tests
 	// inject a policy or an error.
