@@ -84,11 +84,12 @@ def reasons(rows):
 class Session:
     """One child and one reader thread. Windows anonymous pipes cannot be selected."""
 
-    def __init__(self, exe, home, env, version=CURRENT, timeout=25, pass_fds=()):
+    def __init__(self, exe, home, env, version=CURRENT, timeout=25, pass_fds=(), server_version=None):
         self.pass_fds = pass_fds
         self.expected_exit = 0
         self.exe, self.home, self.env = exe, home, env
         self.version, self.timeout = version, timeout
+        self.server_version = server_version
         self.next_id = 0
         self.lines = Queue()
         self.diag = home / ("stderr-" + str(id(self)))
@@ -170,6 +171,9 @@ class Session:
             hello = self.receive(self.send("initialize", {
                 "protocolVersion": self.version, "clientInfo": CLIENT, "capabilities": {}}))
             require(hello["protocolVersion"] == self.version, "unexpected negotiated version")
+            if self.server_version is not None:
+                require(hello["serverInfo"] == {"name": "cynative", "version": self.server_version},
+                        "serverInfo does not match the binary version")
             self.send("notifications/initialized", {}, notify=True)
         tools = self.receive(self.send("tools/list", {}))["tools"]
         require(len(tools) == 3 and {t["name"] for t in tools} == TOOLS, "unexpected tool list")
@@ -210,12 +214,21 @@ class Session:
         raise Failure("cancelled calls did not release an admission slot")
 
 
+def binary_version(exe):
+    out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=10)
+    require(out.returncode == 0, "--version failed")
+    fields = out.stdout.splitlines()[0].split()
+    require(len(fields) == 2 and fields[0] == "cynative", "unexpected --version output")
+    return fields[1]
+
+
 def protocols(exe, metadata):
+    server_version = binary_version(exe)
     for version in VERSIONS:
         with TemporaryDirectory() as directory:
             home = Path(directory)
             audit = home / ".cynative" / "audit.log"
-            with Session(exe, home, clean_env(home, metadata), version) as client:
+            with Session(exe, home, clean_env(home, metadata), version, server_version=server_version) as client:
                 elapsed = client.connect()
                 out = client.result(client.script('globalThis.fixture = 42; console.log("fixture-set")'))
                 require("fixture-set" in out, "script result missing")

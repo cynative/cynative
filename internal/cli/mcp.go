@@ -199,6 +199,7 @@ func (p *mcpProcess) start(cfg config.Config) error {
 	const processSlots = 2
 	server := mcpserver.New(mcpserver.ServerConfig{
 		MaxActive: min(processSlots, cfg.SandboxMaxConcurrency),
+		Version:   version,
 		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
 		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
