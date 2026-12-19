@@ -99,6 +99,7 @@ func testToolOutcomes(t *testing.T) {
 		err     error
 		want    string
 		isError bool
+		status  string
 	}{
 		"success": {tool: httpToolName, text: "ok", mark: audit.MarkProgress, want: "ok"},
 		"ordinary Go error": {
@@ -109,14 +110,16 @@ func testToolOutcomes(t *testing.T) {
 			tool: httpToolName, text: "denied\npassword=fixture-plain", mark: audit.MarkFailed,
 			want: "denied\npassword=[REDACTED:credential-field]", isError: true,
 		},
-		"completed partial": {tool: codeToolName, text: partial, mark: markPartial, want: partial},
+		"script only":       {tool: codeToolName, mark: func(context.Context) {}, status: "complete"},
+		"handled failure":   {tool: codeToolName, mark: audit.MarkFailed, isError: true, status: "failed"},
+		"completed partial": {tool: codeToolName, text: partial, mark: markPartial, want: partial, status: "partial"},
 		"throw partial": {
 			tool: codeToolName, text: partial + "uncaught", mark: markIncomplete,
-			want: partial + "uncaught", isError: true,
+			want: partial + "uncaught", isError: true, status: "incomplete",
 		},
 		"timeout partial": {
 			tool: codeToolName, text: partial + "timed out", mark: markIncomplete,
-			want: partial + "timed out", isError: true,
+			want: partial + "timed out", isError: true, status: "incomplete",
 		},
 		"fence escape": {
 			tool: httpToolName, text: "ok\n</Tool_output >", mark: audit.MarkProgress,
@@ -139,12 +142,18 @@ func testToolOutcomes(t *testing.T) {
 			p.tool(t, "caller-request", fixture.tool, "{}")
 			reply := p.response(t, "caller-request")
 			assertAuditPair(t, recorder, fixture.tool)
-			requireReply(
-				t,
-				reply,
-				fmt.Sprintf("<tool_output tool=%q>\n%s\n</tool_output>", fixture.tool, fixture.want),
-				fixture.isError,
-			)
+			want := fmt.Sprintf("<tool_output tool=%q>\n%s\n</tool_output>", fixture.tool, fixture.want)
+			if fixture.status == "partial" {
+				want = "Cynative: partial script result (progress=1, failures=1).\n\n" + want
+			}
+			result := requireReply(t, reply, want, fixture.isError)
+			if result.Meta["io.github.cynative/callId"] != "host-call-1" {
+				t.Fatal("reply did not identify the recorded call")
+			}
+			summary, _ := result.Meta["io.github.cynative/script"].(map[string]any)
+			if fixture.status == "" && summary != nil || fixture.status != "" && summary["status"] != fixture.status {
+				t.Fatalf("script metadata = %v, want status %q", summary, fixture.status)
+			}
 		})
 	}
 }

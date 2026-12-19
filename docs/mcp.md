@@ -163,6 +163,30 @@ UTF-16 surrogate, can close the connection. A `notifications/cancelled`
 notification stops the named pending call and suppresses its reply. An
 admitted call still gets a result audit record, subject to audit settlement.
 
+### Reading script results
+
+`code_execution` keeps the fenced text output and adds a summary in
+`result._meta["io.github.cynative/script"]` on every supported protocol
+version. A partial result also begins with a warning and both counts so
+clients that show only text can tell that some work failed.
+
+| `status` | `isError` | What happened |
+| --- | --- | --- |
+| `complete` | false or absent | The script finished without a recorded failure. |
+| `partial` | false or absent | The script finished with both successful and failed requests. |
+| `failed` | true | The call failed without recorded progress. |
+| `incomplete` | true | The script stopped early, including a throw or timeout, even if some requests succeeded. |
+
+`progress` counts HTTP responses below 400. `failures` counts failed requests,
+including denials and HTTP errors that the script handled. A script error
+adds one failure if no request failure was already counted. Local code can
+finish with both counts at zero.
+
+For example, a script that prints a 200 and a 403 and finishes returns
+`{"status":"partial","progress":1,"failures":1}`. Use the successful output.
+Check the failed request and its policy before retrying just that operation.
+For writes, check the audit and current resource state first.
+
 ## Credentials and returned data
 
 The server process is the credential boundary. Every chat that uses the same
@@ -179,8 +203,7 @@ trigger token refreshes, catalog reads, or cluster bootstrap. Public
 `api_reference` lookups read vendor metadata. Kubernetes lookups can resolve a
 cluster, fetch its configured ClusterRole, and read its OpenAPI and version
 metadata through the connector. Pass `--verbose` to include skipped connectors
-and a fixed event for each completed outer or child call. The event carries
-the tool, outcome, reason code, and HTTP status when available.
+and [call diagnostics](#tracing-a-call).
 
 MCP reports `executable_credentials_disabled` for AWS profiles that select
 `credential_process`, including through a source profile, and for Google
@@ -210,6 +233,24 @@ deadline or output overflow, the server stops the helper's process group
 on Unix or its job on Windows. AWS SDK refreshes can continue beyond the
 caller's cancellation under their own HTTP deadlines. Work committed
 before a shutdown or audit failure can still finish remotely.
+
+### Tracing a call
+
+For example, when two calls overlap, copy the slow reply's
+`result._meta["io.github.cynative/callId"]`. Match it to `call_id` in the audit
+and in `cynative mcp --verbose` stderr. Find its inner reads by searching for
+the same value in `parent_call_id`. These IDs come from the server.
+
+The `ready` event measures startup from diagnostics setup through SDK
+connection. The `call` event measures time from the attempt through result
+logging. Both report `duration_ms`. Call events include the tool, outcome,
+reason and HTTP status when available.
+
+A busy reply has no call ID or audit attempt. When the queue drains, a
+`counters` line reports how many requests found all slots occupied
+(`slot_busy`), hit the request rate limit (`rate_limited`) and how many
+diagnostic events the queue dropped (`dropped`) since the last report.
+Stderr is best effort even when auditing is enabled.
 
 ### Reading redacted responses
 

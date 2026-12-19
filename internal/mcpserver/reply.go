@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"fmt"
+
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -46,10 +48,40 @@ func busyResult(redact func(string) string) *mcp.CallToolResult {
 	return textResult(redact(BusyText), true)
 }
 
-func toolResult(text string, outcome toolcall.Outcome) *mcp.CallToolResult {
+type scriptSummary struct {
+	Status   string `json:"status"`
+	Progress int    `json:"progress"`
+	Failures int    `json:"failures"`
+}
+
+func toolResult(name, callID, text string, outcome toolcall.Outcome) *mcp.CallToolResult {
 	// Invoke already redacted the tool text and appended the reply-only URL list.
 	failed := outcome.Outcome == audit.OutcomeError || outcome.Outcome == audit.OutcomeDenied
-	return textResult(text, outcome.ScriptIncomplete || (failed && outcome.Progress == 0))
+	isError := outcome.ScriptIncomplete || (failed && outcome.Progress == 0)
+	meta := mcp.Meta{"io.github.cynative/callId": callID}
+	if name == codeExecution {
+		// Some clients replace the text with structuredContent. Keep the summary
+		// in metadata and flag partial output for clients that show only text.
+		status := "complete"
+		switch {
+		case outcome.ScriptIncomplete:
+			status = "incomplete"
+		case isError:
+			status = "failed"
+		case failed:
+			status = "partial"
+			text = fmt.Sprintf("Cynative: partial script result (progress=%d, failures=%d).\n\n%s",
+				outcome.Progress, outcome.Failures, text)
+		}
+		meta["io.github.cynative/script"] = scriptSummary{
+			Status:   status,
+			Progress: outcome.Progress,
+			Failures: outcome.Failures,
+		}
+	}
+	result := textResult(text, isError)
+	result.Meta = meta
+	return result
 }
 
 func textResult(text string, failed bool) *mcp.CallToolResult {

@@ -31,6 +31,8 @@ func testDiagnosticEvents(t *testing.T) {
 	t.Helper()
 	var peer bytes.Buffer
 	d := mcpserver.NewDiagnostics(&peer)
+	time.Sleep(17 * time.Millisecond) // Fake time inside synctest.
+	d.Ready()
 	if err := d.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +56,13 @@ func testDiagnosticEvents(t *testing.T) {
 		{Phase: audit.PhaseAttempt, Tool: "http_request"},
 		{
 			Phase: audit.PhaseResult, Tool: "http_request", Outcome: audit.OutcomeError,
+			CallID: "child", ParentCallID: "outer", StartedAt: time.Now().Add(-3 * time.Millisecond),
 			Result: "opaque", Facts: audit.ResultFacts{Status: 404},
 		},
-		{Phase: audit.PhaseResult, Tool: "code_execution", Outcome: audit.OutcomeOK, Result: "opaque"},
+		{
+			Phase: audit.PhaseResult, Tool: "code_execution", Outcome: audit.OutcomeOK, Result: "opaque",
+			CallID: "outer", StartedAt: time.Now().Add(-5 * time.Millisecond),
+		},
 	} {
 		if err := sink.Log(rec); err != nil {
 			t.Fatal(err)
@@ -65,15 +71,17 @@ func testDiagnosticEvents(t *testing.T) {
 	if err := d.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	const want = "cynative mcp: connector connector=aws state=skipped reason=refused\n" +
+	const want = "cynative mcp: ready duration_ms=17\n" +
+		"cynative mcp: connector connector=aws state=skipped reason=refused\n" +
 		"cynative mcp: connector connector=github state=warning reason=broadened\n" +
 		"cynative mcp: connector connector=gcp state=available reason=ok\n" +
 		"cynative mcp: connector connector=azure state=unavailable reason=error\n" +
 		"cynative mcp: connector connector=gcp state=unavailable reason=executable_credentials_disabled\n" +
 		"cynative mcp: connector connector=aws state=unavailable reason=aws_ca_unavailable\n" +
 		"cynative mcp: connector_warning\n" +
-		"cynative mcp: call tool=http_request outcome=error reason=http_error status=404\n" +
-		"cynative mcp: call tool=code_execution outcome=ok reason=ok\n"
+		"cynative mcp: call tool=http_request outcome=error reason=http_error status=404" +
+		" call_id=child duration_ms=3 parent_call_id=outer\n" +
+		"cynative mcp: call tool=code_execution outcome=ok reason=ok call_id=outer duration_ms=5\n"
 	if peer.String() != want {
 		t.Fatalf("fixed events = %q, want %q", peer.String(), want)
 	}
@@ -111,7 +119,8 @@ func testDiagnosticOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "cynative mcp: audit_wait duration_ms=1000\n" +
-		strings.Repeat("cynative mcp: audit_wait duration_ms=2000\n", mcpserver.DiagnosticLines)
+		strings.Repeat("cynative mcp: audit_wait duration_ms=2000\n", mcpserver.DiagnosticLines) +
+		"cynative mcp: counters slot_busy=0 rate_limited=0 dropped=1\n"
 	if peer.String() != want {
 		t.Fatalf("queue output = %q", peer.String())
 	}

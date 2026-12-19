@@ -81,6 +81,17 @@ def reasons(rows):
     return [json.loads(row["result"])["reason"] for row in rows]
 
 
+def check_script(result, status, progress, failures):
+    meta = result.get("_meta", {})
+    summary = meta.get("io.github.cynative/script")
+    require("structuredContent" not in result and summary == dict(status=status, progress=progress, failures=failures)
+            and result.get("isError", False) == (status in ("failed", "incomplete")),
+            "incorrect script outcome for " + status)
+    call_id = meta.get("io.github.cynative/callId")
+    require(call_id, "missing call ID")
+    return call_id
+
+
 class Session:
     """One child and one reader thread. Windows anonymous pipes cannot be selected."""
 
@@ -204,8 +215,8 @@ class Session:
             if wait_for_slot and result.get("isError") is True and reply == BUSY:
                 time.sleep(0.1)
                 continue
-            require(result.get("isError", False) is False and marker in reply and "undefined" in reply,
-                    "worker state leaked or recovery failed")
+            check_script(result, "complete", 0, 0)
+            require(marker in reply and "undefined" in reply, "worker state leaked or recovery failed")
             return
         raise Failure("cancelled calls did not release an admission slot")
 
@@ -362,8 +373,11 @@ def check_pressure(first, second, completed, audit):
     if sys.platform == "linux":
         # The stopped process cannot notice a deadline or interrupt Sobek.
         signal_worker(first, signal.SIGSTOP)
-    reply = first.result(request_id, error=True)
-    require("timed out" in reply and reasons(audit_rows(audit))[-1] == "timeout",
+    result = first.receive(request_id)
+    call_id = check_script(result, "incomplete", 0, 1)
+    row = audit_rows(audit)[-1]
+    require("timed out" in result["content"][0]["text"] and row["call_id"] == call_id
+            and json.loads(row["result"])["reason"] == "timeout",
             "server deadline was not distinguished from cancellation")
     first.healthy()
 
@@ -484,6 +498,32 @@ def verify_calls(rows, reads, denials, route=None, references=1):
     require(reasons(lookups) == ["ok"] * references, "reference lookup did not succeed")
 
 
+def script_batches(client, read, audit):
+    log_status = "console.log((await http_request(%s)).status);"
+    ok = log_status % json.dumps(read)
+    denied = log_status % json.dumps(dict(read, url=read["url"] + "?limit=1"))
+    for code, status, statuses in (
+            (ok + denied, "partial", [200, 403]),
+            (denied, "failed", [403]),
+            (ok + 'throw new Error("fixture");', "incomplete", [200])):
+        result = client.receive(client.script(code))
+        progress = statuses.count(200)
+        call_id = check_script(result, status, progress, 1)
+        text = result["content"][0]["text"]
+        require(text.startswith("Cynative: partial script result") == (status == "partial")
+                and '<tool_output tool="code_execution">' in text
+                and all(str(s) in text for s in statuses), "lost fenced script output")
+        rows = audit_rows(audit)
+        parent = rows[-1]
+        facts = json.loads(parent["result"])
+        require(parent["call_id"] == call_id and parent["outcome"] == "error"
+                and facts["progress"] == progress and facts["script_incomplete"] == (status == "incomplete"),
+                "script summary disagrees with audit")
+        children = [r for r in rows if r.get("parent_call_id") == call_id]
+        require([json.loads(r["result"])["status"] for r in children] == statuses,
+                "script reads disagree with audit")
+
+
 def verify_proxy(logfile, authority):
     events = [json.loads(line) for line in Path(logfile).read_text().splitlines()]
     connections = [e for e in events if e["event"] == "connection"]
@@ -493,6 +533,7 @@ def verify_proxy(logfile, authority):
             and len(connections) == len(tunnels) == len(requests)
             and all(e["authority"] == authority and e["allowed"] for e in tunnels),
             "extra connection or unexpected proxy traffic")
+    # The second session repeats the initial role lookup before the four batch reads.
     ns = "/api/v1/namespaces"
     role = "/apis/rbac.authorization.k8s.io/v1/clusterroles/view"
     # Doctor and server each register once. Only the cold lookup fetches the document.
@@ -500,7 +541,8 @@ def verify_proxy(logfile, authority):
                 "/openapi/v3", "/openapi/v3/api/v1?hash=" + "A" * 128, "/version",
                 ns, "/openapi/v3", ns, ns, ns + "?limit=2", ns + "?limit=2"]
     require([(e["method"], e["path"], e["auth"]) for e in requests]
-            == [("GET", path, "expected") for path in expected],
+            == [("GET", path, "expected") for path in
+                expected + [expected[0], ns, ns + "?limit=1", ns + "?limit=1", ns]],
             "missing authenticated read or unexpected dispatch to the fixture")
 
 
@@ -538,11 +580,21 @@ def kubernetes(exe, home, metadata, proxy):
     children = [r for r in rows if r["tool"] == "lookup_read"]
     require(len(children) == 4 and reasons(children) == ["ok"] * 4
             and all(r["route"] == "proxy" for r in children), "missing lookup child reads")
+    with Session(exe, home, env) as batches:
+        batches.connect()
+        script_batches(batches, read, audit)
     verify_proxy(logfile, authority)
-    outputs = client.diag.read_text() + audit.read_text()
+    diagnostics = client.diag.read_text() + batches.diag.read_text()
+    for row in audit_rows(audit):
+        event = " call_id=" + row["call_id"] + " duration_ms="
+        require(event in diagnostics, "missing call timing for an audited result")
+        if "parent_call_id" in row:
+            require(" parent_call_id=" + row["parent_call_id"] in diagnostics, "missing child correlation")
+    outputs = diagnostics + audit.read_text()
     require(marker not in outputs and "fixture-user" not in outputs, "private content in diagnostics or audit")
-    require(PRIVATE not in outputs + "".join(client.received), "fixture password reached the client or logs")
-    print("MCP reference, redaction, overlapping reads, policy denials and wire log passed", flush=True)
+    require(PRIVATE not in outputs + "".join(client.received + batches.received),
+            "fixture password reached the client or logs")
+    print("MCP reference, redaction, overlapping reads, script outcomes, policy denials and wire log passed", flush=True)
 
 
 def live_fixture(provider, env):

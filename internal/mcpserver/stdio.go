@@ -64,6 +64,7 @@ func DefaultStdioLimits() StdioLimits {
 // asynchronously, with nil for a clean close or EOF.
 type StdioConfig struct {
 	Limits       StdioLimits
+	Diagnostics  *Diagnostics
 	AllowRequest func() bool
 	OnStop       func(error)
 	Redact       func(string) string
@@ -414,6 +415,7 @@ func (s *Stdio) routeInput(frame wireFrame) {
 func (s *Stdio) routeCall(m wireMessage, input *stdioInput) {
 	request := &stdioRequest{id: m.id, initialize: m.method == initializeMethod, batch: input.batch}
 	if !s.cfg.AllowRequest() {
+		s.cfg.Diagnostics.refused(rateLimited)
 		s.refuseCall(m, request)
 		return
 	}

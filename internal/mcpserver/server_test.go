@@ -149,7 +149,7 @@ func (p peer) tool(t *testing.T, id, name, args string) {
 	p.send(t, id, "tools/call", params+"}")
 }
 
-func requireReply(t *testing.T, reply *jsonrpc.Response, wantText string, wantError bool) {
+func requireReply(t *testing.T, reply *jsonrpc.Response, wantText string, wantError bool) mcp.CallToolResult {
 	t.Helper()
 	got := decodeResult[mcp.CallToolResult](t, reply)
 	if got.IsError != wantError || len(got.Content) != 1 || got.StructuredContent != nil {
@@ -159,6 +159,7 @@ func requireReply(t *testing.T, reply *jsonrpc.Response, wantText string, wantEr
 	if !ok || block.Text != wantText {
 		t.Fatalf("result text = %#v, want %q", got.Content[0], wantText)
 	}
+	return got
 }
 
 func requireRPCError(t *testing.T, reply *jsonrpc.Response, code int64, text string) {
@@ -453,6 +454,9 @@ func testSDKCancel(t *testing.T, duringAttempt bool) {
 		}
 		return nil
 	})
+	var events strings.Builder
+	diag := mcpserver.NewDiagnostics(&events)
+	cfg.Sink = diag.ObserveCalls(cfg.Sink)
 	server := mcpserver.New(cfg)
 	var nonceCalls atomic.Int64
 	mcpserver.WithRedirectsForTest(server, func(ctx context.Context, nonce string) (context.Context, func() string) {
@@ -481,6 +485,13 @@ func testSDKCancel(t *testing.T, duringAttempt bool) {
 	if attempt.Phase != audit.PhaseAttempt || result.Phase != audit.PhaseResult ||
 		result.Outcome != audit.OutcomeCancelled {
 		t.Fatalf("attempt = %#v, result = %#v", attempt, result)
+	}
+	if err := diag.Flush(t.Context()); err != nil || strings.Contains(events.String(), "cancelled-call") ||
+		!strings.Contains(
+			events.String(),
+			"outcome=cancelled reason=cancelled call_id="+result.CallID+" duration_ms=",
+		) {
+		t.Fatalf("cancelled call diagnostics = %q, %v", events.String(), err)
 	}
 	if got := nonceCalls.Load(); got != 1 || ran.Load() == duringAttempt {
 		t.Fatalf(
@@ -673,6 +684,9 @@ func TestMCP_ConcurrentCallsAndDrain(t *testing.T) {
 		}
 	}})
 	cfg.MaxActive = limit
+	var events strings.Builder
+	cfg.Diagnostics = mcpserver.NewDiagnostics(&events)
+	cfg.Sink = cfg.Diagnostics.ObserveCalls(nil)
 	server := mcpserver.New(cfg)
 	p := connect(t, server, nil)
 	p.tool(t, "first", httpToolName, "{}")
@@ -680,9 +694,14 @@ func TestMCP_ConcurrentCallsAndDrain(t *testing.T) {
 	p.await(t, start)
 	p.await(t, start)
 	p.tool(t, "third", httpToolName, "{}")
-	requireReply(t, p.response(t, "third"), mcpserver.BusyText, true)
+	busy := requireReply(t, p.response(t, "third"), mcpserver.BusyText, true)
+	const key = "io.github.cynative/callId"
+	if busy.Meta[key] != nil || busy.Meta["io.github.cynative/script"] != nil {
+		t.Fatal("busy response has execution metadata")
+	}
 	close(first)
-	requireReply(t, p.response(t, "first"), "<tool_output tool=\"http_request\">\nok\n</tool_output>", false)
+	const text = "<tool_output tool=\"http_request\">\nok\n</tool_output>"
+	a := requireReply(t, p.response(t, "first"), text, false)
 
 	expired, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -690,9 +709,22 @@ func TestMCP_ConcurrentCallsAndDrain(t *testing.T) {
 		t.Fatal("drain finished with the second tool still running")
 	}
 	close(second)
-	requireReply(t, p.response(t, "second"), "<tool_output tool=\"http_request\">\nok\n</tool_output>", false)
+	b := requireReply(t, p.response(t, "second"), text, false)
 	server.StopAdmission()
 	if err := server.Wait(p.ctx); err != nil {
 		t.Fatal(err)
+	}
+	if err := cfg.Diagnostics.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Meta[key] == b.Meta[key] || strings.Count(events.String(), " call_id=") != 2 ||
+		!strings.Contains(events.String(), "slot_busy=1 rate_limited=0 dropped=0") {
+		t.Fatalf("unexpected completion events %q", events.String())
+	}
+	for _, reply := range []mcp.CallToolResult{a, b} {
+		id, _ := reply.Meta[key].(string)
+		if !strings.HasPrefix(id, "host-call-") || !strings.Contains(events.String(), "call_id="+id+" duration_ms=") {
+			t.Fatal("missing server-generated call ID")
+		}
 	}
 }

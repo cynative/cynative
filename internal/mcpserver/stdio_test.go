@@ -750,7 +750,9 @@ func TestMCP_StdioBatchContinuesAfterCancellation(t *testing.T) {
 		// Refuse the second ping locally. Cancelling the first leaves no
 		// forwarded calls until the third ping arrives in the same frame.
 		var charged int
-		p := newStdioPeer(t, mcpserver.StdioConfig{AllowRequest: func() bool {
+		var events bytes.Buffer
+		d := mcpserver.NewDiagnostics(&events)
+		p := newStdioPeer(t, mcpserver.StdioConfig{Diagnostics: d, AllowRequest: func() bool {
 			charged++
 			return charged != 3
 		}}, nil)
@@ -768,6 +770,10 @@ func TestMCP_StdioBatchContinuesAfterCancellation(t *testing.T) {
 			reply + "]\n"
 		if len(p.out.frames) != 2 || p.out.frames[1] != want {
 			t.Fatalf("frames = %q, want one combined batch reply %q", p.out.frames, want)
+		}
+		if err := d.Flush(t.Context()); err != nil ||
+			events.String() != "cynative mcp: counters slot_busy=0 rate_limited=1 dropped=0\n" {
+			t.Fatalf("rate diagnostics = %q, %v", events.String(), err)
 		}
 	})
 }
