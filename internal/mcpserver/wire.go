@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"iter"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -221,20 +222,31 @@ func (m wireMessage) replyBytes(redact func(string) string) ([]byte, error) {
 	if err != nil {
 		return nil, errInvalidFrame
 	}
-	var supported json.RawMessage
+	var data json.RawMessage
 	if code == mcp.CodeUnsupportedProtocolVersion {
-		supported = wireSupportedVersions(m.rpcError)
+		data = wireVersionData(onlyWireMember(m.rpcError, "data"))
 	}
-	return m.responseBytes("error", fixedErrorBytes(code, supported, redact)), nil
+	return m.responseBytes("error", fixedErrorBytes(code, data, redact)), nil
 }
 
-func wireSupportedVersions(raw []byte) json.RawMessage {
-	supported := onlyWireMember(onlyWireMember(raw, "data"), "supported")
+// Rebuild only the protocol dates. The SDK copies requested from the client.
+func wireVersionData(raw []byte) json.RawMessage {
+	supported := onlyWireMember(raw, "supported")
 	var versions []string
 	if json.Unmarshal(supported, &versions) != nil || versions == nil {
 		return nil
 	}
-	return supported
+	for _, version := range versions {
+		if _, err := time.Parse(time.DateOnly, version); err != nil {
+			return nil
+		}
+	}
+	data := append([]byte(`{"supported":`), supported...)
+	requested := onlyWireMember(raw, "requested")
+	if _, err := time.Parse(time.DateOnly, wireString(requested)); err == nil {
+		data = appendWireField(data, "requested", requested)
+	}
+	return append(data, '}')
 }
 
 func (m wireMessage) responseBytes(name string, payload []byte) []byte {
@@ -242,14 +254,11 @@ func (m wireMessage) responseBytes(name string, payload []byte) []byte {
 	return append(appendWireField(data, name, payload), '}')
 }
 
-func fixedErrorBytes(code int64, supported []byte, redact func(string) string) []byte {
+func fixedErrorBytes(code int64, details []byte, redact func(string) string) []byte {
 	data := strconv.AppendInt([]byte(`{"code":`), code, wireDecimalBase)
 	message, _ := json.Marshal(redact(fixedRPCMessage(code))) // Marshaling a string cannot fail.
 	data = appendWireField(data, "message", message)
-	if supported != nil {
-		data = appendWireField(data, "data", append(append([]byte(`{"supported":`), supported...), '}'))
-	}
-	return append(data, '}')
+	return append(appendWireField(data, "data", details), '}')
 }
 
 func appendWireField(dst []byte, name string, value []byte) []byte {

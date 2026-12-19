@@ -599,11 +599,36 @@ func TestMCP_StdioWrite(t *testing.T) {
 			rpc.Message != "redacted: unsupported protocol version" {
 			t.Fatalf("version mismatch error = %v", reply.Error)
 		}
-		if string(rpc.Data) != `{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"]}` {
+		const want = `{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],` +
+			`"requested":"2031-01-01"}`
+		if string(rpc.Data) != want {
 			t.Fatalf("version mismatch data = %s", rpc.Data)
+		}
+		p.send(t, modernList(3, latestVersion))
+		retry := p.lastReply(t)
+		if retry.ID.Raw() != int64(3) || decodeResult[mcp.ListToolsResult](t, retry).Tools == nil {
+			t.Fatalf("tools/list retry = %#v", retry)
 		}
 	})
 	t.Run("stdout failure", testStdioStdoutErrors)
+}
+
+func TestMCP_StdioVersionErrorFields(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newStdioPeer(t, mcpserver.StdioConfig{}, nil)
+		for _, requested := range []string{`"private"`, `"2031-02-29"`, `42`, `"2031-01-01","requested":"2032-01-01"`} {
+			p.send(t, pingOne)
+			p.read(t)
+			p.write(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"private","data":{`+
+				`"supported":["2026-07-28"],"extra":"private","requested":`+requested+`}}}`)
+			rpc, ok := errors.AsType[*jsonrpc.Error](p.lastReply(t).Error)
+			if !ok || rpc.Message != "unsupported protocol version" ||
+				string(rpc.Data) != `{"supported":["2026-07-28"]}` {
+				t.Fatalf("unexpected version error for %s: %#v", requested, rpc)
+			}
+		}
+	})
 }
 
 func testStdioStdoutErrors(t *testing.T) {
