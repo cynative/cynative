@@ -533,16 +533,15 @@ def verify_proxy(logfile, authority):
             and len(connections) == len(tunnels) == len(requests)
             and all(e["authority"] == authority and e["allowed"] for e in tunnels),
             "extra connection or unexpected proxy traffic")
-    # The second session repeats the initial role lookup before the four batch reads.
     ns = "/api/v1/namespaces"
     role = "/apis/rbac.authorization.k8s.io/v1/clusterroles/view"
     # Doctor and server each register once. Only the cold lookup fetches the document.
     expected = [role, role,
                 "/openapi/v3", "/openapi/v3/api/v1?hash=" + "A" * 128, "/version",
-                ns, "/openapi/v3", ns, ns, ns + "?limit=2", ns + "?limit=2"]
+                ns, "/openapi/v3", ns, ns, ns + "?limit=2", ns + "?limit=2",
+                ns, ns + "?limit=1", ns + "?limit=1", ns]
     require([(e["method"], e["path"], e["auth"]) for e in requests]
-            == [("GET", path, "expected") for path in
-                expected + [expected[0], ns, ns + "?limit=1", ns + "?limit=1", ns]],
+            == [("GET", path, "expected") for path in expected],
             "missing authenticated read or unexpected dispatch to the fixture")
 
 
@@ -575,24 +574,20 @@ def kubernetes(exe, home, metadata, proxy):
         for _ in range(2):
             require(marker in client.result(ids), "parallel reads did not both reach the target")
 
-    rows = audit_rows(audit)
-    verify_calls(rows, reads=5, denials=4, route="proxy", references=2)
-    children = [r for r in rows if r["tool"] == "lookup_read"]
-    require(len(children) == 4 and reasons(children) == ["ok"] * 4
-            and all(r["route"] == "proxy" for r in children), "missing lookup child reads")
-    with Session(exe, home, env) as batches:
-        batches.connect()
-        script_batches(batches, read, audit)
+        rows = audit_rows(audit)
+        verify_calls(rows, reads=5, denials=4, route="proxy", references=2)
+        children = [r for r in rows if r["tool"] == "lookup_read"]
+        require(len(children) == 4 and reasons(children) == ["ok"] * 4
+                and all(r["route"] == "proxy" for r in children), "missing lookup child reads")
+        script_batches(client, read, audit)
     verify_proxy(logfile, authority)
-    diagnostics = client.diag.read_text() + batches.diag.read_text()
-    for row in audit_rows(audit):
-        event = " call_id=" + row["call_id"] + " duration_ms="
-        require(event in diagnostics, "missing call timing for an audited result")
-        if "parent_call_id" in row:
-            require(" parent_call_id=" + row["parent_call_id"] in diagnostics, "missing child correlation")
+    diagnostics = client.diag.read_text()
+    events = re.findall(r" call_id=(\S+) duration_ms=\d+(?: parent_call_id=(\S+))?$", diagnostics, re.MULTILINE)
+    expected = [(row["call_id"], row.get("parent_call_id", "")) for row in audit_rows(audit)]
+    require(sorted(events) == sorted(expected), "call timings or parent links disagree with audit")
     outputs = diagnostics + audit.read_text()
     require(marker not in outputs and "fixture-user" not in outputs, "private content in diagnostics or audit")
-    require(PRIVATE not in outputs + "".join(client.received + batches.received),
+    require(PRIVATE not in outputs + "".join(client.received),
             "fixture password reached the client or logs")
     print("MCP reference, redaction, overlapping reads, script outcomes, policy denials and wire log passed", flush=True)
 
