@@ -3,25 +3,36 @@
 package scriptworker
 
 import (
+	"os"
+	"unsafe"
+
 	"golang.org/x/sys/unix"
 )
 
-// Darwin treats RLIMIT_RSS as advisory. In addition to the kernel setting
-// watch the process high water mark (bytes on Darwin) independently of Sobek.
+// Darwin aliases RLIMIT_RSS to RLIMIT_AS. The kernel rejects a limit below
+// the current VM map, which already includes dyld and Go's reserved arenas.
 func limitMemory() error {
 	if err := isolateUnix("/dev/fd"); err != nil {
 		return err
 	}
-	var inherited unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_RSS, &inherited); err != nil {
-		return err
+	// XNU sys/proc_info.h: PROC_PIDTASKINFO returns six uint64s followed
+	// by twelve int32s. Only the first field, pti_virtual_size, is needed.
+	const (
+		procInfoCallPIDInfo = 2
+		procPIDTaskInfo     = 4
+	)
+	var info struct {
+		virtualSize uint64
+		_           [5]uint64
+		_           [12]int32
 	}
-	limit := min(inherited.Cur, memoryLimit)
-	if err := unix.Setrlimit(unix.RLIMIT_RSS, &unix.Rlimit{Cur: limit, Max: inherited.Max}); err != nil {
-		return err
+	//nolint:staticcheck // x/sys has no libSystem proc_pidinfo wrapper for our CGO-free builds.
+	n, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(os.Getpid()),
+		procPIDTaskInfo, 0, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+	if errno != 0 || n != unsafe.Sizeof(info) || info.virtualSize == 0 {
+		return errProtocol
 	}
-	go watchResidentMemory(int64(limit)) //nolint:gosec // limit is clamped to memoryLimit above.
-	return nil
+	return limitUnixMemory(info.virtualSize, memoryLimit)
 }
 
 func residentPeak() (int64, error) {
