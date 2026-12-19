@@ -24,6 +24,11 @@ release scripts, dependencies or configuration.
   measures a delayed startup and cold and warm Kubernetes lookups, and tests cancellation,
   disconnect and recovery. It uses loopback fixtures and shortened client waits. Record
   actual client versions and timeout behavior separately when qualifying a release.
+- For each MCP fixture, specify the expected gate operations in
+  [mcp_smoke.py](../../test/lib/mcp_smoke.py) and cover them in
+  [the offline tests](../../test/lib/mcp_smoke_test.py). Check each direct, scripted and
+  lookup request against its audit arguments. Keep the generic parser compatible with
+  unclassified and truncated results.
 - `make shell-complexity` also walks ignored worktrees. If it reports a path under
   `.claude/worktrees/`, check the path against `git ls-files` and verify in a clean checkout.
   Leave unrelated worktrees alone.

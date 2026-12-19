@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"iter"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -23,6 +24,7 @@ const (
 	lastBatchVersion  = "2025-03-26"
 	firstBatchVersion = "2024-11-05"
 	noBatchVersion    = "2025-06-18"
+	modernVersion     = "2026-07-28"
 )
 
 type wireFrame struct {
@@ -36,7 +38,7 @@ type wireMessage struct {
 	id       jsonrpc.ID
 	cancelID jsonrpc.ID
 	method   string
-	noBatch  bool
+	revision string
 }
 
 type wireFields struct {
@@ -92,7 +94,7 @@ func parseWireMessage(raw []byte, outbound bool) (wireMessage, error) {
 	}
 	m.method = wireString(m.methodRaw)
 	if !outbound {
-		m.noBatch = declaresNonBatchRevision(m.params)
+		m.revision = declaredRevision(m.params)
 		if m.method == cancelledMethod {
 			m.cancelID = wireID(onlyWireMember(m.params, "requestId"))
 		}
@@ -183,18 +185,23 @@ func wireString(raw []byte) string {
 	return value
 }
 
-func declaresNonBatchRevision(params []byte) bool {
+// Use the newest declaration so a repeated _meta cannot re-enable batches.
+func declaredRevision(params []byte) string {
+	var revision string
 	for name, meta := range wireMembers(params) {
 		if name != "_meta" {
 			continue
 		}
-		for key, version := range wireMembers(meta) {
-			if key == mcp.MetaKeyProtocolVersion && forbidsBatch(wireString(version)) {
-				return true
+		for key, value := range wireMembers(meta) {
+			if key != mcp.MetaKeyProtocolVersion {
+				continue
+			}
+			if version := wireString(value); len(version) == len(time.DateOnly) {
+				revision = max(revision, version)
 			}
 		}
 	}
-	return false
+	return revision
 }
 
 func forbidsBatch(version string) bool {
@@ -221,20 +228,31 @@ func (m wireMessage) replyBytes(redact func(string) string) ([]byte, error) {
 	if err != nil {
 		return nil, errInvalidFrame
 	}
-	var supported json.RawMessage
+	var data json.RawMessage
 	if code == mcp.CodeUnsupportedProtocolVersion {
-		supported = wireSupportedVersions(m.rpcError)
+		data = wireVersionData(onlyWireMember(m.rpcError, "data"))
 	}
-	return m.responseBytes("error", fixedErrorBytes(code, supported, redact)), nil
+	return m.responseBytes("error", fixedErrorBytes(code, data, redact)), nil
 }
 
-func wireSupportedVersions(raw []byte) json.RawMessage {
-	supported := onlyWireMember(onlyWireMember(raw, "data"), "supported")
+// Rebuild only the protocol dates. The SDK copies requested from the client.
+func wireVersionData(raw []byte) json.RawMessage {
+	supported := onlyWireMember(raw, "supported")
 	var versions []string
 	if json.Unmarshal(supported, &versions) != nil || versions == nil {
 		return nil
 	}
-	return supported
+	for _, version := range versions {
+		if _, err := time.Parse(time.DateOnly, version); err != nil {
+			return nil
+		}
+	}
+	data := append([]byte(`{"supported":`), supported...)
+	requested := onlyWireMember(raw, "requested")
+	if _, err := time.Parse(time.DateOnly, wireString(requested)); err == nil {
+		data = appendWireField(data, "requested", requested)
+	}
+	return append(data, '}')
 }
 
 func (m wireMessage) responseBytes(name string, payload []byte) []byte {
@@ -242,14 +260,29 @@ func (m wireMessage) responseBytes(name string, payload []byte) []byte {
 	return append(appendWireField(data, name, payload), '}')
 }
 
-func fixedErrorBytes(code int64, supported []byte, redact func(string) string) []byte {
+func (m wireMessage) refusalBytes(redact func(string) string) []byte {
+	if m.method != callToolMethod {
+		return m.responseBytes("error", fixedErrorBytes(CodeWireRate, nil, redact))
+	}
+	// Local refusals bypass the SDK, which normally adds resultType.
+	busy := busyResult(redact)
+	result := struct {
+		Content    []mcp.Content `json:"content"`
+		IsError    bool          `json:"isError"`
+		ResultType string        `json:"resultType,omitempty"`
+	}{Content: busy.Content, IsError: busy.IsError}
+	if m.revision >= modernVersion {
+		result.ResultType = "complete"
+	}
+	data, _ := json.Marshal(result) // Built-in text content, a boolean and a string cannot fail to marshal.
+	return m.responseBytes("result", data)
+}
+
+func fixedErrorBytes(code int64, details []byte, redact func(string) string) []byte {
 	data := strconv.AppendInt([]byte(`{"code":`), code, wireDecimalBase)
 	message, _ := json.Marshal(redact(fixedRPCMessage(code))) // Marshaling a string cannot fail.
 	data = appendWireField(data, "message", message)
-	if supported != nil {
-		data = appendWireField(data, "data", append(append([]byte(`{"supported":`), supported...), '}'))
-	}
-	return append(data, '}')
+	return append(appendWireField(data, "data", details), '}')
 }
 
 func appendWireField(dst []byte, name string, value []byte) []byte {

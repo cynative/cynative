@@ -54,10 +54,13 @@ func FuzzStdioEnvelope(f *testing.F) {
 		`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"private","data":{}}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":"bad"}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":["2026-07-28"]}}}`,
+		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":["2026-07-28"],"requested":"2031-01-01"}}}`,
+		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":["private"],"requested":"private"}}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":null}}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":{}}}}`,
 		`{"jsonrpc":"2.0","id":1,"error":{"code":-32022}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":true}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"_meta":{}}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18"}}}`,
 	} {
 		f.Add(frame)

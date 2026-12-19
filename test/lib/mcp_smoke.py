@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from connector_audit import engine
 from connector_audit.specs import github
@@ -490,6 +490,52 @@ def exercise(client, lookup, operation, read, marker, denied, denied_text, repea
         require(phrase in direct and phrase in nested, "unexpected denial reason")
 
 
+def fixture_operations(read):
+    """Expected gate names by tool, method, projected path and header count."""
+    path = urlsplit(read["url"]).path
+    if read["auth_provider"] == "aws":
+        return {
+            ("http_request", "GET", "/", 0): ["iam:GetRole"],
+            ("http_request", "POST", "/", 1): ["iam:TagRole"],
+        }
+    if read["auth_provider"] == "github":
+        return {
+            ("http_request", "GET", path, 0): ["GET:/repos/{owner}/{repo}"],
+            ("http_request", "GET", path + "/secret-scanning/alerts", 0):
+                ["GET:/repos/{owner}/{repo}/secret-scanning/alerts"],
+        }
+    require(read["auth_provider"] == "kubernetes", "missing gate operation expectations")
+    return {
+        ("http_request", "GET", path, 0): ["list:core/namespaces"],
+        ("http_request", "DELETE", path + "/doomed", 0): ["delete:core/namespaces"],
+        # The impersonation header is refused before classification.
+        ("http_request", "GET", path, 1): None,
+        ("lookup_read", "GET", "/openapi/v3", 1): ["get:/openapi*"],
+        ("lookup_read", "GET", "/openapi/v3/api/v1", 1): ["get:/openapi*"],
+        ("lookup_read", "GET", "/version", 1): ["get:/version"],
+    }
+
+
+def verify_operations(rows, read):
+    # audit_rows paired the arguments with each result, even for overlapping calls.
+    expected = fixture_operations(read)
+    seen = {key: set() for key in expected}
+    for row in rows:
+        if row["tool"] not in ("http_request", "lookup_read"):
+            continue
+        args = row["arguments"]
+        key = (row["tool"], args.get("method"), args.get("path"), args.get("header_count"))
+        require(args.get("connector") == read["auth_provider"] and key in expected,
+                "unexpected MCP request projection")
+        result = json.loads(row["result"])
+        require(result.get("operations") == expected[key] and not result.get("operations_truncated"),
+                "incorrect gate operations for %s %s" % (read["auth_provider"], row["tool"]))
+        seen[key].add(row.get("via") or "direct")
+    for key, origins in seen.items():
+        required = {"api_reference"} if key[0] == "lookup_read" else {"direct", "code_execution"}
+        require(origins == required, "missing direct, scripted or lookup operation check")
+
+
 def verify_calls(rows, reads, denials, route=None, references=1):
     calls = [r for r in rows if r["tool"] == "http_request"]
     ok = [r for r in calls if r["outcome"] == "ok"]
@@ -600,7 +646,9 @@ def kubernetes(exe, home, metadata, proxy):
     verify_proxy(logfile, authority)
     diagnostics = client.diag.read_text()
     events = re.findall(r" call_id=(\S+) duration_ms=\d+(?: parent_call_id=(\S+))?$", diagnostics, re.MULTILINE)
-    expected = [(row["call_id"], row.get("parent_call_id", "")) for row in audit_rows(audit)]
+    rows = audit_rows(audit)
+    verify_operations(rows, read)
+    expected = [(row["call_id"], row.get("parent_call_id", "")) for row in rows]
     require(sorted(events) == sorted(expected), "call timings or parent links disagree with audit")
     outputs = diagnostics + audit.read_text()
     require(marker not in outputs and "fixture-user" not in outputs, "private content in diagnostics or audit")
@@ -660,6 +708,7 @@ def live(exe, home, provider, secret_file):
             outputs.append(item["text"])
     engine.credential_prepass(records, outputs, secret_file)
     verify_calls(rows, reads=2, denials=2)
+    verify_operations(rows, read)
     require(len(rows) == 7, "unexpected live MCP call count")
     print("MCP %s: reference, direct and scripted reads and denials, %.2fs to discovery" %
           (provider, elapsed))

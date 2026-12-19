@@ -209,6 +209,9 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   discard, and route crash output to null. Startup settles at SDK session binding or when
   aborted startup returns. Require valid Unicode for string IDs. Allow two active calls, or
   one when `sandbox_max_concurrency` is 1. See the [MCP operator guide](../mcp.md).
+- Keep JSON-RPC error messages fixed. For an unsupported protocol version, return the
+  supported dates and the requested date so the client can retry. Omit malformed client
+  values and unrelated SDK error data.
 - Keep actor and origin `mcp` on both phases, guarded calls `delegated`, and attribution at
   process scope. Preserve `mcp/1` projections for arguments and typed results. Hosts and
   bounded redacted paths can contain caller data.
