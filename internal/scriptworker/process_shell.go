@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"time"
 )
 
 const (
@@ -25,16 +24,6 @@ func Main(redact func(string, bool) string) error {
 		return errProtocol
 	}
 	return Serve(os.Stdin, os.Stdout, redact)
-}
-
-// Check the high-water mark so a collection between samples cannot hide
-// a large allocation. A failed measurement also stops the disposable worker.
-func watchMemory(withinLimit func() bool) {
-	const interval = 5 * time.Millisecond
-	for withinLimit() {
-		time.Sleep(interval)
-	}
-	os.Exit(1)
 }
 
 func launch(ctx context.Context) (*process, error) {

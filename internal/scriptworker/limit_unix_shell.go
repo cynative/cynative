@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -62,9 +63,19 @@ func limitUnixMemory(mapped uint64, residentLimit int64) error {
 	if err := unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}); err != nil {
 		return err
 	}
-	go watchMemory(func() bool {
-		peak, err := residentPeak()
-		return err == nil && peak <= residentLimit
-	})
+	go watchResidentMemory(residentLimit)
 	return nil
+}
+
+// Exit the disposable worker on an excessive resident high-water mark,
+// including memory a garbage collection has since returned to the OS.
+func watchResidentMemory(limit int64) {
+	const interval = 5 * time.Millisecond
+	for {
+		peak, err := residentPeak()
+		if err != nil || peak > limit {
+			os.Exit(1)
+		}
+		time.Sleep(interval)
+	}
 }

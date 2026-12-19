@@ -74,8 +74,8 @@ credentials the operator supplies.
   The research CLI runs scripts in process and can run out of memory.
   MCP puts each script in its own worker and kills it on cancellation or
   deadline. Linux and macOS bound additional address space and sample
-  peak resident memory. Windows bounds committed memory and samples the
-  worker's peak commit. Sampling can lag a rapid allocation. The Go heap
+  peak resident memory. Sampling can lag a rapid allocation. Windows bounds
+  committed memory even if the job notification is delayed or lost. The Go heap
   target is soft. Allow room for two workers plus parent-side HTTP buffers,
   connector caches and audit activity. The host can still run out of memory.
   [Worker limits](../mcp.md#limits)
