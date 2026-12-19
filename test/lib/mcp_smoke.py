@@ -210,6 +210,22 @@ class Session:
         raise Failure("cancelled calls did not release an admission slot")
 
 
+def protocols(exe, metadata):
+    for version in VERSIONS:
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            audit = home / ".cynative" / "audit.log"
+            with Session(exe, home, clean_env(home, metadata), version) as client:
+                elapsed = client.connect()
+                out = client.result(client.script('globalThis.fixture = 42; console.log("fixture-set")'))
+                require("fixture-set" in out, "script result missing")
+                client.healthy()
+            rows = audit_rows(audit)
+            require(reasons(rows) == ["ok", "ok"], "missing successful call records")
+            require("fixture-set" not in audit.read_text() + client.diag.read_text(), "script text in logs")
+            print("MCP %s: three tools, fresh scripts, %.2fs to discovery" % (version, elapsed), flush=True)
+
+
 def doctor(exe, home, env, connector=None, status=0):
     config = home / "config.yaml"
     config.write_text("{}\n", encoding="utf-8")
@@ -233,22 +249,6 @@ def readiness(exe, home, metadata):
     require("audit failed" in doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home)), status=1),
             "unusable audit path was not diagnosed")
     print("MCP doctor without an LLM, missing connector and audit failure passed", flush=True)
-
-
-def protocols(exe, metadata):
-    for version in VERSIONS:
-        with TemporaryDirectory() as directory:
-            home = Path(directory)
-            audit = home / ".cynative" / "audit.log"
-            with Session(exe, home, clean_env(home, metadata), version) as client:
-                elapsed = client.connect()
-                out = client.result(client.script('globalThis.fixture = 42; console.log("fixture-set")'))
-                require("fixture-set" in out, "script result missing")
-                client.healthy()
-            rows = audit_rows(audit)
-            require(reasons(rows) == ["ok", "ok"], "missing successful call records")
-            require("fixture-set" not in audit.read_text() + client.diag.read_text(), "script text in logs")
-            print("MCP %s: three tools, fresh scripts, %.2fs to discovery" % (version, elapsed), flush=True)
 
 
 def child_pids(parent):
@@ -505,7 +505,7 @@ def verify_proxy(logfile, authority):
 
 
 def kubernetes(exe, home, metadata, proxy):
-    url, logfile, kubeconfig, authority, marker = proxy
+    url, logfile, kubeconfig, authority, marker, probe = proxy
     env = clean_env(home, metadata)
     env.update(HTTPS_PROXY=url, KUBECONFIG=kubeconfig)
     diag = doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home / "doctor.log")), "kubernetes")
@@ -521,7 +521,9 @@ def kubernetes(exe, home, metadata, proxy):
               dict(read, headers=[{"key": "iMpErSoNaTe-User", "value": "fixture-user"}])]
     with Session(exe, home, env) as client:
         elapsed = client.connect()
-        require(elapsed >= 0.25, "discovery completed before the slow Azure metadata probe")
+        start, end = json.loads(Path(probe).read_text())
+        require(client.started <= start and end - start >= 0.25 and end <= client.started + elapsed,
+                "discovery did not wait for the slow Azure metadata probe")
         print("MCP launch through tools/list with 250 ms metadata delay %.3fs" % elapsed, flush=True)
         exercise(client, lookup, operation, read, marker, denied,
                  ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
@@ -603,7 +605,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--metadata", type=int, default=1)
-    parser.add_argument("--proxy", nargs=5, metavar=("URL", "LOG", "KUBECONFIG", "AUTHORITY", "MARKER"))
+    parser.add_argument("--proxy", nargs=6, metavar=("URL", "LOG", "KUBECONFIG", "AUTHORITY", "MARKER", "PROBE"))
     parser.add_argument("--live", choices=["github", "aws"])
     parser.add_argument("--secrets", type=Path)
     args = parser.parse_args()

@@ -59,11 +59,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _dead_end(self):
-        if self.path.startswith("/slow-msi"):
-            time.sleep(0.25)
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length:
             self.rfile.read(length)
+        if self.path.startswith("/slow-msi"):
+            started = time.monotonic()
+            time.sleep(0.25)
+            # Publish the interval before releasing the waiting registrar.
+            with open(portfile + ".probe", "w", encoding="utf-8") as probe:
+                json.dump([started, time.monotonic()], probe)
         self._send(400, {"error": "dead end"})
 
     def do_GET(self):
