@@ -194,6 +194,9 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
 
 - Record the attempt before execution and the result before replying. Link script and lookup
   children by `parent_call_id` in both phases. Distinguish client cancellation from timeouts.
+- Use the server-generated audit call ID for MCP result metadata and verbose events. Never
+  echo a client's request ID in diagnostics. Derive the [script summary](../mcp.md#reading-script-results)
+  from the recorded outcome and keep the redacted, fenced text intact.
 - [Logger](../../internal/audit/audit.go) latches its first marshal, write or settlement
   failure. Later writes return that failure without appending. Propagate it through
   `Logger.Closer` even if the originating call has returned.
@@ -210,6 +213,8 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   process scope. Preserve `mcp/1` projections for arguments and typed results. Hosts and
   bounded redacted paths can contain caller data.
 - In [MCP startup](../../internal/cli/mcp.go), attach the work gate to Egress before discovery.
+  `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
+  without starting the stdio pump or reading operator stdin.
   Use the same gate for audit settlement. A pending append blocks new work commits. Expiry
   closes the gate even if the writer is blocked. Cancellation before admission leaves the
   audit latch clear. Drain network and detached work before closing the audit sink.

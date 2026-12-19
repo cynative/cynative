@@ -140,7 +140,7 @@ proxy_url="http://127.0.0.1:$proxy_port"
 start_llm read
 printf '== MCP: packaged stdio, workers and guarded Kubernetes calls ==\n' >&2
 python3 -B "$root/test/lib/mcp_smoke.py" "$bin" --metadata "$llm_port" \
-	--proxy "$proxy_url" "$proxylog" "$kubeconfig" "$authority" "$marker"
+	--proxy "$proxy_url" "$proxylog" "$kubeconfig" "$authority" "$marker" "$workdir/llm.port.probe"
 if [ -n "$prebuilt" ]; then
 	exit 0
 fi

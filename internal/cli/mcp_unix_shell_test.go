@@ -42,9 +42,7 @@ func testMCPProcessSignals(t *testing.T, binary string) {
 		t.Run(sig.String(), func(t *testing.T) {
 			t.Parallel()
 			cmd := mcpBinaryCommand(t, binary)
-			p := launchMCPChild(t, cmd, "")
-			writeMCPFrame(t, p.in, mcpInitialize)
-			assertMCPFrame(t, p.stdout, "cynative")
+			p := startMCPBinary(t, cmd)
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}

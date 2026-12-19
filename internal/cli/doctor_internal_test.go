@@ -227,9 +227,12 @@ func TestDoctor_VerbosePassedToProviders(t *testing.T) {
 func TestDoctor_RejectsExtraArgs(t *testing.T) {
 	t.Parallel()
 
-	_, err := runWithArgs(t, testDeps(), []string{"doctor", "extra"})
-	if err == nil {
-		t.Fatal("doctor with extra args must error")
+	for _, args := range [][]string{
+		{"doctor", "extra"}, {"doctor", "--mcp", "aws", "gcp"}, {"doctor", "--mcp", "--live-llm"},
+	} {
+		if _, err := runWithArgs(t, testDeps(), args); err == nil {
+			t.Errorf("expected invalid command %v to fail", args)
+		}
 	}
 }
 

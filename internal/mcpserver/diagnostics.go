@@ -21,17 +21,24 @@ const (
 
 // Diagnostics queues only server-written events for the peer.
 type Diagnostics struct {
-	peer io.Writer
+	peer    io.Writer
+	started time.Time
 
-	mu      sync.Mutex
-	queue   []string
-	notice  string
-	drained chan struct{}
+	mu                   sync.Mutex
+	queue                []string
+	notice               string
+	drained              chan struct{}
+	slots, rate, dropped uint64
 }
 
 // NewDiagnostics prepares an event stream separate from the protocol writer.
 func NewDiagnostics(peer io.Writer) *Diagnostics {
-	return &Diagnostics{peer: peer, queue: make([]string, 0, DiagnosticLines)}
+	return &Diagnostics{peer: peer, started: time.Now(), queue: make([]string, 0, DiagnosticLines)}
+}
+
+// Ready reports elapsed startup time through SDK connection.
+func (d *Diagnostics) Ready() {
+	d.enqueue(fmt.Sprintf("cynative mcp: ready duration_ms=%d\n", time.Since(d.started).Milliseconds()), false)
 }
 
 // Connector emits only closed-set codes. An arbitrary registration reason
@@ -113,7 +120,36 @@ func (d *Diagnostics) call(rec audit.Record) {
 	if result.Status != 0 {
 		line += fmt.Sprintf(" status=%d", result.Status)
 	}
+	line += " call_id=" + rec.CallID
+	if !rec.StartedAt.IsZero() {
+		line += fmt.Sprintf(" duration_ms=%d", time.Since(rec.StartedAt).Milliseconds())
+	}
+	if rec.ParentCallID != "" {
+		line += " parent_call_id=" + rec.ParentCallID
+	}
 	d.enqueue(line+"\n", false)
+}
+
+type refusal int
+
+const (
+	slotsFull refusal = iota
+	rateLimited
+)
+
+// Coalesce pre-admission refusals without allocating a queued event per request.
+func (d *Diagnostics) refused(reason refusal) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if reason == slotsFull {
+		d.slots++
+	} else {
+		d.rate++
+	}
+	d.startWriter()
 }
 
 // Flush waits for queued output or cancellation.
@@ -134,9 +170,14 @@ func (d *Diagnostics) enqueue(line string, final bool) {
 	case len(d.queue) < DiagnosticLines:
 		d.queue = append(d.queue, line)
 	default:
+		d.dropped++
 		return
 	}
+	d.startWriter()
+}
 
+// startWriter runs under mu.
+func (d *Diagnostics) startWriter() {
 	if d.drained == nil {
 		d.drained = make(chan struct{})
 		go d.writeQueued()
@@ -163,12 +204,22 @@ func (d *Diagnostics) nextLine() string {
 		d.notice = ""
 		return line
 	}
-	if len(d.queue) == 0 {
-		close(d.drained)
-		d.drained = nil
-		return ""
+	if len(d.queue) > 0 {
+		line := d.queue[0]
+		d.queue = slices.Delete(d.queue, 0, 1)
+		return line
 	}
-	line := d.queue[0]
-	d.queue = slices.Delete(d.queue, 0, 1)
-	return line
+	if d.slots != 0 || d.rate != 0 || d.dropped != 0 {
+		line := fmt.Sprintf(
+			"cynative mcp: counters slot_busy=%d rate_limited=%d dropped=%d\n",
+			d.slots,
+			d.rate,
+			d.dropped,
+		)
+		d.slots, d.rate, d.dropped = 0, 0, 0
+		return line
+	}
+	close(d.drained)
+	d.drained = nil
+	return ""
 }

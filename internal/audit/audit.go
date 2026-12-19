@@ -62,6 +62,9 @@ type Record struct {
 	Route string `json:"route,omitempty"`
 	// AdmissionContext carries the caller's context for a delegated outer attempt.
 	AdmissionContext context.Context `json:"-"`
+	// StartedAt travels with the attempt through its result for elapsed-time
+	// diagnostics. The logger stamps each append independently in Time.
+	StartedAt time.Time `json:"-"`
 	// Facts carries typed observations for sinks that project records.
 	Facts ResultFacts `json:"-"`
 }
@@ -70,7 +73,7 @@ type Record struct {
 func (s Scope) Attempt(tool string, args json.RawMessage) Record {
 	return Record{
 		SessionID: s.SessionID, RunID: s.RunID, CallID: s.CallID, Depth: s.Depth, Origin: s.Origin,
-		Phase: PhaseAttempt, Tool: tool, Arguments: args,
+		Phase: PhaseAttempt, Tool: tool, Arguments: args, StartedAt: time.Now(),
 	}
 }
 

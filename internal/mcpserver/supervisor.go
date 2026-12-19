@@ -386,6 +386,7 @@ func lifecycleLine(reason error) string {
 	for _, line := range [...]string{
 		invalidFrameText, duplicateIDText, frameLimitText, inboundLimitText, pendingLimitText,
 		outboundLimitText, stdinFailedText, stdoutFailedText, ErrConfig.Error(), ErrEgress.Error(),
+		errWorkerProbe.Error(), errConnectorMissing.Error(),
 	} {
 		if message == line {
 			return line

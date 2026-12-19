@@ -75,7 +75,7 @@ func newMCPCmd(d *deps) *cobra.Command {
 			}
 			return nil
 		},
-		RunE: func(_ *cobra.Command, _ []string) error { return d.mcp.run(d.cfg) },
+		RunE: func(_ *cobra.Command, _ []string) error { return d.mcp.run(d.cfg, nil) },
 	}
 	cmd.SetFlagErrorFunc(d.rejectMCPCommand)
 	cmd.Flags().BoolVarP(&d.mcpVerbose, "verbose", "v", false, "Emit fixed tool call events to stderr")
@@ -136,31 +136,42 @@ func (d *deps) startMCP(ctx context.Context) (*mcpProcess, error) {
 		deps: d, root: root, startupDone: make(chan struct{}),
 		gate: workgate.New(root, workgate.Config{}), diag: diag, redactor: r, verbose: d.mcpVerbose,
 	}
-	p.supervisor = mcpserver.NewSupervisor(mcpserver.SupervisorConfig{
+	supervision := mcpserver.SupervisorConfig{
 		CancelRoot: cancel, Gate: p.gate, Exit: ports.exit, Clock: ports.clock,
-		Diagnostics: diag, StartupDone: p.startupDone, CloseSession: p.closeSession,
-		DrainWriter: func(ctx context.Context) error { return p.stdio.Drain(ctx) },
-	})
+		Diagnostics: diag, StartupDone: p.startupDone,
+	}
+	var interrupted error
+	if d.doctorMCP {
+		// A stopped check must never look like a readiness pass.
+		interrupted = ErrDoctorNotReady
+	} else {
+		supervision.CloseSession = p.closeSession
+		supervision.DrainWriter = func(ctx context.Context) error { return p.stdio.Drain(ctx) }
+	}
+	p.supervisor = mcpserver.NewSupervisor(supervision)
 	p.stdio = mcpserver.NewStdio(streams.In, streams.Out, mcpserver.StdioConfig{
-		OnStop: p.supervisor.Stop, Redact: r.Redact,
+		OnStop: p.supervisor.Stop, Redact: r.Redact, Diagnostics: p.verboseDiagnostics(),
 	})
-	stopSignals := ports.signals(func() { p.supervisor.Stop(nil) })
-	stopContext := context.AfterFunc(ctx, func() { p.supervisor.Stop(context.Canceled) })
+	stop := func() { p.supervisor.Stop(interrupted) }
+	stopSignals := ports.signals(stop)
+	stopContext := context.AfterFunc(ctx, stop)
 	p.cleanup = func() {
 		stopContext()
 		stopSignals()
 		cancel()
 		_ = streams.Close()
 	}
-	p.stdio.Start()
+	if !d.doctorMCP {
+		p.stdio.Start()
+	}
 	return p, nil
 }
 
-func (p *mcpProcess) run(cfg config.Config) error {
-	return p.finishStartup(p.start(cfg))
+func (p *mcpProcess) run(cfg config.Config, expected []string) error {
+	return p.finishStartup(p.start(cfg, expected))
 }
 
-func (p *mcpProcess) start(cfg config.Config) error {
+func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if !p.supervisor.ConfigureAudit(cfg.Audit.Enabled) {
 		return workgate.ErrShutdown
 	}
@@ -203,19 +214,32 @@ func (p *mcpProcess) start(cfg config.Config) error {
 		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
 		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
-		OnStop: p.supervisor.Stop,
+		OnStop: p.supervisor.Stop, Diagnostics: p.verboseDiagnostics(),
 	})
 	if !p.supervisor.AttachServer(server) {
 		return workgate.ErrShutdown
 	}
+	if p.deps.doctorMCP {
+		return server.CheckReadiness(p.diag, cfg.Audit.Enabled, providers, expected)
+	}
 	p.session, err = p.deps.mcpPorts.connect(p.root, server, p.stdio)
+	if err == nil && p.verbose {
+		p.diag.Ready()
+	}
 	return err
+}
+
+func (p *mcpProcess) verboseDiagnostics() *mcpserver.Diagnostics {
+	if p.verbose {
+		return p.diag
+	}
+	return nil
 }
 
 func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Provider, []ui.ConnectorView) {
 	hc := connectorHardening(cfg, egress, p.diag.ConnectorWarnings())
 	var views []ui.ConnectorView
-	providers := p.deps.getProvidersContext(p.root, hc, p.verbose, func(s auth.ConnectorStatus) {
+	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, func(s auth.ConnectorStatus) {
 		views = append(views, statusToView(s))
 		p.diag.Connector(s)
 	})
@@ -223,7 +247,7 @@ func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Pr
 }
 
 func (p *mcpProcess) finishStartup(err error) error {
-	if err != nil {
+	if err != nil || p.deps.doctorMCP {
 		p.supervisor.Stop(err)
 	}
 	close(p.startupDone)

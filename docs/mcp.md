@@ -15,6 +15,30 @@ different file, launch `cynative mcp --config /absolute/path/config.yaml`.
 
 **Your MCP client controls which calls are sent. Cynative enforces connector policy on every request.**
 
+### Check readiness
+
+Use the client's environment, config file and audit path. The first check
+allows an empty inventory. The second requires Kubernetes.
+
+```sh
+cynative doctor --mcp
+cynative doctor --mcp kubernetes
+```
+
+Both commands run MCP discovery, which can invoke credential helpers and
+contact providers to check identities and policies. They report skipped and
+unavailable connectors on stderr, check the configured audit destination and
+run one fixed, local `code_execution` script in a fresh worker. When auditing
+is enabled, opening the log can create or rotate it and the script writes
+one attempt and one result. The check needs no LLM or protocol client.
+
+Exit 0 means the checks passed and any requested connector registered.
+An empty inventory still supports local scripts. Exit 1 means startup,
+audit or worker checks failed, the check was interrupted, or a required
+connector was missing. Look for `audit=open` or `audit=disabled`,
+`connectors=0` and `worker ok`. Registration alone cannot confirm access
+to a particular resource. Verify that with a permitted read in the client.
+
 ### Claude Code
 
 ```sh
@@ -33,16 +57,29 @@ codex mcp add cynative --env CYNATIVE_AUDIT_PATH=/absolute/path/codex/audit.log 
 The entry goes in the Codex MCP configuration. Use `codex mcp list` to view it
 and `/mcp` to check the running connection. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
-Codex allows 10 seconds for startup and 60 seconds per call by default.
-Connector discovery runs before the server answers. A script can run for
-120 seconds by default. For slow startup or longer calls, set
-`startup_timeout_sec` and `tool_timeout_sec` under
-`[mcp_servers.cynative]` in your Codex configuration. Allow time for the
-reply as well as the script. For example, a 150-second tool timeout leaves
-30 seconds for startup of the worker, cleanup and delivery of the result
-from a 120-second script. On a cold cache the first GCP request also builds
-the Discovery catalog. A client timeout can leave a request already sent.
-Check the audit and resource state before retrying a write.
+Codex documents defaults of 10 seconds for startup and 60 seconds per call.
+For slow discovery or longer scripts, edit the existing entry in
+`~/.codex/config.toml`, keeping any client-specific environment settings.
+
+```toml
+[mcp_servers.cynative]
+command = "cynative"
+args = ["mcp"]
+startup_timeout_sec = 45
+tool_timeout_sec = 150
+```
+
+All connector probes finish before the first tool list. A single policy
+check can take 30 seconds. Measure startup in the client's environment
+and allow extra time for the first read, which may load metadata. In one
+local Linux smoke run, a 250 ms Azure probe delay brought startup to
+346 ms. A Kubernetes reference lookup took 157 ms cold and 52 ms warm.
+These fixture timings illustrate what to measure. Live provider times vary.
+
+The 150-second budget leaves 30 seconds beyond the default 120-second
+script limit for worker startup, cleanup and delivery. Increase it for
+longer scripts. A client deadline can expire after dispatch. Check the audit
+and target state before retrying a write, including when the client disconnects.
 
 ### Antigravity
 
@@ -126,6 +163,30 @@ UTF-16 surrogate, can close the connection. A `notifications/cancelled`
 notification stops the named pending call and suppresses its reply. An
 admitted call still gets a result audit record, subject to audit settlement.
 
+### Reading script results
+
+`code_execution` keeps the fenced text output and adds a summary in
+`result._meta["io.github.cynative/script"]` on every supported protocol
+version. A partial result also begins with a warning and both counts so
+clients that show only text can tell that some work failed.
+
+| `status` | `isError` | What happened |
+| --- | --- | --- |
+| `complete` | false or absent | The script finished without a recorded failure. |
+| `partial` | false or absent | The script finished with both successful and failed requests. |
+| `failed` | true | The call failed without recorded progress. |
+| `incomplete` | true | The script stopped early, including a throw or timeout, even if some requests succeeded. |
+
+`progress` counts HTTP responses below 400. `failures` counts failed requests,
+including denials and HTTP errors that the script handled. A script error
+adds one failure if no request failure was already counted. Local code can
+finish with both counts at zero.
+
+For example, a script that prints a 200 and a 403 and finishes returns
+`{"status":"partial","progress":1,"failures":1}`. Use the successful output.
+Check the failed request and its policy before retrying just that operation.
+For writes, check the audit and current resource state first.
+
 ## Credentials and returned data
 
 The server process is the credential boundary. Every chat that uses the same
@@ -142,8 +203,7 @@ trigger token refreshes, catalog reads, or cluster bootstrap. Public
 `api_reference` lookups read vendor metadata. Kubernetes lookups can resolve a
 cluster, fetch its configured ClusterRole, and read its OpenAPI and version
 metadata through the connector. Pass `--verbose` to include skipped connectors
-and a fixed event for each completed outer or child call. The event carries
-the tool, outcome, reason code, and HTTP status when available.
+and [call diagnostics](#tracing-a-call).
 
 MCP reports `executable_credentials_disabled` for AWS profiles that select
 `credential_process`, including through a source profile, and for Google
@@ -173,6 +233,24 @@ deadline or output overflow, the server stops the helper's process group
 on Unix or its job on Windows. AWS SDK refreshes can continue beyond the
 caller's cancellation under their own HTTP deadlines. Work committed
 before a shutdown or audit failure can still finish remotely.
+
+### Tracing a call
+
+For example, when two calls overlap, copy the slow reply's
+`result._meta["io.github.cynative/callId"]`. Match it to `call_id` in the audit
+and in `cynative mcp --verbose` stderr. Find its inner reads by searching for
+the same value in `parent_call_id`. These IDs come from the server.
+
+The `ready` event measures startup from diagnostics setup through SDK
+connection. The `call` event measures time from the attempt through result
+logging. Both report `duration_ms`. Call events include the tool, outcome,
+reason and HTTP status when available.
+
+A busy reply has no call ID or audit attempt. When the queue drains, a
+`counters` line reports how many requests found all slots occupied
+(`slot_busy`), hit the request rate limit (`rate_limited`) and how many
+diagnostic events the queue dropped (`dropped`) since the last report.
+Stderr is best effort even when auditing is enabled.
 
 ### Reading redacted responses
 
@@ -315,8 +393,8 @@ If `cynative mcp` reports `session failed` before connecting, check the flags
 and arguments against `cynative mcp --help`. The command uses this fixed
 message for invalid flags and arguments. A config or proxy setting that cannot
 be loaded prints `config failed` or `egress failed` without the cause. For
-connector and configuration details, run `cynative doctor` with the same
-`--config`.
+connector, worker and audit checks, run [`cynative doctor --mcp`](#check-readiness)
+with the same `--config`.
 
 After startup, stderr carries fixed connector, warning, lifecycle, audit and
 verbose call events. The server discards SDK logs, Go logger output and

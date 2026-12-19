@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,9 +204,61 @@ func TestMCP_CommandWiring(t *testing.T) {
 	awaitMCP(t, report)
 	awaitMCP(t, p.closed)
 	const wantDiagnostics = "cynative mcp: connector_warning\n" +
-		"cynative mcp: connector connector=github state=available reason=ok\n"
-	if diag := p.diag.String(); diag != wantDiagnostics {
-		t.Fatalf("diagnostics = %q", diag)
+		"cynative mcp: connector connector=github state=available reason=ok\n" +
+		"cynative mcp: ready duration_ms="
+	elapsed := strings.TrimSuffix(strings.TrimPrefix(p.diag.String(), wantDiagnostics), "\n")
+	if _, err := strconv.ParseUint(elapsed, 10, 64); err != nil {
+		t.Fatalf("diagnostics = %q", p.diag.String())
+	}
+}
+
+func TestDoctor_MCP(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	p.d.loadConfig = func(string) (config.Config, error) {
+		cfg := config.Config{}
+		cfg.Audit.Enabled, cfg.Audit.Path = true, path
+		return cfg, nil
+	}
+	p.d.getProvidersContext = func(
+		ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
+	) []auth.Provider {
+		if !verbose || hc.Egress.WorkGate().Root() != ctx {
+			t.Error("doctor did not use MCP discovery")
+		}
+		status(auth.ConnectorStatus{Name: "aws", Reason: auth.ErrMCPCredentialHelper.Error(), Actionable: true})
+		return []auth.Provider{&authtest.LoopbackProvider{ProviderName: "kubernetes"}}
+	}
+	_ = p.in.Close() // A setup check has no protocol peer.
+	if err := awaitMCP(t, p.execute(t, "doctor", "--mcp", "kubernetes")); err != nil || awaitMCP(t, p.exits) != 0 {
+		t.Fatalf("MCP readiness failed: %v", err)
+	}
+	select {
+	case <-p.input.started:
+		t.Fatal("doctor read stdin")
+	default:
+	}
+	for _, want := range []string{"executable_credentials_disabled", "audit=open connectors=1", "worker ok"} {
+		if !strings.Contains(p.diag.String(), want) {
+			t.Errorf("missing %q in readiness diagnostics", want)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Count(data, []byte{'\n'}) != 2 || bytes.Contains(data, []byte("console.log")) {
+		t.Fatalf("expected a projected attempt and result, read error = %v", err)
+	}
+}
+
+func TestDoctor_MCPInterrupted(t *testing.T) {
+	t.Parallel()
+	p := newMCPTestPorts(t)
+	p.d.loadConfig = func(string) (config.Config, error) {
+		stopMCPTestProcess(t, p)
+		return config.Config{}, nil
+	}
+	if err := awaitMCP(t, p.execute(t, "doctor", "--mcp")); err == nil || awaitMCP(t, p.exits) != 1 {
+		t.Fatal("interrupted check reported readiness")
 	}
 }
 

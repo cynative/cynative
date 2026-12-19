@@ -7,8 +7,8 @@ Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
 tool message in the conversation yet) answers with one http_request tool call
 chosen by <script>; the next call answers with a final message that copies the
 tool result the model received, prefixed "RESULT: ". GET /v1/models lists the
-fake model. Every other path answers 400 at once, so the same listener doubles
-as a dead end for the SDK metadata probes the suite points here through
+fake model. A /slow-msi probe waits 250 ms. Other paths answer 400 at once,
+so the listener doubles as a dead end for SDK metadata probes sent through
 GCE_METADATA_HOST and MSI_ENDPOINT (a 400 is outside both SDKs' retry sets).
 Hermetic: loopback-only. Stdlib only.
 """
@@ -16,6 +16,7 @@ import http.server
 import json
 import socketserver
 import sys
+import time
 
 portfile, script = sys.argv[1], sys.argv[2]
 KUBE = "https://kube.example.test:6443"
@@ -61,6 +62,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length:
             self.rfile.read(length)
+        if self.path.startswith("/slow-msi"):
+            started = time.monotonic()
+            time.sleep(0.25)
+            # Publish the interval before releasing the waiting registrar.
+            with open(portfile + ".probe", "w", encoding="utf-8") as probe:
+                json.dump([started, time.monotonic()], probe)
         self._send(400, {"error": "dead end"})
 
     def do_GET(self):
