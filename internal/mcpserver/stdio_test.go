@@ -599,7 +599,9 @@ func TestMCP_StdioWrite(t *testing.T) {
 			rpc.Message != "redacted: unsupported protocol version" {
 			t.Fatalf("version mismatch error = %v", reply.Error)
 		}
-		if string(rpc.Data) != `{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"2031-01-01"}` {
+		wantData := `{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],` +
+			`"requested":"2031-01-01"}`
+		if string(rpc.Data) != wantData {
 			t.Fatalf("version mismatch data = %s", rpc.Data)
 		}
 		// A retry naming a supported revision succeeds on the same connection.
