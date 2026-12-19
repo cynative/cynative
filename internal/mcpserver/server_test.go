@@ -196,8 +196,12 @@ func TestMCP_ServerInfoVersion(t *testing.T) {
 			cfg := configFor(t)
 			cfg.Version = tc.version
 			p := connect(t, mcpserver.New(cfg), nil)
-			p.send(t, "initialize", "initialize",
-				`{"protocolVersion":"2025-11-25","clientInfo":{"name":"caller-name","version":"test"},"capabilities":{}}`)
+			p.send(
+				t,
+				"initialize",
+				"initialize",
+				`{"protocolVersion":"2025-11-25","clientInfo":{"name":"caller-name","version":"test"},"capabilities":{}}`,
+			)
 			res := decodeResult[mcp.InitializeResult](t, p.response(t, "initialize"))
 			if res.ProtocolVersion != legacyVersion {
 				t.Fatalf("negotiated protocol = %q", res.ProtocolVersion)
