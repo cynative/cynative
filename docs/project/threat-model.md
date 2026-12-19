@@ -75,8 +75,9 @@ credentials the operator supplies.
   MCP puts each script in its own worker and kills it on cancellation or
   deadline. Linux and macOS bound additional address space and sample
   peak resident memory. Sampling can lag a rapid allocation. Windows bounds
-  committed memory even if the job notification is delayed or lost. The Go heap
-  target is soft. Allow room for two workers plus parent-side HTTP buffers,
+  committed memory even if the job notification is delayed or lost. The parent
+  owns the job and closes it to terminate the worker. The Go heap target
+  is soft. Allow room for two workers plus parent-side HTTP buffers,
   connector caches and audit activity. The host can still run out of memory.
   [Worker limits](../mcp.md#limits)
 - **MCP script isolation** - workers use private pipes and a fresh runtime,

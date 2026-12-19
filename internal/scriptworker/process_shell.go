@@ -20,10 +20,11 @@ const (
 func Main(redact func(string, bool) string) error {
 	runtime.GOMAXPROCS(workerCPUs)
 	debug.SetMemoryLimit(heapTarget)
-	if err := limitMemory(); err != nil {
+	in, err := workerInput()
+	if err != nil {
 		return errProtocol
 	}
-	return Serve(os.Stdin, os.Stdout, redact)
+	return Serve(in, os.Stdout, redact)
 }
 
 func launch(ctx context.Context) (*process, error) {
@@ -44,6 +45,12 @@ func launch(ctx context.Context) (*process, error) {
 		return nil, errProtocol
 	}
 	if err = cmd.Start(); err != nil {
+		return nil, errProtocol
+	}
+	// No script bytes are written until the parent has installed its guards.
+	if err = supervise(ctx, cmd.Process); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return nil, errProtocol
 	}
 	return &process{in: in, out: out, wait: cmd.Wait}, nil

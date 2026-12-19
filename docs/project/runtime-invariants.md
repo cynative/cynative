@@ -47,8 +47,11 @@ allow no script-driven conversion afterward. Native Sobek work can outlast a CLI
 
 MCP runs each script in a fresh [worker process](../../internal/scriptworker/runner.go) without
 the operator environment. Keep frames bounded and allow only named tools. The parent owns
-authorization, credentials, I/O, audit, response redaction and the hard deadline. Cancel and
-drain outstanding calls and reap the worker before releasing the slot. See [worker limits](../mcp.md#limits).
+authorization, credentials, I/O, audit, response redaction and the hard deadline. On Windows,
+assign the [private job](../../internal/scriptworker/limit_windows_shell.go) before writing the
+first frame. The worker verifies the limits and the parent handles memory notifications.
+Cancel and drain outstanding calls and reap the worker before releasing the slot.
+See [worker limits](../mcp.md#limits).
 
 ## Authorization
 
