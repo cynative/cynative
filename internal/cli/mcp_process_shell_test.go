@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log" //nolint:depguard // The fixture verifies the standard logger path.
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,9 +79,7 @@ func TestMCP_ProcessShutdown(t *testing.T) {
 		cmd := mcpBinaryCommand(t, binary)
 		path := filepath.Join(t.TempDir(), "audit.jsonl")
 		cmd.Env = append(cmd.Env, "CYNATIVE_AUDIT_PATH="+path)
-		p := launchMCPChild(t, cmd, "")
-		writeMCPFrame(t, p.in, mcpInitialize)
-		assertMCPFrame(t, p.stdout, "cynative")
+		p := startMCPBinary(t, cmd)
 		writeMCPFrame(t, p.in, mcpInitialized)
 		runMCPFreshScripts(t, p)
 		if err := p.in.Close(); err != nil {
@@ -519,12 +519,56 @@ func mcpBinaryCommand(t *testing.T, binary string) *exec.Cmd {
 	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), mcpTestTimeout)
-	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, binary, "--config", path, "mcp", "--verbose")
+	// Match clean_env in test/lib/mcp_smoke.py. Discovery must not depend
+	// on a runner's metadata service or its credential helpers.
+	metadata := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(metadata.Close)
+	missing := filepath.Join(home, "missing")
+	cmd := exec.CommandContext(t.Context(), binary, "--config", path, "mcp", "--verbose")
 	cmd.Env = []string{
 		"HOME=" + home, "USERPROFILE=" + home, "PATH=" + home, "XDG_CONFIG_HOME=" + home,
-		"AWS_EC2_METADATA_DISABLED=true", "KUBECONFIG=" + filepath.Join(home, "missing"),
+		"APPDATA=" + home, "LOCALAPPDATA=" + home, "TMPDIR=" + home, "TMP=" + home, "TEMP=" + home,
+		"GH_CONFIG_DIR=" + home, "GLAB_CONFIG_DIR=" + home,
+		"AWS_EC2_METADATA_DISABLED=true", "GOOGLE_APPLICATION_CREDENTIALS=" + missing,
+		"KUBECONFIG=" + missing, "MSI_ENDPOINT=" + metadata.URL + "/dead-end",
 	}
 	return cmd
+}
+
+func startMCPBinary(t *testing.T, cmd *exec.Cmd) *mcpChild {
+	t.Helper()
+	start := time.Now()
+	p := launchMCPChild(t, cmd, "")
+	launched := time.Now()
+	// CommandContext cannot interrupt a slow CreateProcess. Start the
+	// protocol and shutdown budget only once the process exists.
+	timer := time.AfterFunc(mcpTestTimeout, func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { timer.Stop() })
+	_, sendErr := fmt.Fprintln(p.in, mcpInitialize)
+	line, readErr := p.stdout.ReadString('\n')
+	t.Logf("MCP launch=%s initialize=%s", launched.Sub(start), time.Since(launched))
+	if sendErr != nil || readErr != nil || !json.Valid([]byte(line)) || !strings.Contains(line, "cynative") {
+		_ = p.in.Close()
+		awaitMCP(t, p.exited)
+		expired := !timer.Stop()
+		t.Fatalf("initialize failed: send=%v read=%v deadline=%t child=%v diagnostics=%s",
+			sendErr, readErr, expired, cmd.ProcessState, mcpStartupDiagnostics(p.stderr))
+	}
+	return p
+}
+
+func mcpStartupDiagnostics(r io.Reader) string {
+	// Never echo arbitrary child output, even on startup failure.
+	const limit = 4096
+	data, _ := io.ReadAll(io.LimitReader(r, limit))
+	lines := string(data)
+	for _, message := range []string{
+		mcpserver.ErrConfig.Error(), mcpserver.ErrEgress.Error(), mcpserver.AuditErrorText,
+		mcpserver.AuditIncomplete, mcpserver.ShutdownExpired, "cynative mcp: session failed",
+	} {
+		if strings.Contains(lines, message) {
+			return message
+		}
+	}
+	return fmt.Sprintf("connector_events=%d", strings.Count(lines, "cynative mcp: connector "))
 }

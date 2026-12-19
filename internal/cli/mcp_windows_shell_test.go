@@ -34,9 +34,7 @@ func testMCPProcessSignals(t *testing.T, binary string) {
 		}
 		cmd := mcpBinaryCommand(t, binary)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
-		p := launchMCPChild(t, cmd, "")
-		writeMCPFrame(t, p.in, mcpInitialize)
-		assertMCPFrame(t, p.stdout, "cynative")
+		p := startMCPBinary(t, cmd)
 		if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid)); err != nil {
 			t.Fatal(err)
 		}
