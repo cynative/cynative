@@ -221,11 +221,12 @@ func (m wireMessage) replyBytes(redact func(string) string) ([]byte, error) {
 	if err != nil {
 		return nil, errInvalidFrame
 	}
-	var supported json.RawMessage
+	var supported, requested json.RawMessage
 	if code == mcp.CodeUnsupportedProtocolVersion {
 		supported = wireSupportedVersions(m.rpcError)
+		requested = wireRequestedVersion(m.rpcError)
 	}
-	return m.responseBytes("error", fixedErrorBytes(code, supported, redact)), nil
+	return m.responseBytes("error", fixedErrorBytes(code, supported, requested, redact)), nil
 }
 
 func wireSupportedVersions(raw []byte) json.RawMessage {
@@ -237,17 +238,38 @@ func wireSupportedVersions(raw []byte) json.RawMessage {
 	return supported
 }
 
+// wireRequestedVersion returns the requested revision from an unsupported
+// version error, but only when it is shaped like a protocol version
+// (YYYY-MM-DD). Arbitrary client text is never echoed back.
+func wireRequestedVersion(raw []byte) json.RawMessage {
+	version := wireString(onlyWireMember(onlyWireMember(raw, "data"), "requested"))
+	if len(version) != len(noBatchVersion) || version[4] != '-' || version[7] != '-' {
+		return nil
+	}
+	for i := range len(version) {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if version[i] < '0' || version[i] > '9' {
+			return nil
+		}
+	}
+	encoded, _ := json.Marshal(version) // Marshaling a string cannot fail.
+	return encoded
+}
+
 func (m wireMessage) responseBytes(name string, payload []byte) []byte {
 	data := appendWireField([]byte(`{"jsonrpc":"2.0"`), "id", m.idRaw)
 	return append(appendWireField(data, name, payload), '}')
 }
 
-func fixedErrorBytes(code int64, supported []byte, redact func(string) string) []byte {
+func fixedErrorBytes(code int64, supported, requested []byte, redact func(string) string) []byte {
 	data := strconv.AppendInt([]byte(`{"code":`), code, wireDecimalBase)
 	message, _ := json.Marshal(redact(fixedRPCMessage(code))) // Marshaling a string cannot fail.
 	data = appendWireField(data, "message", message)
 	if supported != nil {
-		data = appendWireField(data, "data", append(append([]byte(`{"supported":`), supported...), '}'))
+		detail := appendWireField(append([]byte(`{"supported":`), supported...), "requested", requested)
+		data = appendWireField(data, "data", append(detail, '}'))
 	}
 	return append(data, '}')
 }

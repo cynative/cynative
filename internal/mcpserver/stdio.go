@@ -537,7 +537,7 @@ func (s *Stdio) refuseCall(m wireMessage, request *stdioRequest) {
 		result, _ := json.Marshal(busyResult(s.cfg.Redact))
 		data = m.responseBytes("result", result)
 	} else {
-		data = m.responseBytes("error", fixedErrorBytes(CodeWireRate, nil, s.cfg.Redact))
+		data = m.responseBytes("error", fixedErrorBytes(CodeWireRate, nil, nil, s.cfg.Redact))
 	}
 	if request.batch == nil {
 		s.enqueueOutput(wireLine([][]byte{data}, false), []jsonrpc.ID{request.id})
