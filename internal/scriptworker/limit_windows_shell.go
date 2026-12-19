@@ -3,41 +3,56 @@
 package scriptworker
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"io"
 	"os"
+	"os/exec"
+	"strconv"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const jobLimits = windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY | windows.JOB_OBJECT_LIMIT_JOB_MEMORY |
-	windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+const (
+	commandArgs = 3 // executable, command, inherited job handle
+	jobLimits   = windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY | windows.JOB_OBJECT_LIMIT_JOB_MEMORY |
+		windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+)
 
-// The parent writes the first frame only after assigning the job. Verify
-// the immediate job before accepting any program, even on direct invocation.
-func workerInput() (io.Reader, error) {
-	in := bufio.NewReader(os.Stdin)
-	if _, err := in.Peek(1); err != nil {
-		return nil, err
+// Join the parent's job before reading any script. Drop the child's handle
+// so closing the parent's handle can terminate a stalled worker.
+func limitMemory() error {
+	if !IsCommand(os.Args) {
+		return errProtocol
 	}
+	value, err := strconv.ParseUint(os.Args[2], 10, strconv.IntSize)
+	if err != nil || value == 0 {
+		return errProtocol
+	}
+	job := windows.Handle(value)
+	defer func() { _ = windows.CloseHandle(job) }()
+	if err = verifyJob(job); err != nil {
+		return err
+	}
+	return windows.AssignProcessToJobObject(job, windows.CurrentProcess())
+}
+
+func verifyJob(job windows.Handle) error {
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation,
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
-		return nil, err
+		return err
 	}
 	if limits.BasicLimitInformation.LimitFlags&jobLimits != jobLimits ||
 		limits.ProcessMemoryLimit != memoryLimit || limits.JobMemoryLimit != memoryLimit {
-		return nil, errProtocol
+		return errProtocol
 	}
-	return in, nil
+	return nil
 }
 
-// The parent owns the only job handle. Closing it kills even a worker
-// whose runtime cannot schedule a goroutine during a failed allocation.
-func supervise(ctx context.Context, worker *os.Process) error {
+// The parent monitors the job independently of the child's Go runtime.
+func startWorker(ctx context.Context, cmd *exec.Cmd) error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return err
@@ -47,7 +62,10 @@ func supervise(ctx context.Context, worker *os.Process) error {
 		_ = windows.CloseHandle(job)
 		return err
 	}
-	if err = joinJob(worker, job, port); err != nil {
+	if err = configureJob(job, port); err == nil {
+		err = startWithJob(cmd, job)
+	}
+	if err != nil {
 		_ = windows.CloseHandle(port)
 		_ = windows.CloseHandle(job)
 		return err
@@ -56,7 +74,7 @@ func supervise(ctx context.Context, worker *os.Process) error {
 	return nil
 }
 
-func joinJob(worker *os.Process, job, port windows.Handle) error {
+func configureJob(job, port windows.Handle) error {
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limits.BasicLimitInformation.LimitFlags = jobLimits
 	limits.ProcessMemoryLimit = memoryLimit
@@ -73,16 +91,22 @@ func joinJob(worker *os.Process, job, port windows.Handle) error {
 	}{port: port}
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectAssociateCompletionPortInformation,
 		uintptr(unsafe.Pointer(&binding)), uint32(unsafe.Sizeof(binding)))
-	if err != nil {
+	return err
+}
+
+func startWithJob(cmd *exec.Cmd, job windows.Handle) error {
+	// Give the child only JOB_OBJECT_ASSIGN_PROCESS and JOB_OBJECT_QUERY.
+	// The handle in the parent remains non-inheritable.
+	const access = 0x0001 | 0x0004
+	var child windows.Handle
+	self := windows.CurrentProcess()
+	if err := windows.DuplicateHandle(self, job, self, &child, access, true, 0); err != nil {
 		return err
 	}
-	var assignErr error
-	if err = worker.WithHandle(func(h uintptr) {
-		assignErr = windows.AssignProcessToJobObject(job, windows.Handle(h))
-	}); err != nil {
-		return err
-	}
-	return assignErr
+	defer func() { _ = windows.CloseHandle(child) }()
+	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(child)}}
+	cmd.Args = append(cmd.Args, strconv.FormatUint(uint64(child), 10))
+	return cmd.Start()
 }
 
 // Windows can reject a commit without increasing the peak. Exit on the

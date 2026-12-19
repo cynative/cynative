@@ -4,11 +4,10 @@ package scriptworker
 
 import (
 	"context"
-	"io"
-	"os"
+	"os/exec"
 )
 
-// Unix workers install their own limits before reading the first frame.
-func workerInput() (io.Reader, error) { return os.Stdin, limitMemory() }
+const commandArgs = 2 // executable and command
 
-func supervise(context.Context, *os.Process) error { return nil }
+// Unix workers install their own limits before reading the first frame.
+func startWorker(_ context.Context, cmd *exec.Cmd) error { return cmd.Start() }

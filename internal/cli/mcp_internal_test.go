@@ -34,7 +34,7 @@ import (
 // The built binary tests exercise the OS limits without the race runtime's
 // address space reservations.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && os.Args[1] == scriptworker.Command {
+	if scriptworker.IsCommand(os.Args) {
 		if err := scriptworker.Serve(
 			os.Stdin,
 			os.Stdout,
