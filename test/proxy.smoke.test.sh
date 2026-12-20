@@ -48,7 +48,7 @@ workdir=''
 cleanup() {
 	[ -z "$cyn_pid" ] || kill "$cyn_pid" 2>/dev/null || true
 	[ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || true
-	[ -z "$llm_pid" ] || kill "$llm_pid" 2>/dev/null || true
+	e2e_stop_llm
 	[ -z "$workdir" ] || rm -rf "$workdir"
 }
 trap cleanup EXIT INT TERM
@@ -110,34 +110,13 @@ users:
 KUBE
 
 # --- fixtures ---
-# fake-llm.py reads its script name from the command line, so it is restarted per phase.
-start_llm() { # script
-	[ -z "$llm_pid" ] || { kill "$llm_pid" 2>/dev/null || true; wait "$llm_pid" 2>/dev/null || true; }
-	rm -f "$workdir/llm.port"
-	python3 "$root/test/lib/fake-llm.py" "$workdir/llm.port" "$1" &
-	llm_pid=$!
-	_i=0
-	while [ ! -s "$workdir/llm.port" ]; do
-		_i=$((_i + 1))
-		[ "$_i" -lt 100 ] || { printf 'FAIL: fake model did not start\n' >&2; exit 1; }
-		sleep 0.1
-	done
-	llm_port=$(cat "$workdir/llm.port")
-}
-
 python3 "$root/test/lib/intercept-proxy.py" "$workdir/proxy.port" "$proxylog" \
 	"$workdir/leaf.pem" "$workdir/leaf.key" "$authority" "$marker" "$token" &
 proxy_pid=$!
-_i=0
-while [ ! -s "$workdir/proxy.port" ]; do
-	_i=$((_i + 1))
-	[ "$_i" -lt 100 ] || { printf 'FAIL: proxy fixture did not start\n' >&2; exit 1; }
-	sleep 0.1
-done
-proxy_port=$(cat "$workdir/proxy.port")
+proxy_port=$(e2e_fixture_port "$workdir/proxy.port" "$proxy_pid" "proxy fixture")
 proxy_url="http://127.0.0.1:$proxy_port"
 
-start_llm read
+e2e_start_llm "$workdir" read
 printf '== MCP: packaged stdio, workers and guarded Kubernetes calls ==\n' >&2
 python3 -B "$root/test/lib/mcp_smoke.py" "$bin" --metadata "$llm_port" \
 	--proxy "$proxy_url" "$proxylog" "$kubeconfig" "$authority" "$marker" "$workdir/llm.port.probe"
@@ -296,7 +275,7 @@ engine.credential_prepass(records, lines + [reply, Path(err).read_text()], fixtu
 PY
 
 printf '== phase 3: denied write never reaches the proxy ==\n' >&2
-start_llm delete
+e2e_start_llm "$workdir" delete
 write_config "$llm_port"
 run_cyn "$proxy_url" "$out" "$err" -p 'Delete the doomed namespace.' --auto-approve && rc=0 || rc=$?
 expect_rc 0 "$rc" "denied write" "$err"

@@ -43,7 +43,9 @@ func launch(ctx context.Context) (*process, error) {
 		_ = in.Close()
 		return nil, errProtocol
 	}
-	if err = cmd.Start(); err != nil {
+	if err = startWorker(ctx, cmd); err != nil {
+		_ = in.Close()
+		_ = out.Close()
 		return nil, errProtocol
 	}
 	return &process{in: in, out: out, wait: cmd.Wait}, nil

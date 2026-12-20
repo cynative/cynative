@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,21 @@ import (
 )
 
 func unchanged(text string, _ bool) string { return text }
+
+func TestIsCommand(t *testing.T) {
+	t.Parallel()
+	args := []string{"cynative", Command}
+	if runtime.GOOS == "windows" {
+		args = append(args, "8")
+	}
+	if !IsCommand(args) || IsCommand(args[:len(args)-1]) || IsCommand(append(args, "extra")) {
+		t.Fatal("private command must match the exact platform arguments")
+	}
+	args[1] = "mcp"
+	if IsCommand(args) {
+		t.Fatal("ordinary MCP invocation entered the worker")
+	}
+}
 
 func pipeWorker(ctx context.Context) (*process, error) {
 	childIn, parentOut := io.Pipe()

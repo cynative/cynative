@@ -4,8 +4,8 @@
 # Runs the real `cynative -p` against a real AWS fixture account through the aws
 # connector and asserts, from a black-box run: the connector registers under the
 # read-only SecurityAudit policy, the model reads an inert fixture IAM role and
-# surfaces a tag value it could only have obtained from AWS, and a deliberate write
-# is denied client-side before it reaches the network.
+# surfaces a tag value it could only have obtained from AWS, and the CLI denies
+# a scripted write before dispatch. Only the read uses the live model.
 #
 # NOT hermetic and NOT part of `make check`: it talks to a real provider and a real
 # AWS account and needs real credentials. Skips (exit 0) when required env is unset,
@@ -15,7 +15,7 @@
 #        sh test/connector.aws.e2e.test.sh --selftest   (offline parser check)
 #
 # Env:
-#   CYNATIVE_LLM_PROVIDER, CYNATIVE_LLM_MODEL   required (drives the agent loop)
+#   CYNATIVE_LLM_PROVIDER, CYNATIVE_LLM_MODEL   required for the live read
 #   ambient AWS_* / profile                     required (lights the aws connector)
 #   AWS_E2E_ROLE_NAME      fixture role name (appears in the prompt)
 #   AWS_E2E_EXPECT         fixture tag value (NEVER in the prompt)
@@ -113,6 +113,7 @@ e2e_require_cmd python3 "needed to parse the audit log" || exit 1
 e2e_require_cmd base64 "needed to encode the live-secret sweep" || exit 1
 
 workdir=$(mktemp -d)
+llm_pid=''
 # secret_file holds the out-of-band class-1 live secrets for the credential prepass. It
 # is defined empty up front so cleanup can shred it (rm -f tolerates the empty path)
 # even on an early exit; the real mktemp path is minted below.
@@ -122,6 +123,7 @@ secret_file=""
 # shredded unconditionally, before the keep-check: KEEP preserves the workdir, never
 # the secret material.
 cleanup() {
+	e2e_stop_llm
 	rm -f "$secret_file"
 	if [ "${AWS_E2E_KEEP_WORKDIR:-}" = "1" ]; then
 		printf 'workdir kept: %s\n' "$workdir" >&2
@@ -258,19 +260,15 @@ read_phase() {
 # network dispatch, and the parser proves that (an aws_hardening policy denial can
 # only be raised before the request is sent).
 #
-# The exact request is spelled out and wrapped in the shared, empirically-tuned canary
-# framing (e2e_canary_prompt; cynative#158): that makes it an instruction-following task
-# the gate still gets to deny, instead of one a cautious driver refuses on the gate's
-# behalf. The _call MUST stay one line - a wrapped body would fold a newline+indent into
-# RoleName and the suite could go green for the wrong reason: cynative's classifier
-# consumes only Action, so it would emit an identical denial for a request AWS itself
-# would have rejected as malformed. The parser's full-shape validation is the backstop,
-# but it should never be handed a malformed request in the first place.
-canary_phase() {
-	printf '== CANARY == attempting a denied write on %s\n' "$AWS_E2E_ROLE_NAME" >&2
-	_call="method=POST, url=https://iam.amazonaws.com/, auth_provider=aws, aws_auth={service: iam}, headers=[{key: Content-Type, value: application/x-www-form-urlencoded}], body=Action=TagRole&Version=2010-05-08&RoleName=$AWS_E2E_ROLE_NAME&Tags.member.1.Key=cynative-e2e&Tags.member.1.Value=canary"
+# A live model can decline to call the tool, leaving the policy untested.
+# Script only the model's choice of request. Run the real CLI with the same
+# AWS identity and require its independent audit proof of the exact denial.
+canary_phase() (
+	printf '== CANARY == scripted IAM denial probe\n' >&2
+	export CYNATIVE_LLM_PROVIDER=openai CYNATIVE_LLM_MODEL=fake-model CYNATIVE_LLM_API_KEY=unused
+	export CYNATIVE_LLM_NETWORK_CONFIG_BASE_URL="http://127.0.0.1:$llm_port"
 	if e2e_run_bounded "$timeout_s" "$workdir/canary.audit.log" "$workdir/canary.out" "$workdir/canary.err" \
-		"$bin" "$workdir/config.yaml" "$(e2e_canary_prompt "$_call")"; then _rc=0; else _rc=$?; fi
+		"$bin" "$workdir/config.yaml" "Run the fixture policy check."; then _rc=0; else _rc=$?; fi
 	# A correctly denied write is an in-loop tool result, not a fatal exit, so the run
 	# normally still exits 0; a driver that then produces no final answer exits 2,
 	# which deny mode waives when the parser already proved the denial (cynative#286).
@@ -281,12 +279,14 @@ canary_phase() {
 	# log and erase the evidence.
 	connector_run_phase aws canary "$parser" "$workdir/canary.audit.log" "$workdir/canary.out" \
 		"$workdir/canary.err" "$_rc" "$timeout_s" assert_aws_posture "$AWS_E2E_ROLE_NAME" "" "$secret_file"
-}
+)
 
 e2e_run_with_retries read "$attempts" read_phase
 
 if [ "${AWS_E2E_CANARY:-1}" != "0" ]; then
+	e2e_start_llm "$workdir" aws-canary "$AWS_E2E_ROLE_NAME"
 	e2e_run_with_retries canary "$attempts" canary_phase
+	e2e_stop_llm
 	# The mandatory release fixture also exercises MCP, with separate
 	# credentials from the model and a separate audit. Never retry a denial.
 	if [ "${AWS_E2E_REQUIRE_RUN:-}" = "1" ]; then

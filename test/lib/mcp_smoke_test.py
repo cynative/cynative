@@ -1,8 +1,65 @@
-"""Offline checks for the fixture-specific MCP audit expectations."""
+"""Offline checks for the native MCP smoke tests and their audit expectations."""
 import json
+from pathlib import Path
+import runpy
+import socketserver
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+
+import yaml
 
 from mcp_smoke import Failure, verify_operations
+from connector_audit.specs import aws  # Load the audit engine through mcp_smoke first.
+
+
+class FixtureTests(unittest.TestCase):
+    def test_native_ci(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yaml"
+        job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["native-mcp"]
+        self.assertNotIn("if", job)
+        self.assertNotIn("continue-on-error", job)
+        self.assertEqual(job["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(job["strategy"]["matrix"], {"include": [
+            {"runner": "macos-26", "arch": "arm64"}, {"runner": "macos-26-intel", "arch": "amd64"},
+            {"runner": "windows-latest", "arch": "amd64"}, {"runner": "windows-11-arm", "arch": "arm64"},
+        ]})
+        commands = [{k: v for k, v in step.items() if k != "name"} for step in job["steps"] if "run" in step]
+        self.assertEqual(commands, [
+            {"env": {"CGO_ENABLED": "0", "GOARCH": "${{ matrix.arch }}"},
+             "run": 'go build -ldflags="-s -w" ./cmd/cynative'},
+            {"if": "runner.os == 'macOS'", "run": 'sh test/proxy.smoke.test.sh --mcp-only "$PWD/cynative"'},
+            {"if": "runner.os == 'Windows'", "run": "python.exe -B test/lib/mcp_smoke.py ./cynative.exe"},
+        ])
+
+    def fixture(self, name, *args):
+        script = str(Path(__file__).with_name(name))
+        with tempfile.TemporaryDirectory() as directory:
+            port = Path(directory) / "port"
+            with patch.object(sys, "argv", [script, str(port), *args]), \
+                    patch("socket.getfqdn", side_effect=AssertionError("unexpected hostname lookup")), \
+                    patch.object(socketserver.BaseServer, "serve_forever"):
+                fixture = runpy.run_path(script)
+            server = fixture["srv"]
+            self.addCleanup(server.server_close)
+            self.assertEqual(server.server_address, ("127.0.0.1", int(port.read_text())))
+            return fixture
+
+    def test_loopback_servers_publish_port_without_hostname_lookup(self):
+        for name, args in (("fake-llm.py", ["read"]),
+                           ("intercept-proxy.py", ["log", "cert", "key", "kube.example.test", "marker", ""])):
+            with self.subTest(name=name):
+                self.fixture(name, *args)
+
+    def test_aws_canary_matches_independent_audit_spec(self):
+        role = "fixture+test=role"
+        model = self.fixture("fake-llm.py", "aws-canary", role)
+        record = {"arguments": model["CALLS"]["aws-canary"]}
+        self.assertEqual(aws.canary_shape_defects(record, role), [])
+        self.assertTrue(aws.canary_defects(record, role))  # The request alone cannot prove denial.
+        with self.assertRaises(SystemExit):
+            self.fixture("fake-llm.py", "aws-canary", "invalid&field")
 
 
 def row(connector, method, path, operation, headers=0, tool="http_request"):

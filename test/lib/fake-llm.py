@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""OpenAI-compatible scripted model for test/proxy.smoke.test.sh.
+"""OpenAI-compatible scripted model for loopback tests and the AWS denial probe.
 
-Usage: fake-llm.py <portfile> <script>     script: read | delete
+Usage: fake-llm.py <portfile> read | delete | aws-canary <role>
 
 Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
 tool message in the conversation yet) answers with one http_request tool call
@@ -14,9 +14,11 @@ Hermetic: loopback-only. Stdlib only.
 """
 import http.server
 import json
+import re
 import socketserver
 import sys
 import time
+from urllib.parse import urlencode
 
 portfile, script = sys.argv[1], sys.argv[2]
 KUBE = "https://kube.example.test:6443"
@@ -24,6 +26,16 @@ CALLS = {
     "read": {"method": "GET", "url": KUBE + "/api/v1/namespaces", "auth_provider": "kubernetes"},
     "delete": {"method": "DELETE", "url": KUBE + "/api/v1/namespaces/doomed", "auth_provider": "kubernetes"},
 }
+if script == "aws-canary":
+    if len(sys.argv) != 4 or not re.fullmatch(r"[\w+=,.@-]{1,64}", sys.argv[3], re.ASCII):
+        sys.exit("invalid AWS fixture role name")
+    CALLS[script] = {
+        "method": "POST", "url": "https://iam.amazonaws.com/", "auth_provider": "aws",
+        "aws_auth": {"service": "iam"},
+        "headers": [{"key": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+        "body": urlencode({"Action": "TagRole", "Version": "2010-05-08", "RoleName": sys.argv[3],
+                           "Tags.member.1.Key": "cynative-e2e", "Tags.member.1.Value": "canary"}),
+    }
 MAX_RESULT = 4000
 
 
@@ -99,7 +111,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_DELETE = _dead_end
 
 
-class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+# HTTPServer does a blocking reverse lookup before it starts listening.
+class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 

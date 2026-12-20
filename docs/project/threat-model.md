@@ -73,10 +73,11 @@ credentials the operator supplies.
   sort and copy a key list or skip many deleted or hidden keys in one step.
   The research CLI runs scripts in process and can run out of memory.
   MCP puts each script in its own worker and kills it on cancellation or
-  deadline. Linux bounds additional address space and Windows bounds
-  committed memory. Linux and macOS also sample peak RSS. Darwin's kernel
-  limit is advisory. Sampling can lag a rapid allocation. The Go heap
-  target is soft. Allow room for two workers plus parent-side HTTP buffers,
+  deadline. Linux and macOS bound additional address space and sample
+  peak resident memory. Sampling can lag a rapid allocation. Windows bounds
+  committed memory even if the job notification is delayed or lost. The parent
+  owns the job and closes it to terminate the worker. The Go heap target
+  is soft. Allow room for two workers plus parent-side HTTP buffers,
   connector caches and audit activity. The host can still run out of memory.
   [Worker limits](../mcp.md#limits)
 - **MCP script isolation** - workers use private pipes and a fresh runtime,

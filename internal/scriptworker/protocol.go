@@ -30,6 +30,11 @@ const (
 
 var errProtocol = errors.New("script worker: protocol error")
 
+// IsCommand recognizes the private re-exec, including the job handle on Windows.
+func IsCommand(args []string) bool {
+	return len(args) == commandArgs && args[1] == Command
+}
+
 type setup struct {
 	Code        string        `json:"code"`
 	Tools       []string      `json:"tools"`

@@ -52,6 +52,21 @@ func closeInherited(name string) error {
 	return unix.Close(fd)
 }
 
+// Bound further mappings without relaxing a tighter inherited limit. The
+// resident high-water mark also covers pages in previously reserved arenas.
+func limitUnixMemory(mapped uint64, residentLimit int64) error {
+	var inherited unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_AS, &inherited); err != nil {
+		return err
+	}
+	limit := min(inherited.Cur, mapped+memoryLimit)
+	if err := unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}); err != nil {
+		return err
+	}
+	go watchResidentMemory(residentLimit)
+	return nil
+}
+
 // Exit the disposable worker on an excessive resident high-water mark,
 // including memory a garbage collection has since returned to the OS.
 func watchResidentMemory(limit int64) {

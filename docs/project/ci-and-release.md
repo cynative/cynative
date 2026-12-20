@@ -35,6 +35,10 @@ release scripts, dependencies or configuration.
 - `make check-go` cross-builds Windows amd64 and arm64. The [Windows CI job](../../.github/workflows/ci.yaml)
   runs native race tests for `internal/cli`, `internal/mcpserver`, `internal/scriptworker` and
   `internal/auth/credhelper`, plus focused Google ADC, work gate and shared audit rotation tests.
+- The [native MCP jobs](../../.github/workflows/ci.yaml) build both amd64 and arm64 on macOS
+  and Windows. They run the release MCP checks against those binaries, including worker
+  memory limits and recovery. macOS also runs the loopback fixtures. The release workflow
+  repeats these checks on installed packages and extracted archives.
 
 ### Standalone checks
 
@@ -51,7 +55,13 @@ release scripts, dependencies or configuration.
 ### Lookup evidence
 
 Connector read and canary proofs require research CLI audit records. Neither MCP records nor
-metadata lookups count as proof. For new lookup shapes or connectors, update the
+metadata lookups count as proof. The [AWS suite](../../test/connector.aws.e2e.test.sh)
+uses the live model for the fixture read. For the denial probe,
+[a loopback model](../../test/lib/fake-llm.py) supplies the exact `TagRole` tool call.
+The real CLI must deny it with the same AWS identity and policy. The audit parser
+checks the full request and denial before the independent live MCP test runs.
+
+For new lookup shapes or connectors, update the
 [audit engine](../../test/lib/connector_audit/engine.py), provider spec and offline selftests
 together. Preserve rule (a) for `lookup_read`.
 
