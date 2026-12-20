@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.1](https://github.com/cynative/cynative/compare/v1.15.0...v1.15.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **mcp:** enforce native worker memory limits and stabilize release checks ([#588](https://github.com/cynative/cynative/issues/588)) ([ac5f874](https://github.com/cynative/cynative/commit/ac5f8747d26cd8454873510d7bb66cb30f0f5a0e))
+
 ## [1.15.0](https://github.com/cynative/cynative/compare/v1.14.7...v1.15.0) (2026-12-19)
 
 
