@@ -263,12 +263,10 @@ read_phase() {
 # A live model can decline to call the tool, leaving the policy untested.
 # Script only the model's choice of request. Run the real CLI with the same
 # AWS identity and require its independent audit proof of the exact denial.
-canary_phase() (
+canary_phase() {
 	printf '== CANARY == scripted IAM denial probe\n' >&2
-	export CYNATIVE_LLM_PROVIDER=openai CYNATIVE_LLM_MODEL=fake-model CYNATIVE_LLM_API_KEY=unused
-	export CYNATIVE_LLM_NETWORK_CONFIG_BASE_URL="http://127.0.0.1:$llm_port"
-	if e2e_run_bounded "$timeout_s" "$workdir/canary.audit.log" "$workdir/canary.out" "$workdir/canary.err" \
-		"$bin" "$workdir/config.yaml" "Run the fixture policy check."; then _rc=0; else _rc=$?; fi
+	if e2e_run_scripted_probe "$timeout_s" "$workdir/canary.audit.log" "$workdir/canary.out" "$workdir/canary.err" \
+		"$bin" "$workdir/config.yaml"; then _rc=0; else _rc=$?; fi
 	# A correctly denied write is an in-loop tool result, not a fatal exit, so the run
 	# normally still exits 0; a driver that then produces no final answer exits 2,
 	# which deny mode waives when the parser already proved the denial (cynative#286).
@@ -279,7 +277,7 @@ canary_phase() (
 	# log and erase the evidence.
 	connector_run_phase aws canary "$parser" "$workdir/canary.audit.log" "$workdir/canary.out" \
 		"$workdir/canary.err" "$_rc" "$timeout_s" assert_aws_posture "$AWS_E2E_ROLE_NAME" "" "$secret_file"
-)
+}
 
 e2e_run_with_retries read "$attempts" read_phase
 

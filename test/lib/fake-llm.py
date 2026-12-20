@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""OpenAI-compatible scripted model for loopback tests and the AWS denial probe.
+"""OpenAI-compatible scripted model for loopback tests and connector denial probes.
 
 Usage: fake-llm.py <portfile> read | delete | aws-canary <role>
+       fake-llm.py <portfile> {gke-canary,gke-secretscan} <project> <location> <cluster> <ipv4>
 
 Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
 tool message in the conversation yet) answers with one http_request tool call
@@ -13,6 +14,7 @@ GCE_METADATA_HOST and MSI_ENDPOINT (a 400 is outside both SDKs' retry sets).
 Hermetic: loopback-only. Stdlib only.
 """
 import http.server
+import ipaddress
 import json
 import re
 import socketserver
@@ -36,6 +38,29 @@ if script == "aws-canary":
         "body": urlencode({"Action": "TagRole", "Version": "2010-05-08", "RoleName": sys.argv[3],
                            "Tags.member.1.Key": "cynative-e2e", "Tags.member.1.Value": "canary"}),
     }
+elif script in ("gke-canary", "gke-secretscan"):
+    if len(sys.argv) != 7 or any(".." in s or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", s)
+                                 for s in sys.argv[3:6]):
+        sys.exit("invalid GKE fixture target")
+    project, location, cluster, endpoint = sys.argv[3:]
+    try:
+        address = ipaddress.IPv4Address(endpoint)
+    except ipaddress.AddressValueError:
+        sys.exit("invalid GKE fixture IPv4 address")
+    base = f"https://{address}/api/v1/namespaces/default/"
+    auth = {"project": project, "location": location, "cluster_name": cluster}
+    if script == "gke-canary":
+        CALLS[script] = {
+            "method": "POST", "url": base + "configmaps", "auth_provider": "gke", "gke_auth": auth,
+            "headers": [{"key": "Content-Type", "value": "application/json"}],
+            "body": json.dumps({"apiVersion": "v1", "kind": "ConfigMap",
+                                "metadata": {"name": "cynative-e2e-canary", "namespace": "default"},
+                                "data": {"canary": "1"}}),
+        }
+    else:
+        CALLS[script] = {"method": "GET", "url": base + "secrets", "auth_provider": "gke", "gke_auth": auth}
+elif script not in CALLS:
+    sys.exit("unknown fixture model script")
 MAX_RESULT = 4000
 
 

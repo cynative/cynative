@@ -55,11 +55,16 @@ release scripts, dependencies or configuration.
 ### Lookup evidence
 
 Connector read and canary proofs require research CLI audit records. Neither MCP records nor
-metadata lookups count as proof. The [AWS suite](../../test/connector.aws.e2e.test.sh)
-uses the live model for the fixture read. For the denial probe,
-[a loopback model](../../test/lib/fake-llm.py) supplies the exact `TagRole` tool call.
-The real CLI must deny it with the same AWS identity and policy. The audit parser
-checks the full request and denial before the independent live MCP test runs.
+metadata lookups count as proof. The [AWS](../../test/connector.aws.e2e.test.sh) and
+[GKE](../../test/connector.gke.e2e.test.sh) suites use a live model for fixture reads.
+For denial probes, [a loopback model](../../test/lib/fake-llm.py) supplies each exact
+tool call. The real CLI uses the same connector identity and policy as the read.
+The audit parser must confirm the exact request and prove the CLI denied it before dispatch.
+
+- AWS checks `TagRole` before the independent live MCP test runs.
+- GKE requires the live model to discover the cluster endpoint and read a ConfigMap.
+  Only the subsequent probes receive the configured endpoint. Separate audits must
+  show that the `view` ClusterRole blocked both ConfigMap creation and Secrets listing.
 
 For new lookup shapes or connectors, update the
 [audit engine](../../test/lib/connector_audit/engine.py), provider spec and offline selftests

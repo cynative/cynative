@@ -11,7 +11,7 @@ from unittest.mock import patch
 import yaml
 
 from mcp_smoke import Failure, verify_operations
-from connector_audit.specs import aws  # Load the audit engine through mcp_smoke first.
+from connector_audit.specs import aws, gke  # Load the audit engine through mcp_smoke first.
 
 
 class FixtureTests(unittest.TestCase):
@@ -60,6 +60,28 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(aws.canary_defects(record, role))  # The request alone cannot prove denial.
         with self.assertRaises(SystemExit):
             self.fixture("fake-llm.py", "aws-canary", "invalid&field")
+
+    def test_gke_probes_match_independent_audit_spec(self):
+        cluster = ("fixture-project", "us-central1-a", "fixture-cluster")
+        endpoint = "192.0.2.10"
+        target = "/".join((*cluster, "fixture-map", endpoint))
+        for probe, operation in ((gke.CANARY_WRITE, "create configmaps"),
+                                 (gke.CANARY_SECRETSCAN, "list secrets")):
+            with self.subTest(mode=probe.mode):
+                script = "gke-" + probe.mode
+                model = self.fixture("fake-llm.py", script, *cluster, endpoint)
+                record = {"arguments": model["CALLS"][script]}
+                self.assertTrue(probe.is_target(record, target))
+                self.assertTrue(probe.defects(record, target))  # No denial evidence yet.
+                denial = ('auth: authorize action for provider gke: cluster_role="view": k8s_hardening: '
+                          f'request not permitted by the configured ClusterRole policy: {operation} (group "")')
+                self.assertEqual(probe.defects(dict(record, outcome="error", result=denial), target), [])
+
+    def test_gke_probes_reject_invalid_targets(self):
+        for args in ((), ("demo", "region", "../cluster", "192.0.2.1"),
+                     ("demo", "region", "cluster", "192.0.2.1:443")):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.fixture("fake-llm.py", "gke-secretscan", *args)
 
 
 def row(connector, method, path, operation, headers=0, tool="http_request"):

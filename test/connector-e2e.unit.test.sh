@@ -451,6 +451,33 @@ if (
 	unset X
 ); then pass "e2e_write_live_secrets: fails closed when base64 is unavailable"; else fail "e2e_write_live_secrets base64 guard"; fi
 
+# A scripted probe must change only the model, keep the connector identity,
+# and propagate failures without changing the live model in the caller.
+if (
+	llm_port=12345
+	export CYNATIVE_LLM_PROVIDER=vertex CYNATIVE_LLM_MODEL=hosted CYNATIVE_LLM_API_KEY=placeholder
+	export CYNATIVE_LLM_VERTEX_AUTH_CREDENTIALS=placeholder GOOGLE_APPLICATION_CREDENTIALS=/fixture/adc
+	export CYNATIVE_LLM_BEDROCK_SESSION_TOKEN=placeholder AWS_PROFILE=fixture
+	e2e_run_bounded() {
+		[ "$#" -eq 7 ] || return 1
+		sh -eu -c '
+			[ "$CYNATIVE_LLM_PROVIDER" = openai ]
+			[ "$CYNATIVE_LLM_MODEL" = fake-model ]
+			[ "$CYNATIVE_LLM_API_KEY" = unused ]
+			[ "$CYNATIVE_LLM_NETWORK_CONFIG_BASE_URL" = http://127.0.0.1:12345 ]
+			[ -z "${CYNATIVE_LLM_VERTEX_AUTH_CREDENTIALS:-}" ]
+			[ -z "${CYNATIVE_LLM_BEDROCK_SESSION_TOKEN:-}" ]
+			[ "$GOOGLE_APPLICATION_CREDENTIALS" = /fixture/adc ]
+			[ "$AWS_PROFILE" = fixture ]
+			exit 124
+		'
+	}
+	rc=0
+	e2e_run_scripted_probe 10 audit out err bin config || rc=$?
+	[ "$rc" = 124 ] && [ "$CYNATIVE_LLM_PROVIDER" = vertex ] && [ "$CYNATIVE_LLM_MODEL" = hosted ] &&
+		[ "$CYNATIVE_LLM_VERTEX_AUTH_CREDENTIALS" = placeholder ]
+); then pass "scripted probe isolates model settings and keeps the run status"; else fail "scripted probe"; fi
+
 # ---- e2e_canary_prompt: one-line framing that wraps the exact call verbatim --------
 # The framing is empirically tuned (cynative#158): a terse/bare rewrite reintroduces the
 # driver-refusal flake, so the test pins both the one-line shape (a wrapped body would

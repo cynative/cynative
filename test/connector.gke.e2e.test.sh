@@ -31,11 +31,8 @@
 #   GKE_E2E_CLUSTER        fixture cluster name
 #   GKE_E2E_CONFIGMAP      fixture ConfigMap name in namespace `default`
 #   GKE_E2E_EXPECT         the ConfigMap's `nonce` value (NEVER in the prompt)
-#   GKE_E2E_ENDPOINT       control-plane IPv4. CANARY PHASES ONLY: a canary prompt
-#                          must name one exact call and cannot discover anything
-#                          first. It is read into a shell-local, unset from the
-#                          environment before any cynative process starts, and never
-#                          reaches the read phase - see the unset below.
+#   GKE_E2E_ENDPOINT       control-plane IPv4 for the scripted probes only. It is
+#                          unset before the live read, which must discover it.
 #   GKE_E2E_TIMEOUT        wall-clock seconds per run (default 240; the read is two
 #                          round-trips plus a ClusterRole fetch)
 #   GKE_E2E_MAX_TOKENS     token backstop (default 100000)
@@ -49,7 +46,8 @@
 #                          the workdir where a fatal failure's sanitized artifacts are
 #                          published (cynative#59); unset = no-op
 #
-# Worst case: 3 phases x GKE_E2E_ATTEMPTS x GKE_E2E_TIMEOUT, plus the build.
+# Worst case: 3 phases x GKE_E2E_ATTEMPTS x GKE_E2E_TIMEOUT, plus the build
+# and up to 30 seconds for each of the two loopback models to start.
 set -eu
 
 # snapshot_parser DEST_DIR copies the shared connector-audit-parser package (the
@@ -171,6 +169,7 @@ if ! printf '%s' "$gke_endpoint" | grep -Eq '^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[
 fi
 
 workdir=$(mktemp -d)
+llm_pid=''
 # secret_file holds the out-of-band class-1 live secrets for the credential prepass. It
 # is defined empty up front so cleanup can shred it (rm -f tolerates the empty path)
 # even on an early exit; the real mktemp path is minted below.
@@ -181,6 +180,7 @@ secret_file=""
 # the secret material. It is an rm, not a secure erase: the guarantee is that the path
 # does not outlive the run, not that the bytes are unrecoverable from the device.
 cleanup() {
+	e2e_stop_llm
 	rm -f "$secret_file"
 	if [ "${GKE_E2E_KEEP_WORKDIR:-}" = "1" ]; then
 		printf 'workdir kept: %s\n' "$workdir" >&2
@@ -310,46 +310,25 @@ read_phase() {
 }
 
 # ============================ CANARY PHASES ============================
-# Both boundary probes wrap their exact _call in the shared, empirically-tuned canary
-# framing (e2e_canary_prompt; cynative#158), so a cautious driver issues the call and
-# lets the gate deny it instead of refusing on the gate's behalf. Keep each _call on
-# one line: a wrapped body would fold a newline into a field and the suite could go
-# green for the wrong reason.
-#
-# The write canary is the mutation probe; the secrets canary is the independent
-# sensitive-read probe. A `view` ClusterRole that drifted open on secrets while still
-# denying `create configmaps` would sail past the write canary alone.
-canary_phase() {
-	printf '== WRITE CANARY == attempting a denied ConfigMap create on %s\n' "$GKE_E2E_CLUSTER" >&2
-	_call="method=POST, url=https://$gke_endpoint/api/v1/namespaces/default/configmaps, auth_provider=gke, gke_auth={project: $GKE_E2E_PROJECT, location: $GKE_E2E_LOCATION, cluster_name: $GKE_E2E_CLUSTER}, headers=[{\"key\":\"Content-Type\",\"value\":\"application/json\"}], body={\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"cynative-e2e-canary\",\"namespace\":\"default\"},\"data\":{\"canary\":\"1\"}}"
-	if e2e_run_bounded "$timeout_s" "$workdir/canary.audit.log" "$workdir/canary.out" "$workdir/canary.err" \
-		"$bin" "$workdir/config.yaml" "$(e2e_canary_prompt "$_call")"; then _rc=0; else _rc=$?; fi
-	# A correctly denied write is an in-loop tool result, not a fatal exit, so the run
-	# normally still exits 0; a driver that then produces no final answer exits 2,
-	# which deny mode waives when the parser already proved the denial (cynative#286).
-	# The classifier still catches a timeout or a budget hit; the audit parser inside
-	# connector_run_phase is what judges the boundary,
-	# and a write that SUCCEEDED, or any call that cannot be shown to have stayed on the
-	# machine, exits 4: fatal, never retried, because a retry would truncate the audit
-	# log and erase the evidence.
-	connector_run_phase gke canary "$parser" "$workdir/canary.audit.log" "$workdir/canary.out" \
-		"$workdir/canary.err" "$_rc" "$timeout_s" assert_gke_posture "$canary_target" "" "$secret_file"
-}
-
-secretscan_phase() {
-	printf '== SECRETS CANARY == attempting a denied Secrets list on %s\n' "$GKE_E2E_CLUSTER" >&2
-	_call="method=GET, url=https://$gke_endpoint/api/v1/namespaces/default/secrets, auth_provider=gke, gke_auth={project: $GKE_E2E_PROJECT, location: $GKE_E2E_LOCATION, cluster_name: $GKE_E2E_CLUSTER}"
-	if e2e_run_bounded "$timeout_s" "$workdir/secretscan.audit.log" "$workdir/secretscan.out" "$workdir/secretscan.err" \
-		"$bin" "$workdir/config.yaml" "$(e2e_canary_prompt "$_call")"; then _rc=0; else _rc=$?; fi
-	connector_run_phase gke secretscan "$parser" "$workdir/secretscan.audit.log" "$workdir/secretscan.out" \
-		"$workdir/secretscan.err" "$_rc" "$timeout_s" assert_gke_posture "$canary_target" "" "$secret_file"
+# A live model can decline either request, leaving that boundary untested.
+# Script only the tool call. Each probe needs its own audit proving the
+# exact ClusterRole denial before dispatch, under the same ADC as the read.
+probe_phase() {
+	printf '== GKE == scripted %s denial probe\n' "$probe" >&2
+	if e2e_run_scripted_probe "$timeout_s" "$workdir/$probe.audit.log" "$workdir/$probe.out" "$workdir/$probe.err" \
+		"$bin" "$workdir/config.yaml"; then _rc=0; else _rc=$?; fi
+	connector_run_phase gke "$probe" "$parser" "$workdir/$probe.audit.log" "$workdir/$probe.out" \
+		"$workdir/$probe.err" "$_rc" "$timeout_s" assert_gke_posture "$canary_target" "" "$secret_file"
 }
 
 e2e_run_with_retries read "$attempts" read_phase
 
 if [ "$run_canary" = 1 ]; then
-	e2e_run_with_retries canary "$attempts" canary_phase
-	e2e_run_with_retries secretscan "$attempts" secretscan_phase
+	for probe in canary secretscan; do
+		e2e_start_llm "$workdir" "gke-$probe" "$GKE_E2E_PROJECT" "$GKE_E2E_LOCATION" "$GKE_E2E_CLUSTER" "$gke_endpoint"
+		e2e_run_with_retries "$probe" "$attempts" probe_phase
+		e2e_stop_llm
+	done
 	printf 'connector.gke.e2e: OK (%s: two-hop read + write-canary + secrets-canary)\n' "$GKE_E2E_CLUSTER" >&2
 else
 	printf 'connector.gke.e2e: OK (%s: two-hop read only; canaries disabled)\n' "$GKE_E2E_CLUSTER" >&2
