@@ -32,8 +32,8 @@ exactly the hole above.
 TARGET ARITY
 ------------
 The read target is `<project>/<location>/<cluster>/<configmap>` - four components, no
-endpoint. The canary targets carry a fifth, `<endpoint>`, because a canary prompt must
-spell out one exact call and cannot discover anything first. Keeping the endpoint out of
+endpoint. The canary targets carry a fifth, `<endpoint>`, because each scripted probe
+issues one exact call without discovery. Keeping the endpoint out of
 the read target is structural, not a convention: the read assertion cannot consult a value
 it was never given, so the only thing that can bind hop 2 is hop-1 bytes. plan_reads
 accepts either arity (engine.run_canary sweeps with the canary target, and a legitimate

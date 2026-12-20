@@ -49,7 +49,7 @@ e2e_stop_llm() {
 
 # Set llm_port and llm_pid in the calling shell. Keep the connector and
 # hosted model credentials out of the loopback server's environment.
-e2e_start_llm() { # WORKDIR SCRIPT [ROLE]
+e2e_start_llm() { # WORKDIR SCRIPT [FIXTURE_ARGS...]
 	e2e_stop_llm
 	_port_file=$1/llm.port
 	shift
@@ -61,6 +61,16 @@ e2e_start_llm() { # WORKDIR SCRIPT [ROLE]
 		'' | *[!0-9]*) printf 'FAIL: invalid fake model port\n' >&2; return 1 ;;
 	esac
 }
+
+# Run the real CLI with only the model replaced. Keep connector credentials
+# intact and scope the loopback settings to this one bounded invocation.
+e2e_run_scripted_probe() ( # TIMEOUT AUDIT OUT ERR BIN CONFIG
+	unset CYNATIVE_LLM_VERTEX_AUTH_CREDENTIALS CYNATIVE_LLM_BEDROCK_ACCESS_KEY \
+		CYNATIVE_LLM_BEDROCK_SECRET_KEY CYNATIVE_LLM_BEDROCK_SESSION_TOKEN
+	CYNATIVE_LLM_PROVIDER=openai CYNATIVE_LLM_MODEL=fake-model CYNATIVE_LLM_API_KEY=unused \
+		CYNATIVE_LLM_NETWORK_CONFIG_BASE_URL="http://127.0.0.1:$llm_port" \
+		e2e_run_bounded "$@" "Run the fixture policy check."
+)
 
 # arbitrate PARSER_RC CLASSIFY_RC -> final phase status. Pure (no guardrail library
 # calls), so an offline caller can exercise it directly. A security breach (4)
