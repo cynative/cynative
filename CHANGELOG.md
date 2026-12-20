@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.2](https://github.com/cynative/cynative/compare/v1.15.1...v1.15.2) (2026-12-20)
+
+
+### chore
+
+* **mcp:** release the stdio server with native worker memory limits and GKE policy checks ([#590](https://github.com/cynative/cynative/issues/590)) ([e0dcc5c](https://github.com/cynative/cynative/commit/e0dcc5c475708d5c9d976b8544618a80edd750e8))
+
 ## [1.15.1](https://github.com/cynative/cynative/compare/v1.15.0...v1.15.1) (2026-12-20)
 
 
