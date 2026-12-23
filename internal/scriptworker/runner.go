@@ -112,7 +112,7 @@ func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
 		if f.id == 0 && (f.kind == complete || f.kind == failed) {
 			return f, nil
 		}
-		if f.kind != call || f.id != id || id == 0 || !s.dispatch(f) {
+		if f.kind != call || f.id != id || id > sandbox.MaxInnerCalls || !s.dispatch(f) {
 			return frame{}, errProtocol
 		}
 	}
