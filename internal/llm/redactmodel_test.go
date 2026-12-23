@@ -291,9 +291,8 @@ func TestRedactingChatModel_KeepsCallLimitNote(t *testing.T) {
 	t.Parallel()
 
 	const (
-		note = "[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-			"so results may be incomplete. Continue with the unfinished items in another script.\n"
-		xml = "<r><password>[REDACTED:credential-field]</password></r>"
+		note = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n"
+		xml  = "<r><password>[REDACTED:credential-field]</password></r>"
 		// Read together with the fence, this withholds the whole reply.
 		workflow = "env:\n  API_TOKEN: ${{ secrets.REPOSITORY }}\nsteps:\n  - run: a && b\n  - run: echo \"<path>\"\n"
 	)

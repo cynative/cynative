@@ -112,31 +112,12 @@ func (s *Sandbox) reserveTool() error {
 func (s *Sandbox) rejectAdmission(reject func(any) error, err error) {
 	//nolint:errorlint // These are direct sentinels or an interrupt. Unwrapping a VM error can execute script code.
 	switch err {
-	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools:
+	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools, errCallLimit:
 		// The promise is still private and has no continuations to run.
 		_ = s.rejectHost(reject, err.Error())
-	case errCallLimit:
-		_ = reject(s.callLimitError())
 	default:
 		panic(err) // Preserve an interrupt raised during argument conversion.
 	}
-}
-
-// callLimitError builds the refusal without running script code. NewGoError
-// assigns properties, which can run a setter the script put on the prototype,
-// and that setter could call the tool again without end.
-func (s *Sandbox) callLimitError() *sobek.Object {
-	message := errCallLimit.Error()
-	msg := s.vm.ToValue(message)
-
-	// Defining data properties on a fresh ordinary object cannot fail.
-	obj := s.vm.CreateObject(s.goErrorPrototype)
-	_ = obj.DefineDataProperty("message", msg, sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_FALSE)
-	_ = obj.DefineDataProperty("value", s.vm.ToValue(sanitizedError{msg: message}),
-		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_TRUE)
-	_, _ = s.setRejection(s.rejections, obj, msg)
-
-	return obj
 }
 
 // runWorker runs the blocking ToolFunc off the loop goroutine, then posts a
@@ -227,10 +208,24 @@ func (s *Sandbox) rejectHost(reject func(any) error, message string) error {
 	return reject(s.hostError(message))
 }
 
+// hostError builds an error whose message is shown when no script code catches it.
 func (s *Sandbox) hostError(message string) *sobek.Object {
-	obj := s.vm.NewGoError(sanitizedError{msg: message})
+	obj := s.newError(message)
 	// The captured WeakMap.set receives its private map and a native object key.
 	_, _ = s.setRejection(s.rejections, obj, s.vm.ToValue(message))
+	return obj
+}
+
+// newError builds a GoError without running script code. NewGoError assigns
+// properties and reads the name for a stack trace, so an accessor the script put
+// on a prototype would run and could call a tool again each time.
+func (s *Sandbox) newError(message string) *sobek.Object {
+	// Defining data properties on a fresh ordinary object cannot fail.
+	obj := s.vm.CreateObject(s.goErrorPrototype)
+	_ = obj.DefineDataProperty("message", s.vm.ToValue(message),
+		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_FALSE)
+	_ = obj.DefineDataProperty("value", s.vm.ToValue(sanitizedError{msg: message}),
+		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_TRUE)
 	return obj
 }
 

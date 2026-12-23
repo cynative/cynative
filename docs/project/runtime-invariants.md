@@ -41,7 +41,8 @@ and [threat model](threat-model.md).
 Keep the [sandbox limits and teardown order](threat-model.md#weaknesses-countered) intact.
 Reserve a pending entry before argument conversion, forbid reentry, and release the entry on
 conversion failure or before applying a postback. Count every tool call attempt before any
-other admission check and never refund one. A run that passed the limit must return
+other admission check and never refund one. Build tool and parse errors with `newError`, whose
+own data properties run no script setters. A run that passed the limit must return
 `ErrInnerCallLimit` and leave its output unchanged. `toolcall.Invoke` puts the fixed note before
 the fence, after redaction and logging, and model-bound redaction must keep it out of the parser.
 Bound console and host diagnostics separately.

@@ -51,7 +51,7 @@ func (s *Sandbox) xmlParse(call sobek.FunctionCall) sobek.Value {
 
 	obj, err := parseXMLString(arg.String())
 	if err != nil {
-		panic(s.vm.NewGoError(err))
+		panic(s.newError(err.Error()))
 	}
 
 	return s.vm.ToValue(obj)
@@ -88,7 +88,7 @@ func (s *Sandbox) jmespathSearch(call sobek.FunctionCall) sobek.Value {
 
 	result, err := jmesSearch(data, query.out.String())
 	if err != nil {
-		panic(s.vm.NewGoError(err))
+		panic(s.newError(err.Error()))
 	}
 
 	return s.vm.ToValue(result)

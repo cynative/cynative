@@ -152,8 +152,7 @@ func testToolOutcomes(t *testing.T) {
 				want = "Cynative: partial script result (progress=1, failures=1).\n\n" + want
 			}
 			if fixture.note {
-				want = "[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-					"so results may be incomplete. Continue with the unfinished items in another script.\n" + want
+				want = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n" + want
 			}
 			result := requireReply(t, reply, want, fixture.isError)
 			if result.Meta["io.github.cynative/callId"] != "host-call-1" {

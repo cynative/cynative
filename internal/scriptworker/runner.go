@@ -49,8 +49,12 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	reply, err := r.runWorker(deadline, code, timeout)
 	switch {
 	case errors.Is(deadline.Err(), context.DeadlineExceeded):
-		timedOut := fmt.Errorf("%w: %w", sandbox.ErrScript, context.DeadlineExceeded)
-		return fmt.Sprintf("[execution timed out after %s]", timeout), timedOut
+		cause := sandbox.ErrScript
+		if reply.kind == limited {
+			cause = sandbox.ErrInnerCallLimit
+		}
+		text := fmt.Sprintf("[execution timed out after %s]", timeout)
+		return text, fmt.Errorf("%w: %w", cause, context.DeadlineExceeded)
 	case ctx.Err() != nil:
 		return "[execution cancelled]", sandbox.ErrScript
 	case err != nil:

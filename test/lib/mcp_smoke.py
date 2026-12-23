@@ -450,6 +450,34 @@ def credential_diagnostics(exe, home, metadata):
     print("MCP unavailable credential methods and non-regular CA file passed", flush=True)
 
 
+def call_limit(exe, home, metadata):
+    """Run a real worker past the tool call limit. No call reaches the network."""
+    note = "[error] script reached its tool call limit."
+    audit = home / ".cynative" / "audit.log"
+    code = """let refused = 0;
+for (let i = 0; i < 300; i++) {
+  try { await http_request({}); } catch (e) { if (e.message.includes("limit of 256 tool calls")) refused++; }
+}
+console.log("refused=" + refused);"""
+    with Session(exe, home, clean_env(home, metadata)) as client:
+        client.connect()
+        result = client.receive(client.script(code))
+        text = result["content"][0]["text"]
+        summary = result["_meta"]["io.github.cynative/script"]
+        before, fence, output = text.partition('<tool_output tool="code_execution">')
+        require(result.get("isError") and summary["status"] == "incomplete" and summary["progress"] == 0
+                and note in before and fence and note not in output and "refused=44\n" in output,
+                "incorrect reply above the call limit")
+        client.healthy()
+    rows = audit_rows(audit)
+    parent, healthy = [r for r in rows if r["tool"] == "code_execution"]
+    require(json.loads(parent["result"]).get("script_call_limit") is True
+            and "script_call_limit" not in json.loads(healthy["result"])
+            and sum(r.get("parent_call_id") == parent["call_id"] for r in rows) == 256,
+            "call limit missing from the audit")
+    print("MCP script call limit passed", flush=True)
+
+
 def fail_closed(exe, home, metadata):
     """A refused audit append must end the actual session, even without stdin EOF."""
     audit = home / ".cynative" / "audit.log"
@@ -744,6 +772,8 @@ def main():
         credential_diagnostics(exe, Path(directory), args.metadata)
     with TemporaryDirectory() as directory:
         fail_closed(exe, Path(directory), args.metadata)
+    with TemporaryDirectory() as directory:
+        call_limit(exe, Path(directory), args.metadata)
     if args.proxy:
         with TemporaryDirectory() as directory:
             kubernetes(exe, Path(directory), args.metadata, args.proxy)

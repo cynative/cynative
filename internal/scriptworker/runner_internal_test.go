@@ -409,18 +409,13 @@ func TestRunner_CallLimit(t *testing.T) {
 }
 
 // finalWorker sends one final frame and exits, or holds until the run ends.
-func finalWorker(final frame, hold bool) func(context.Context) (*process, error) {
+func finalWorker(final frame, wait func(context.Context) error) func(context.Context) (*process, error) {
 	return func(ctx context.Context) (*process, error) {
 		var out bytes.Buffer
 		if err := writeFrame(&out, final); err != nil {
 			return nil, err
 		}
-		return &process{in: nopWriteCloser{io.Discard}, out: &out, wait: func() error {
-			if hold {
-				<-ctx.Done()
-			}
-			return nil
-		}}, nil
+		return &process{in: nopWriteCloser{io.Discard}, out: &out, wait: func() error { return wait(ctx) }}, nil
 	}
 }
 
@@ -430,42 +425,87 @@ func (nopWriteCloser) Close() error { return nil }
 
 func TestRunner_FinalFrame(t *testing.T) {
 	t.Parallel()
+	const timedOut = "[execution timed out after 50ms]"
+	exits := func(context.Context) error { return nil }
+	hangs := func(ctx context.Context) error { <-ctx.Done(); return nil }
+	crashes := func(context.Context) error { return errors.New("exit status 2") }
 	for _, tc := range []struct {
-		name  string
-		final frame
-		hold  bool
-		want  string
-		is    error
-		isNot error
+		name   string
+		final  frame
+		wait   func(context.Context) error
+		cancel bool
+		want   string
+		is     []error
+		isNot  error
 	}{
-		{name: "complete", final: frame{kind: complete, text: "out"}, want: "out", isNot: sandbox.ErrScript},
+		{name: "complete", final: frame{kind: complete, text: "out"}, wait: exits, want: "out", isNot: sandbox.ErrScript},
 		{
-			name: "failed", final: frame{kind: failed, text: "out"}, want: "out",
-			is: sandbox.ErrScript, isNot: sandbox.ErrInnerCallLimit,
-		},
-		{name: "limited", final: frame{kind: limited, text: "out"}, want: "out", is: sandbox.ErrInnerCallLimit},
-		{
-			name: "limited with a call id", final: frame{kind: limited, id: 1, text: "out"}, want: workerFailure,
-			is: sandbox.ErrScript, isNot: sandbox.ErrInnerCallLimit,
+			name: "failed", final: frame{kind: failed, text: "out"}, wait: exits, want: "out",
+			is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
 		},
 		{
-			name: "limited then deadline", final: frame{kind: limited, text: "out"}, hold: true,
-			want: "[execution timed out after 50ms]", is: context.DeadlineExceeded, isNot: sandbox.ErrInnerCallLimit,
+			name: "limited", final: frame{kind: limited, text: "out"}, wait: exits, want: "out",
+			is: []error{sandbox.ErrInnerCallLimit}, isNot: context.DeadlineExceeded,
+		},
+		{
+			name: "limited with a call id", final: frame{kind: limited, id: 1, text: "out"}, wait: exits,
+			want: workerFailure, is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then deadline", final: frame{kind: limited, text: "out"}, wait: hangs, want: timedOut,
+			is: []error{sandbox.ErrScript, context.DeadlineExceeded, sandbox.ErrInnerCallLimit},
+		},
+		{
+			name: "failed then deadline", final: frame{kind: failed, text: "out"}, wait: hangs, want: timedOut,
+			is: []error{sandbox.ErrScript, context.DeadlineExceeded}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then cancelled", final: frame{kind: limited, text: "out"}, wait: hangs, cancel: true,
+			want: "[execution cancelled]", is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then crash", final: frame{kind: limited, text: "out"}, wait: crashes,
+			want: workerFailure, is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			timeout := 30 * time.Second
-			if tc.hold {
+			if tc.want == timedOut {
 				timeout = 50 * time.Millisecond
 			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			r := New(nil, 1, unchanged)
-			r.launch = finalWorker(tc.final, tc.hold)
-			got, err := r.Run(t.Context(), "unused", timeout)
-			if got != tc.want || !errors.Is(err, tc.is) || tc.isNot != nil && errors.Is(err, tc.isNot) {
-				t.Errorf("reply %q, err=%v", got, err)
+			r.launch = finalWorker(tc.final, func(ctx context.Context) error {
+				if tc.cancel {
+					cancel()
+				}
+				return tc.wait(ctx)
+			})
+			got, err := r.Run(ctx, "unused", timeout)
+			if got != tc.want {
+				t.Errorf("reply %q, want %q", got, tc.want)
 			}
+			assertErrorIs(t, err, tc.is, tc.isNot)
 		})
+	}
+}
+
+// assertErrorIs checks that err matches every error in is and not isNot. An
+// empty is means no error.
+func assertErrorIs(t *testing.T, err error, is []error, isNot error) {
+	t.Helper()
+	if len(is) == 0 && err != nil {
+		t.Errorf("err=%v, want nil", err)
+	}
+	for _, target := range is {
+		if !errors.Is(err, target) {
+			t.Errorf("err=%v, want %v", err, target)
+		}
+	}
+	if isNot != nil && errors.Is(err, isNot) {
+		t.Errorf("err=%v, must not match %v", err, isNot)
 	}
 }
 

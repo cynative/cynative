@@ -170,7 +170,8 @@ admitted call still gets a result audit record, subject to audit settlement.
 `code_execution` keeps the fenced text output and adds a summary in
 `result._meta["io.github.cynative/script"]` on every supported protocol
 version. A partial result also begins with a warning and both counts so
-clients that show only text can tell that some work failed.
+clients that show only text can tell that some work failed. When a script
+passes its tool call limit, one `[error]` line above the fence says so.
 
 | `status` | `isError` | What happened |
 | --- | --- | --- |
@@ -376,7 +377,9 @@ Each result is a compact JSON object inside the audit record's `result` string.
 It carries a reason code and, when there is an HTTP response, the status,
 bounded response body byte count before rendering, and truncation flag. HTTP
 results carry the egress route when selected. A script result carries its
-progress count and whether the script ended before completion. The reason
+progress count and whether the script ended before completion. If the script
+passed its tool call limit, it also carries `"script_call_limit":true`. A
+timeout can lose that field. The reason
 codes are `ok`, `gate_denied`, `refused`, `http_error`, `transport_error`,
 `cancelled`, `timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
 

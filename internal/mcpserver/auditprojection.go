@@ -70,6 +70,7 @@ type projectedResult struct {
 	Truncated           *bool        `json:"truncated,omitempty"`
 	Progress            *int         `json:"progress,omitempty"`
 	ScriptIncomplete    *bool        `json:"script_incomplete,omitempty"`
+	ScriptCallLimit     bool         `json:"script_call_limit,omitempty"`
 }
 
 // ProjectAudit builds a projection for the MCP audit sink. Only the URL
@@ -171,6 +172,7 @@ func resultProjection(rec audit.Record) projectedResult {
 	}
 	if rec.Tool == codeExecution {
 		out.Progress, out.ScriptIncomplete = &f.Progress, &f.ScriptIncomplete
+		out.ScriptCallLimit = f.ScriptCallLimit
 	}
 	return out
 }

@@ -372,7 +372,7 @@ console.log(JSON.stringify(all.filter((x) => x.clusters.length > 0), null, 2));
   (one that times out or is left suspended resets them); top-level
   `let`/`const`/`var`/`function` are scoped to a single call.
 - **Bounded**: scripts run under a timeout (default 120s), a limit of 256 tool
-  calls each and a capped output size.
+  call attempts each and a capped output size.
 
 ## Audit Log
 

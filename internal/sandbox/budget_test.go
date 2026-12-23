@@ -275,20 +275,14 @@ func TestRun_CallLimitKeepsText(t *testing.T) {
 	t.Parallel()
 
 	// Going over the limit changes only the error. The text, which overflows both
-	// sections here, stays the same and takes no extra redaction pass.
-	run := func(count int) (string, int, error) {
-		passes := 0
-		spy := func(text string, _ bool) string {
-			if strings.HasPrefix(text, "printed") {
-				passes++
-			}
-
-			return text
-		}
+	// sections here, stays the same. Every redaction pass marks the text, so an
+	// extra pass over the limit would change it.
+	run := func(count int) (string, error) {
+		mark := func(text string, _ bool) string { return strings.Replace(text, "x", "z", 1) }
 		long := errors.New(strings.Repeat("y", 2000))
 		probe := func(context.Context, string) (string, error) { return "", long }
 
-		s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, spy)
+		s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, mark)
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -300,18 +294,14 @@ func TestRun_CallLimitKeepsText(t *testing.T) {
 			throw first;
 		`, count), callTimeout)
 
-		return out, passes, err
+		return out, err
 	}
 
-	within, withinPasses, withinErr := run(256)
-	over, overPasses, overErr := run(257)
+	within, withinErr := run(256)
+	over, overErr := run(257)
 
 	if within != over || strings.Count(over, "[output truncated at 512 bytes]") != 2 {
 		t.Errorf("output within the limit %q, over it %q", within, over)
-	}
-
-	if withinPasses == 0 || withinPasses != overPasses {
-		t.Errorf("console redaction passes = %d and %d, want the same", withinPasses, overPasses)
 	}
 
 	if !errors.Is(withinErr, sandbox.ErrScript) || errors.Is(withinErr, sandbox.ErrInnerCallLimit) {
@@ -450,23 +440,99 @@ func TestRun_CallLimitRefusalRunsNoScript(t *testing.T) {
 	checkHits(t, hits, 256)
 }
 
-// A setter on the error prototype runs while an ordinary refusal is built and
-// can call the tool again. The limit's own refusal must end that recursion.
-func TestRun_CallLimitStopsRefusalRecursion(t *testing.T) {
+// Building a host error must not run a setter the script put on the error
+// prototype. A setter could call the tool again each time.
+func TestRun_HostErrorsRunNoScript(t *testing.T) {
 	t.Parallel()
 
-	s, hits := newCallSandbox(t)
-	sandbox.WithPendingLimit(s, 1)
-
-	checkRun(t, s, `
+	const traps = `
 		let ran = 0;
-		Object.defineProperty(GoError.prototype, "value", {
-			configurable: true, set() { ran++; probe({}).catch(() => {}); },
-		});
-		const held = probe({});
-		probe({}).catch(() => {});
-		await held;
-		console.log(ran);
-	`, "255\n", sandbox.ErrInnerCallLimit)
-	checkHits(t, hits, 1)
+		for (const key of ["value", "message", "name", "stack"]) {
+			Object.defineProperty(GoError.prototype, key, {
+				configurable: true, get() { return "old"; }, set() { ran++; probe({}).catch(() => {}); },
+			});
+		}
+	`
+
+	tests := []struct {
+		name    string
+		code    string
+		message string
+		// Script helpers keep the generic diagnostic when nothing catches them.
+		generic  bool
+		wantHits int32
+	}{
+		{
+			name: "tool error", code: `await probe({ deny: true });`,
+			message: "denied", wantHits: 1,
+		},
+		{
+			name: "pending", code: `const held = probe({}); try { await probe({}); } finally { await held; }`,
+			message: "sandbox: too many pending tool calls", wantHits: 1,
+		},
+		{
+			name: "argument conversion", code: `await probe({ get x() { throw 1; } });`,
+			message: "sandbox: value conversion failed",
+		},
+		{
+			name: "console conversion", code: `console.log({ get x() { throw 1; } });`,
+			message: "sandbox: value conversion failed",
+		},
+		{
+			name: "search conversion", code: `jmespath.search({ get x() { throw 1; } }, "x");`,
+			message: "sandbox: value conversion failed",
+		},
+		{
+			name: "search reentry", code: `let e;
+				console.log({ get x() { try { jmespath.search({}, "x"); } catch (err) { e = err; } return 1; } });
+				throw e;`,
+			message: "sandbox: conversion already in progress",
+		},
+		{
+			name: "search query", code: `jmespath.search({}, "a".repeat(65537));`,
+			message: "sandbox: value exceeds conversion limit",
+		},
+		{
+			name: "search expression", code: `jmespath.search({}, "[");`,
+			message: "sandbox: jmespath search: ", generic: true,
+		},
+		{
+			name: "xml", code: `xml.parse("<a>");`,
+			message: "sandbox: ", generic: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, hits := newCallSandbox(t)
+			sandbox.WithPendingLimit(s, 1)
+
+			out, err := s.Run(t.Context(), traps+`
+				try {`+tt.code+`} catch (e) {
+					console.log("caught", ran, e instanceof Error, Object.keys(e).join(), e.message);
+					throw e;
+				}
+			`, callTimeout)
+			if !errors.Is(err, sandbox.ErrScript) {
+				t.Errorf("Run error = %v, want ErrScript", err)
+			}
+
+			if !strings.Contains(out, "caught 0 true value "+tt.message) {
+				t.Errorf("output = %q", out)
+			}
+
+			suffix := "\n[error] " + tt.message
+			if tt.generic {
+				suffix = "\n[error] script execution failed"
+			}
+
+			if !strings.HasSuffix(out, suffix) {
+				t.Errorf("output = %q, want suffix %q", out, suffix)
+			}
+
+			checkHits(t, hits, tt.wantHits)
+		})
+	}
 }

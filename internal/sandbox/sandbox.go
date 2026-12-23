@@ -210,7 +210,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		suffix = ctxSuffix(ctx, timeout)
 	}
 
-	out := strings.ToValidUTF8(s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false)), "�")
+	out := s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false))
 
 	if s.calls > MaxInnerCalls {
 		return out, ErrInnerCallLimit

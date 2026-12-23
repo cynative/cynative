@@ -21,8 +21,8 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"trivial arithmetic); use this tool to compute or transform values you don't have (the current date/time, " +
 		"non-trivial or precision-sensitive math, parsing/reshaping data) and to orchestrate multi-step or " +
 		"multi-call work \u2014 but for a single host-tool request with no computation, call that tool directly " +
-		"instead of wrapping it in a script. Only what you console.log(...) is returned. Log whole values or " +
-		"parsed fields, never substrings cut from JSON text. A tool result that is JSON arrives as an object, " +
+		"instead of wrapping it in a script. Only what you console.log(...) is returned, plus any error diagnostics. " +
+		"Log whole values or parsed fields, never substrings cut from JSON text. A tool result that is JSON arrives as an object, " +
 		"otherwise a string.\n\n" +
 		"Runtime: the sobek engine \u2014 ECMAScript 5.1 plus most of ES2015 (ES6); arrow functions, let/const, " +
 		"template strings, async/await, Promises, and top-level await all work. It is NOT Node or a browser: no " +
@@ -53,7 +53,7 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"loses the whole result array. Split larger jobs across scripts and print what remains.\n\n" +
 		"Available functions (call as JS functions; each takes one arguments object and returns a Promise):\n"
 
-	// MCP description captured from d4afe10 with no inner tools.
+	// Full MCP description with no inner tools.
 	const mcpDesc = "Run JavaScript in a sandbox \u2014 the way to execute code within Cynative. Use it to (1) compute " +
 		"and shape data: math, date/time calculations, parsing, transforming, filtering, aggregating, formatting; and " +
 		"(2) drive the host tools below programmatically \u2014 call them in a loop, filter and chain their " +
@@ -62,8 +62,8 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"facts, trivial arithmetic); use this tool to compute or transform values you don't have (the current " +
 		"date/time, non-trivial or precision-sensitive math, parsing/reshaping data) and to orchestrate multi-step " +
 		"or multi-call work \u2014 but for a single host-tool request with no computation, call that tool directly " +
-		"instead of wrapping it in a script. Only what you console.log(...) is returned; a tool result that is " +
-		"JSON arrives as an object, otherwise a string.\n\n" +
+		"instead of wrapping it in a script. Only what you console.log(...) is returned, plus any error diagnostics; " +
+		"a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 		"Runtime: the sobek engine \u2014 ECMAScript 5.1 plus most of ES2015 (ES6); arrow functions, let/const, " +
 		"template strings, async/await, Promises, and top-level await all work. It is NOT Node or a browser: no " +
 		"fetch, require, filesystem, timers, URLSearchParams, or Buffer \u2014 build query strings with " +

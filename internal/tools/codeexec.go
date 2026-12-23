@@ -373,7 +373,7 @@ func codeDescription(preamble string, descs []*schema.ToolInfo, marshal func(any
 // Output, redirect and state rules differ between the CLI and MCP.
 const (
 	codeExecPreamble = "Run JavaScript in a sandbox — the only way to execute code here. " + codeUsage +
-		"Only what you console.log(...) is returned. Log whole values or parsed fields, never substrings cut from JSON text. " +
+		"Only what you console.log(...) is returned, plus any error diagnostics. Log whole values or parsed fields, never substrings cut from JSON text. " +
 		"A tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 		codeRuntime +
 		"Redirects are not followed; a 3xx resolves normally. " +
@@ -384,7 +384,7 @@ const (
 		"- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
 		"are scoped to a single call.\n"
 	mcpCodePreamble = "Run JavaScript in a sandbox — the way to execute code within Cynative. " + codeUsage +
-		"Only what you console.log(...) is returned; a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
+		"Only what you console.log(...) is returned, plus any error diagnostics; a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 		codeRuntime + "Redirects are not followed. " + mcpLocationRule + "\n" +
 		codeHelpers +
 		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n" +

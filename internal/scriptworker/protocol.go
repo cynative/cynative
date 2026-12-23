@@ -51,7 +51,7 @@ const (
 	reject
 	complete
 	failed
-	// limited is a failed script that went over the tool call limit.
+	// limited is a script that went over the tool call limit, however it ended.
 	limited
 )
 

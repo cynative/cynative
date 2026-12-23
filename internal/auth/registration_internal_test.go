@@ -615,15 +615,19 @@ func TestBoundedIdentity(t *testing.T) {
 
 	t.Run("returns empty when fn outruns the timeout", func(t *testing.T) {
 		t.Parallel()
-		// fn ignores ctx and sleeps past the 1ms bound → boundedIdentity must not wait.
-		got := boundedIdentity(t.Context(), nil, time.Millisecond, func(context.Context) string {
-			time.Sleep(50 * time.Millisecond)
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			// fn ignores ctx and returns only after the check, so boundedIdentity must not wait.
+			got := boundedIdentity(t.Context(), nil, time.Minute, func(context.Context) string {
+				<-release
 
-			return "late"
+				return "late"
+			})
+			if got != "" {
+				t.Errorf("got %q, want empty (hard-bounded)", got)
+			}
 		})
-		if got != "" {
-			t.Errorf("got %q, want empty (hard-bounded)", got)
-		}
 	})
 }
 

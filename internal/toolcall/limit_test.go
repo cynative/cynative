@@ -10,8 +10,7 @@ import (
 	"github.com/cynative/cynative/internal/toolcall"
 )
 
-const limitNote = "[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-	"so results may be incomplete. Continue with the unfinished items in another script.\n"
+const limitNote = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n"
 
 func TestInvoke_CallLimitNote(t *testing.T) {
 	t.Parallel()
@@ -57,7 +56,7 @@ func TestInvoke_CallLimitNote(t *testing.T) {
 				t.Errorf("reply %q, err=%v, want %q", reply, err, tt.want)
 			}
 
-			if logged != outcome.Result || strings.Contains(logged, "reached its limit") {
+			if logged != outcome.Result || strings.Contains(logged, "tool call limit") {
 				t.Errorf("audited result = %q", logged)
 			}
 		})
@@ -69,7 +68,7 @@ func TestRedactToolReply(t *testing.T) {
 
 	const key = "password=synthetic-value"
 
-	mask := strings.NewReplacer(key, "[masked]", "Continue with", "[altered]").Replace
+	mask := strings.NewReplacer(key, "[masked]", "Later calls", "[altered]").Replace
 	fence, masked := toolcall.WrapUntrusted("code_execution", key), toolcall.WrapUntrusted("code_execution", "[masked]")
 
 	for _, tt := range []struct{ name, text, want string }{

@@ -256,7 +256,7 @@ func (in Invocation) reply(outcome Outcome, unfenced bool) string {
 	}
 	reply := WrapUntrusted(in.Name, result)
 	if outcome.Facts.ScriptCallLimit {
-		return callLimitNote() + reply
+		return callLimitNote + reply
 	}
 
 	return reply

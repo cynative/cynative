@@ -19,7 +19,8 @@ const (
 	maxSearchBytes     = 10 * 1024 * 1024
 	// MaxArgumentBytes caps tool arguments both in the VM and at the MCP worker boundary.
 	MaxArgumentBytes = 64 * 1024
-	// MaxInnerCalls caps tool call attempts per run, both in the VM and at the MCP worker boundary.
+	// MaxInnerCalls caps tool calls per run. The VM counts every attempt. The MCP
+	// worker boundary counts only the calls it receives.
 	MaxInnerCalls  = 256
 	objectFallback = "[object Object]"
 )

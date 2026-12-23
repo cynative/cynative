@@ -16,8 +16,7 @@ import (
 	"github.com/cynative/cynative/internal/tools"
 )
 
-const limitNote = "[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-	"so results may be incomplete. Continue with the unfinished items in another script.\n"
+const limitNote = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n"
 
 // limitSurface is how one surface redacts a code_execution result.
 type limitSurface struct {
@@ -112,8 +111,47 @@ func (sf limitSurface) check(t *testing.T, calls int, text, want string) {
 		t.Errorf("%d calls: host calls=%d, incomplete=%v", calls, hits, outcome.ScriptIncomplete)
 	}
 
-	if text != limitNote && strings.Contains(logged[len(logged)-1].Result, "reached its limit") {
+	if text != limitNote && strings.Contains(logged[len(logged)-1].Result, "tool call limit") {
 		t.Errorf("%d calls: the audit record has the reply note", calls)
+	}
+}
+
+// A script error follows the printed text, so a document the redactor rewrites
+// no longer parses. The reply withholds both instead of guessing.
+func TestCodeExec_ErrorAfterDocument(t *testing.T) {
+	t.Parallel()
+
+	redactor := redact.NewMCP(func(string) bool { return false })
+	tool, err := tools.NewCodeExecutionToolWithOpts(nil, io.Discard, 1, tools.WithCodeSandboxFactory(
+		func(map[string]sandbox.ToolFunc, io.Writer, int) (tools.CodeRunner, error) {
+			return sandbox.New(nil, nil, 1<<15, 1, redactor.RedactUnit)
+		}))
+	if err != nil {
+		t.Fatalf("build code tool: %v", err)
+	}
+
+	for _, tt := range []struct{ name, printed, want string }{
+		{"text", "done", "done\n\n[error] script execution failed"},
+		{"credential markup", "<r><password>synthetic</password></r>", "[REDACTED:unparsed]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			args, marshalErr := json.Marshal(map[string]string{
+				"code": fmt.Sprintf(`console.log(%q); throw new Error("stop");`, tt.printed),
+			})
+			if marshalErr != nil {
+				t.Fatalf("marshal args: %v", marshalErr)
+			}
+
+			reply, _, invokeErr := toolcall.Invoke(t.Context(), toolcall.Invocation{
+				Sink: limitSink(func(audit.Record) error { return nil }), Tool: tool, Name: "code_execution",
+				Args: string(args), Delegated: true, Redact: redactor.Redact,
+			})
+			if want := toolcall.WrapUntrusted("code_execution", tt.want); invokeErr != nil || reply != want {
+				t.Errorf("reply %q, err=%v, want %q", reply, invokeErr, want)
+			}
+		})
 	}
 }
 
