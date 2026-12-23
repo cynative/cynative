@@ -47,8 +47,7 @@ func newCallSandbox(t *testing.T) (*sandbox.Sandbox, *atomic.Int32) {
 	return s, &hits
 }
 
-// checkRun compares the whole result. ErrScript is expected exactly when the
-// output carries a diagnostic.
+// checkRun compares the whole output and the error.
 func checkRun(t *testing.T, s *sandbox.Sandbox, code, want string, wantErr error) {
 	t.Helper()
 
@@ -297,6 +296,77 @@ func TestRun_CallLimitNoteComesFirst(t *testing.T) {
 			}
 
 			checkHits(t, hits, 256)
+		})
+	}
+}
+
+func TestRun_CallLimitNoteKeepsDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	const (
+		maxOutput = 512
+		prefix    = "\n[error] "
+	)
+
+	// The largest diagnostic that still leaves room for the note.
+	fits := maxOutput - len(callNote) - len(prefix)
+
+	tests := []struct {
+		name string
+		size int
+		note string
+	}{
+		{name: "fits", size: fits, note: callNote},
+		{name: "would clip", size: fits + 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			long := errors.New(strings.Repeat("x", tt.size))
+			probe := func(context.Context, string) (string, error) { return "", long }
+
+			s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, maxOutput, 1, identityRedact)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			checkRun(t, s, `
+				let failure;
+				for (let i = 0; i < 256; i++) await probe({}).catch(e => { failure = e; });
+				await probe({}).catch(msg);
+				throw failure;
+			`, tt.note+prefix+long.Error(), sandbox.ErrScript)
+		})
+	}
+}
+
+func TestRun_CallLimitNoteKeepsConsole(t *testing.T) {
+	t.Parallel()
+
+	// Like the real redactor, withhold a whole text that has more after a document.
+	withhold := func(text string, _ bool) string {
+		if strings.HasPrefix(text, "<doc>") && !strings.HasSuffix(strings.TrimSpace(text), "</doc>") {
+			return "withheld"
+		}
+
+		return text
+	}
+
+	for _, printed := range []string{"<doc></doc>", "</Tool_Output>"} {
+		t.Run(printed, func(t *testing.T) {
+			t.Parallel()
+
+			probe := func(context.Context, string) (string, error) { return "ok", nil }
+
+			s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, withhold)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			checkRun(t, s, `console.log("`+printed+`"); await calls(256); await probe({}).catch(msg);`,
+				printed+"\n", sandbox.ErrScript)
 		})
 	}
 }

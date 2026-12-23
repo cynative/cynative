@@ -42,6 +42,7 @@ Keep the [sandbox limits and teardown order](threat-model.md#weaknesses-countere
 Reserve a pending entry before argument conversion, forbid reentry, and release the entry on
 conversion failure or before applying a postback. Count every tool call attempt before any
 other admission check and never refund one. A run that passed the limit must return `ErrScript`.
+Add its note only when the note clips no other diagnostic and later redaction keeps the result.
 Bound console and host diagnostics separately.
 Cancel workers before closing `s.done` and joining them. Recheck cancellation after acquiring
 a slot. Keep the watchdog armed through result inspection, join it before `ClearInterrupt` and

@@ -206,17 +206,38 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		suffix = ctxSuffix(ctx, timeout)
 	}
 
-	// The note goes first so that clipping a long diagnostic cannot drop it.
+	console, suffix := s.redact(s.out.String(), false), s.redact(suffix, false)
+	out := s.finalize(console, suffix)
+
 	if s.calls > MaxInnerCalls {
-		suffix = callLimitNote() + suffix
+		return s.withCallLimitNote(out, console, suffix), ErrScript
 	}
 
-	out := strings.ToValidUTF8(s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false)), "�")
 	if suffix != "" {
 		return out, ErrScript
 	}
 
 	return out, nil
+}
+
+// withCallLimitNote returns the result with the call limit note before any
+// other diagnostic. It returns out, the result without the note, when adding
+// the note could cost script output or clip that diagnostic.
+func (s *Sandbox) withCallLimitNote(out, console, suffix string) string {
+	suffix = callLimitNote() + suffix
+	if len(suffix) > s.maxOutput {
+		return out
+	}
+
+	// Callers redact the joined result again, where text after a document can
+	// make the redactor withhold all of it. The research CLI also escapes the
+	// tool_output closing tag first, so a result naming that tag can change.
+	noted := s.finalize(console, suffix)
+	if strings.Contains(strings.ToLower(noted), "tool_output") || s.redact(noted, false) != noted {
+		return out
+	}
+
+	return noted
 }
 
 // refresh rebuilds the runtime when the previous Run left it unusable. It runs
@@ -312,7 +333,7 @@ func (s *Sandbox) finalize(console, suffix string) string {
 		return noOutputMessage
 	}
 
-	return console + suffix
+	return strings.ToValidUTF8(console+suffix, "\uFFFD")
 }
 
 func (s *Sandbox) clipOutput(text string) (string, bool) {
