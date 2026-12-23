@@ -452,7 +452,8 @@ def credential_diagnostics(exe, home, metadata):
 
 def call_limit(exe, home, metadata):
     """Run a real worker past the tool call limit. No call reaches the network."""
-    note = "[error] script reached its tool call limit."
+    note = ("[error] script reached its tool call limit. "
+            "Later calls were refused, so results may be incomplete.\n")
     audit = home / ".cynative" / "audit.log"
     code = """let refused = 0;
 for (let i = 0; i < 300; i++) {
@@ -466,12 +467,13 @@ console.log("refused=" + refused);"""
         summary = result["_meta"]["io.github.cynative/script"]
         before, fence, output = text.partition('<tool_output tool="code_execution">')
         require(result.get("isError") and summary["status"] == "incomplete" and summary["progress"] == 0
-                and note in before and fence and note not in output and "refused=44\n" in output,
+                and before == note and fence and note not in output and "refused=44\n" in output,
                 "incorrect reply above the call limit")
         client.healthy()
     rows = audit_rows(audit)
     parent, healthy = [r for r in rows if r["tool"] == "code_execution"]
-    require(json.loads(parent["result"]).get("script_call_limit") is True
+    limited = json.loads(parent["result"])
+    require(limited.get("script_call_limit") is True and limited["reason"] == "script_error"
             and "script_call_limit" not in json.loads(healthy["result"])
             and sum(r.get("parent_call_id") == parent["call_id"] for r in rows) == 256,
             "call limit missing from the audit")

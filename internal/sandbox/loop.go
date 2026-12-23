@@ -216,9 +216,10 @@ func (s *Sandbox) hostError(message string) *sobek.Object {
 	return obj
 }
 
-// newError builds a GoError without running script code. NewGoError assigns
-// properties and reads the name for a stack trace, so an accessor the script put
-// on a prototype would run and could call a tool again each time.
+// newError builds a GoError without running script code. NewGoError assigns the
+// value property, which can run a setter the script put on a prototype, and
+// formatting its stack later reads the name, which can run a getter. Either one
+// could call a tool again each time.
 func (s *Sandbox) newError(message string) *sobek.Object {
 	// Defining data properties on a fresh ordinary object cannot fail.
 	obj := s.vm.CreateObject(s.goErrorPrototype)

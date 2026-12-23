@@ -607,10 +607,12 @@ func TestBoundedIdentity(t *testing.T) {
 
 	t.Run("returns fn result before timeout", func(t *testing.T) {
 		t.Parallel()
-		got := boundedIdentity(t.Context(), nil, time.Second, func(context.Context) string { return "id" })
-		if got != "id" {
-			t.Errorf("got %q, want id", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			got := boundedIdentity(t.Context(), nil, time.Second, func(context.Context) string { return "id" })
+			if got != "id" {
+				t.Errorf("got %q, want id", got)
+			}
+		})
 	})
 
 	t.Run("returns empty when fn outruns the timeout", func(t *testing.T) {

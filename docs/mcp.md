@@ -171,7 +171,9 @@ admitted call still gets a result audit record, subject to audit settlement.
 `result._meta["io.github.cynative/script"]` on every supported protocol
 version. A partial result also begins with a warning and both counts so
 clients that show only text can tell that some work failed. When a script
-passes its tool call limit, one `[error]` line above the fence says so.
+passes its tool call limit, one `[error]` line above the fence says so. The
+line can be missing if the script times out, is cancelled or its worker
+crashes.
 
 | `status` | `isError` | What happened |
 | --- | --- | --- |
@@ -377,11 +379,16 @@ Each result is a compact JSON object inside the audit record's `result` string.
 It carries a reason code and, when there is an HTTP response, the status,
 bounded response body byte count before rendering, and truncation flag. HTTP
 results carry the egress route when selected. A script result carries its
-progress count and whether the script ended before completion. If the script
-passed its tool call limit, it also carries `"script_call_limit":true`. A
-timeout can lose that field. The reason
-codes are `ok`, `gate_denied`, `refused`, `http_error`, `transport_error`,
-`cancelled`, `timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
+progress count and `script_incomplete`, which is true when a script that started
+stopped early or passed its tool call limit. It is false for a call refused or
+stopped before its script started. If the script passed the limit, the result
+also carries `"script_call_limit":true`. The script worker counts every attempt and
+reports this, so a worker that times out, is cancelled or crashes before it
+reports can lose the field, and a compromised worker can forge or omit it. The
+server keeps its own count of the calls that reach it. It refuses any past the
+limit, stops the worker and sets the field itself. The reason codes are `ok`,
+`gate_denied`, `refused`, `http_error`, `transport_error`, `cancelled`,
+`timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
 
 The MCP audit and stderr omit URL queries, fragments, and userinfo, request
 bodies, header values and caller-supplied header names, script source,

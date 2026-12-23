@@ -190,6 +190,11 @@ func TestMCP_AuditProjectionResult(t *testing.T) {
 			audit.ResultFacts{Reason: audit.ReasonTimeout, ScriptIncomplete: true, ScriptCallLimit: true},
 		},
 		{
+			"script call limit then cancelled", "code_execution", "cancelled",
+			`{"reason":"cancelled","progress":0,"script_incomplete":true,"script_call_limit":true}`,
+			audit.ResultFacts{Reason: audit.ReasonScriptError, ScriptIncomplete: true, ScriptCallLimit: true},
+		},
+		{
 			"call limit on another tool", "http_request", "error", `{"reason":"timeout"}`,
 			audit.ResultFacts{Reason: audit.ReasonTimeout, ScriptCallLimit: true},
 		},

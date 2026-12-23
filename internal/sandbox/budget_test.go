@@ -278,7 +278,9 @@ func TestRun_CallLimitKeepsText(t *testing.T) {
 	// sections here, stays the same. Every redaction pass marks the text, so an
 	// extra pass over the limit would change it.
 	run := func(count int) (string, error) {
-		mark := func(text string, _ bool) string { return strings.Replace(text, "x", "z", 1) }
+		mark := func(text string, _ bool) string {
+			return strings.Replace(strings.Replace(text, "x", "z", 1), "y", "w", 1)
+		}
 		long := errors.New(strings.Repeat("y", 2000))
 		probe := func(context.Context, string) (string, error) { return "", long }
 
@@ -449,7 +451,7 @@ func TestRun_HostErrorsRunNoScript(t *testing.T) {
 		let ran = 0;
 		for (const key of ["value", "message", "name", "stack"]) {
 			Object.defineProperty(GoError.prototype, key, {
-				configurable: true, get() { return "old"; }, set() { ran++; probe({}).catch(() => {}); },
+				configurable: true, get() { ran++; return "old"; }, set() { ran++; probe({}).catch(() => {}); },
 			});
 		}
 	`

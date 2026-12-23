@@ -47,22 +47,20 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	deadline, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	reply, err := r.runWorker(deadline, code, timeout)
+	cause := sandbox.ErrScript
+	if reply.kind == limited || errors.Is(err, sandbox.ErrInnerCallLimit) {
+		cause = sandbox.ErrInnerCallLimit
+	}
 	switch {
 	case errors.Is(deadline.Err(), context.DeadlineExceeded):
-		cause := sandbox.ErrScript
-		if reply.kind == limited {
-			cause = sandbox.ErrInnerCallLimit
-		}
 		text := fmt.Sprintf("[execution timed out after %s]", timeout)
 		return text, fmt.Errorf("%w: %w", cause, context.DeadlineExceeded)
 	case ctx.Err() != nil:
-		return "[execution cancelled]", sandbox.ErrScript
+		return "[execution cancelled]", cause
 	case err != nil:
-		return workerFailure, sandbox.ErrScript
-	case reply.kind == limited:
-		return reply.text, sandbox.ErrInnerCallLimit
-	case reply.kind == failed:
-		return reply.text, sandbox.ErrScript
+		return workerFailure, cause
+	case reply.kind == limited || reply.kind == failed:
+		return reply.text, cause
 	default:
 		return reply.text, nil
 	}
@@ -118,7 +116,13 @@ func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
 		if f.id == 0 && (f.kind == complete || f.kind == failed || f.kind == limited) {
 			return f, nil
 		}
-		if f.kind != call || f.id != id || id > sandbox.MaxInnerCalls || !s.dispatch(f) {
+		if f.kind != call || f.id != id {
+			return frame{}, errProtocol
+		}
+		if id > sandbox.MaxInnerCalls {
+			return frame{}, sandbox.ErrInnerCallLimit
+		}
+		if !s.dispatch(f) {
 			return frame{}, errProtocol
 		}
 	}

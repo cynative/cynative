@@ -353,7 +353,7 @@ func TestRunner_ParentCallLimit(t *testing.T) {
 		worker  string
 	}{
 		{name: "at limit", calls: 256, want: "done"},
-		{name: "one over", calls: 257, want: workerFailure, wantErr: sandbox.ErrScript, worker: "reply 257: "},
+		{name: "one over", calls: 257, want: workerFailure, wantErr: sandbox.ErrInnerCallLimit, worker: "reply 257: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -461,10 +461,14 @@ func TestRunner_FinalFrame(t *testing.T) {
 		},
 		{
 			name: "limited then cancelled", final: frame{kind: limited, text: "out"}, wait: hangs, cancel: true,
-			want: "[execution cancelled]", is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+			want: "[execution cancelled]", is: []error{sandbox.ErrInnerCallLimit}, isNot: context.DeadlineExceeded,
 		},
 		{
 			name: "limited then crash", final: frame{kind: limited, text: "out"}, wait: crashes,
+			want: workerFailure, is: []error{sandbox.ErrInnerCallLimit},
+		},
+		{
+			name: "failed then crash", final: frame{kind: failed, text: "out"}, wait: crashes,
 			want: workerFailure, is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
 		},
 	} {
