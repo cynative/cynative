@@ -138,7 +138,8 @@ func TestInvoke_CancelledOutcome(t *testing.T) {
 		reply, outcome, err := toolcall.Invoke(ctx, toolcall.Invocation{
 			Name: "http_request", Args: "{}", Delegated: true,
 			Sink: sinkFunc(func(rec audit.Record) error { records = append(records, rec); return nil }),
-			Tool: testTool(func(context.Context, string) (string, error) {
+			Tool: testTool(func(ctx context.Context, _ string) (string, error) {
+				audit.MarkScriptCallLimit(ctx)
 				cancel()
 
 				return "partial", nil
@@ -150,7 +151,8 @@ func TestInvoke_CancelledOutcome(t *testing.T) {
 			},
 		})
 		if reply != "" || !errors.Is(err, context.Canceled) || outcome.Outcome != "cancelled" ||
-			len(records) != 2 || records[1].Outcome != "cancelled" || records[1].Result != "partial" {
+			len(records) != 2 || records[1].Outcome != "cancelled" || records[1].Result != "partial" ||
+			!records[1].Facts.ScriptCallLimit {
 			t.Fatalf("reply = %q, outcome = %+v, error = %v, records = %+v", reply, outcome, err, records)
 		}
 	})

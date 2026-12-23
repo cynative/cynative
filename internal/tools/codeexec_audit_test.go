@@ -465,3 +465,42 @@ func TestCodeExec_ScriptError_AfterInnerFailure_CountsOnce(t *testing.T) {
 		t.Errorf("an uncaught inner failure + script error must count once, got %d", fail.Count())
 	}
 }
+
+func TestCodeExec_CallLimitKeepsAuditFailure(t *testing.T) {
+	t.Parallel()
+
+	// The nested call is attempt 257, so the limit is reached before call 256 starts.
+	const args = `{"code":"for (let i = 0; i < 255; i++) await http_request({});` +
+		`await http_request({get x() { http_request({}).catch(() => {}); return 1; }}).catch(() => {});"}`
+
+	run := func(t *testing.T, sink audit.Sink) (string, audit.ResultFacts, error) {
+		t.Helper()
+		tool, err := tools.NewCodeExecutionToolWithSink(
+			[]schema.InvokableTool{echoTool{err: nil}}, io.Discard, 4, sink)
+		if err != nil {
+			t.Fatalf("build code tool: %v", err)
+		}
+		ctx, facts := audit.WithResult(t.Context())
+		ctx = audit.WithScope(ctx, audit.Scope{SessionID: "S", RunID: "R", Depth: 0})
+		out, err := tool.Run(ctx, args)
+
+		return out, facts.Facts(), err
+	}
+
+	t.Run("sink works", func(t *testing.T) {
+		t.Parallel()
+		out, facts, err := run(t, &refSink{})
+		if err != nil || !facts.ScriptCallLimit {
+			t.Fatalf("out %q, limit=%v, err=%v", out, facts.ScriptCallLimit, err)
+		}
+	})
+
+	t.Run("sink fails on the 256th result record", func(t *testing.T) {
+		t.Parallel()
+		sink := &refSink{failAt: 512}
+		out, _, err := run(t, sink)
+		if len(sink.recs) != 512 || !errors.Is(err, audit.ErrLog) || out != "" {
+			t.Fatalf("%d records, out %q, err=%v", len(sink.recs), out, err)
+		}
+	})
+}

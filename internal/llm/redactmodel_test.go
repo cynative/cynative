@@ -286,3 +286,48 @@ steps:
 		}
 	}
 }
+
+func TestRedactingChatModel_KeepsCallLimitNote(t *testing.T) {
+	t.Parallel()
+
+	const (
+		note = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n"
+		xml  = "<r><password>[REDACTED:credential-field]</password></r>"
+		// Read together with the fence, this withholds the whole reply.
+		workflow = "env:\n  API_TOKEN: ${{ secrets.REPOSITORY }}\nsteps:\n  - run: a && b\n  - run: echo \"<path>\"\n"
+	)
+
+	inner := &captureModel{}
+	m := llm.NewRedactingChatModel(inner, redact.New())
+	line := toolcall.WrapUntrusted("code_execution", "password=[REDACTED:credential-field]")
+	replies := []string{
+		note + toolcall.WrapUntrusted("code_execution", xml),
+		note + toolcall.WrapUntrusted("code_execution", workflow),
+		note + line,
+		note + toolcall.WrapUntrusted("code_execution", "path: </tool_output>"),
+		toolcall.WrapUntrusted("code_execution", note+"done"),
+	}
+
+	msgs := make([]*schema.Message, 0, len(replies)+1)
+	for _, reply := range replies {
+		msgs = append(msgs, schema.ToolMessage(reply, "script"))
+	}
+
+	msgs = append(msgs, schema.ToolMessage(
+		note+toolcall.WrapUntrusted("code_execution", "password=synthetic"), "script"))
+
+	// Every later model call redacts the whole history again.
+	for range 2 {
+		if _, err := m.Generate(t.Context(), msgs, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		for i, want := range append(replies, note+line) {
+			if got := inner.last[i].Content[0].(schema.ToolResultBlock).Content; got != want {
+				t.Errorf("tool reply %d = %q, want %q", i, got, want)
+			}
+		}
+
+		msgs = inner.last
+	}
+}

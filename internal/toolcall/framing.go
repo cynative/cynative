@@ -51,3 +51,19 @@ func RedactMessage(text string, redact func(string) string) string {
 	}
 	return redact(text)
 }
+
+// callLimitNote is host text placed before the fence when a script went over
+// its tool call limit. A script can print the same words, but only inside the
+// fence.
+const callLimitNote = "[error] script reached its tool call limit. " +
+	"Later calls were refused, so results may be incomplete.\n"
+
+// RedactToolReply is RedactMessage for a tool reply. It keeps the call limit
+// note out of the document parser when a host fence follows it.
+func RedactToolReply(text string, redact func(string) string) string {
+	if fence, ok := strings.CutPrefix(text, callLimitNote); ok && toolFence.MatchString(fence) {
+		return callLimitNote + RedactMessage(fence, redact)
+	}
+
+	return RedactMessage(text, redact)
+}

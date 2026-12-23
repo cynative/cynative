@@ -98,6 +98,7 @@ func TestSystemPrompt_DiscoverAndActGuidance(t *testing.T) {
 
 	for _, want := range []string{
 		"Discover and act in the SAME script",
+		"the call limit in the code_execution description",
 		"never re-fetch data you already have",
 	} {
 		if !strings.Contains(p, want) {

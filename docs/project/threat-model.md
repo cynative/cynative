@@ -53,6 +53,10 @@ credentials the operator supplies.
   process; scripts run in the JS sandbox.
 - **Sandbox resource use** - each run reserves a pending entry before reading
   a tool argument, up to the larger of 64 or the configured tool concurrency.
+  Each script gets 256 tool call attempts. Failed and refused attempts count,
+  and later ones are refused before their arguments are read.
+  Errors for refused calls, failed tools and failed parsing are built without
+  assigning through a prototype the script controls.
   Conversion refuses reentry and visits up to 4,096 nodes or enumerated
   candidates at depth up to 32 for tool arguments and console values. Tool
   argument JSON is limited to 64 KiB. JMESPath queries allow 64 KiB of text

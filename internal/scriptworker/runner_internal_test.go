@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -304,4 +306,248 @@ func TestClient_ProtocolErrors(t *testing.T) {
 		t.Fatalf("cancelled call: %v", err)
 	}
 	c.listen(bytes.NewReader(encoded(t, frame{kind: resolve, id: 99})))
+}
+
+// countingWorker makes calls one at a time and requires a good reply to each.
+func countingWorker(calls uint32, exited chan<- error) func(context.Context) (*process, error) {
+	return func(ctx context.Context) (*process, error) {
+		childIn, parentOut := io.Pipe()
+		parentIn, childOut := io.Pipe()
+		finished := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { _ = parentOut.Close(); _ = parentIn.Close() })
+		go func() {
+			defer close(finished)
+			defer func() { _ = childOut.Close(); _ = childIn.Close() }()
+			exited <- sendCalls(childIn, childOut, calls)
+		}()
+		return &process{in: parentOut, out: parentIn, wait: func() error { defer stop(); <-finished; return nil }}, nil
+	}
+}
+
+func sendCalls(in io.Reader, out io.Writer, calls uint32) error {
+	if f, err := readFrame(in, maxSetupBytes); err != nil || f.kind != start {
+		return fmt.Errorf("start frame %+v: %w", f, err)
+	}
+	for id := uint32(1); id <= calls; id++ {
+		if err := writeFrame(out, frame{kind: call, id: id, text: "probe\x00{}"}); err != nil {
+			return fmt.Errorf("call %d: %w", id, err)
+		}
+		f, err := readFrame(in, maxResponseBytes)
+		if err != nil {
+			return fmt.Errorf("reply %d: %w", id, err)
+		}
+		if f.kind != resolve || f.id != id || f.text == "" {
+			return fmt.Errorf("reply %d: got %+v", id, f)
+		}
+	}
+	return writeFrame(out, frame{kind: complete, text: "done"})
+}
+
+func TestRunner_ParentCallLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		calls   uint32
+		want    string
+		wantErr error
+		worker  string
+	}{
+		{name: "at limit", calls: 256, want: "done"},
+		{name: "one over", calls: 257, want: workerFailure, wantErr: sandbox.ErrInnerCallLimit, worker: "reply 257: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var host atomic.Int32
+			r := New(map[string]sandbox.ToolFunc{"probe": func(context.Context, string) (string, error) {
+				host.Add(1)
+				return "{}", nil
+			}}, 1, unchanged)
+			exited := make(chan error, 1)
+			r.launch = countingWorker(tc.calls, exited)
+			got, err := r.Run(t.Context(), "unused", 30*time.Second)
+			worker := <-exited
+			if got != tc.want || !errors.Is(err, tc.wantErr) || host.Load() != 256 {
+				t.Errorf("reply %q, err=%v, host calls=%d", got, err, host.Load())
+			}
+			if (worker == nil) != (tc.worker == "") ||
+				worker != nil && !strings.HasPrefix(worker.Error(), tc.worker) {
+				t.Errorf("worker ended with %v, want %q", worker, tc.worker)
+			}
+		})
+	}
+}
+
+func TestRunner_CallLimit(t *testing.T) {
+	t.Parallel()
+	var host atomic.Int32
+	r := New(map[string]sandbox.ToolFunc{"probe": func(context.Context, string) (string, error) {
+		host.Add(1)
+		return "{}", nil
+	}}, 4, unchanged)
+	r.launch = pipeWorker
+	got, err := r.Run(t.Context(), `
+		let refused = 0;
+		await mapConcurrent(Array.from({length: 300}), async () => {
+			try { await probe({}); } catch { refused++; }
+		});
+		console.log(refused);
+	`, 30*time.Second)
+	if got != "44\n" || !errors.Is(err, sandbox.ErrInnerCallLimit) || host.Load() != 256 {
+		t.Fatalf("reply %q, err=%v, host calls=%d", got, err, host.Load())
+	}
+
+	// Attempts refused in the worker count but send no frame, so the parent
+	// cannot work out from the frames that the script passed the limit.
+	host.Store(0)
+	got, err = r.Run(t.Context(), `
+		for (let i = 0; i < 257; i++) await probe({ get x() { throw 1; } }).catch(() => {});
+		console.log("done");
+	`, 30*time.Second)
+	if got != "done\n" || !errors.Is(err, sandbox.ErrInnerCallLimit) || host.Load() != 0 {
+		t.Fatalf("no dispatch: reply %q, err=%v, host calls=%d", got, err, host.Load())
+	}
+}
+
+// finalWorker sends one final frame and exits, or holds until the run ends.
+func finalWorker(final frame, wait func(context.Context) error) func(context.Context) (*process, error) {
+	return func(ctx context.Context) (*process, error) {
+		var out bytes.Buffer
+		if err := writeFrame(&out, final); err != nil {
+			return nil, err
+		}
+		return &process{in: nopWriteCloser{io.Discard}, out: &out, wait: func() error { return wait(ctx) }}, nil
+	}
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+func TestRunner_FinalFrame(t *testing.T) {
+	t.Parallel()
+	const timedOut = "[execution timed out after 50ms]"
+	exits := func(context.Context) error { return nil }
+	hangs := func(ctx context.Context) error { <-ctx.Done(); return nil }
+	crashes := func(context.Context) error { return errors.New("exit status 2") }
+	for _, tc := range []struct {
+		name   string
+		final  frame
+		wait   func(context.Context) error
+		cancel bool
+		want   string
+		is     []error
+		isNot  error
+	}{
+		{name: "complete", final: frame{kind: complete, text: "out"}, wait: exits, want: "out", isNot: sandbox.ErrScript},
+		{
+			name: "failed", final: frame{kind: failed, text: "out"}, wait: exits, want: "out",
+			is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited", final: frame{kind: limited, text: "out"}, wait: exits, want: "out",
+			is: []error{sandbox.ErrInnerCallLimit}, isNot: context.DeadlineExceeded,
+		},
+		{
+			name: "limited with a call id", final: frame{kind: limited, id: 1, text: "out"}, wait: exits,
+			want: workerFailure, is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then deadline", final: frame{kind: limited, text: "out"}, wait: hangs, want: timedOut,
+			is: []error{sandbox.ErrScript, context.DeadlineExceeded, sandbox.ErrInnerCallLimit},
+		},
+		{
+			name: "failed then deadline", final: frame{kind: failed, text: "out"}, wait: hangs, want: timedOut,
+			is: []error{sandbox.ErrScript, context.DeadlineExceeded}, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then cancelled", final: frame{kind: limited, text: "out"}, wait: hangs, cancel: true,
+			want: "[execution cancelled]", is: []error{sandbox.ErrInnerCallLimit}, isNot: context.DeadlineExceeded,
+		},
+		{
+			name: "limited then crash", final: frame{kind: limited, text: "out"}, wait: crashes,
+			want: workerFailure, is: []error{sandbox.ErrInnerCallLimit},
+		},
+		{
+			name: "failed then crash", final: frame{kind: failed, text: "out"}, wait: crashes,
+			want: workerFailure, is: []error{sandbox.ErrScript}, isNot: sandbox.ErrInnerCallLimit,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			timeout := 30 * time.Second
+			if tc.want == timedOut {
+				timeout = 50 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := New(nil, 1, unchanged)
+			r.launch = finalWorker(tc.final, func(ctx context.Context) error {
+				if tc.cancel {
+					cancel()
+				}
+				return tc.wait(ctx)
+			})
+			got, err := r.Run(ctx, "unused", timeout)
+			if got != tc.want {
+				t.Errorf("reply %q, want %q", got, tc.want)
+			}
+			assertErrorIs(t, err, tc.is, tc.isNot)
+		})
+	}
+}
+
+// assertErrorIs checks that err matches every error in is and not isNot. An
+// empty is means no error.
+func assertErrorIs(t *testing.T, err error, is []error, isNot error) {
+	t.Helper()
+	if len(is) == 0 && err != nil {
+		t.Errorf("err=%v, want nil", err)
+	}
+	for _, target := range is {
+		if !errors.Is(err, target) {
+			t.Errorf("err=%v, want %v", err, target)
+		}
+	}
+	if isNot != nil && errors.Is(err, isNot) {
+		t.Errorf("err=%v, must not match %v", err, isNot)
+	}
+}
+
+func TestRunner_CallLimitPerRun(t *testing.T) {
+	t.Parallel()
+	type countKey struct{}
+	both := make(chan struct{})
+	var arrived atomic.Int32
+	r := New(map[string]sandbox.ToolFunc{"probe": func(ctx context.Context, _ string) (string, error) {
+		count, _ := ctx.Value(countKey{}).(*atomic.Int32)
+		if count.Add(1) == 1 {
+			if arrived.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return "{}", nil
+	}}, 4, unchanged)
+	r.launch = pipeWorker
+
+	var runs sync.WaitGroup
+	for range 2 {
+		runs.Go(func() {
+			var count atomic.Int32
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), countKey{}, &count), 30*time.Second)
+			defer cancel()
+			got, err := r.Run(ctx, `
+				for (let i = 0; i < 256; i++) await probe({});
+				console.log("done");
+			`, 30*time.Second)
+			if got != "done\n" || err != nil || count.Load() != 256 {
+				t.Errorf("reply %q, err=%v, host calls=%d", got, err, count.Load())
+			}
+		})
+	}
+	runs.Wait()
 }

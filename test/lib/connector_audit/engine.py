@@ -732,6 +732,10 @@ def _check_mcp_operations(result):
         insecure("MCP audit result has invalid gate operations")
 
 
+# The reason and outcome pairs a script over its call limit can end with.
+_MCP_LIMITED = {("script_error", "error"), ("timeout", "error"), ("cancelled", "cancelled")}
+
+
 def _check_mcp_result(tool, rec):
     raw = rec.get("result")
     if not isinstance(raw, str):
@@ -753,9 +757,13 @@ def _check_mcp_result(tool, rec):
                 or not _mcp_integer(result.get("response_bytes")) or type(result.get("truncated")) is not bool):
             insecure("MCP audit result has invalid HTTP response fields")
     if tool == "code_execution":
-        allowed.update(("progress", "script_incomplete"))
-        if not _mcp_integer(result.get("progress")) or type(result.get("script_incomplete")) is not bool:
+        allowed.update(("progress", "script_incomplete", "script_call_limit"))
+        if (not _mcp_integer(result.get("progress")) or type(result.get("script_incomplete")) is not bool
+                or result.get("script_call_limit", True) is not True):
             insecure("MCP audit result has invalid script fields")
+        if "script_call_limit" in result and not (
+                result["script_incomplete"] and (reason, rec.get("outcome")) in _MCP_LIMITED):
+            insecure("MCP audit result has a call limit with the wrong outcome")
     if set(result) - allowed:
         insecure("MCP audit result has unexpected fields")
     if rec.get("route") not in (None, "", "direct", "proxy"):
@@ -2261,6 +2269,21 @@ def _mcp_audit_selftest() -> None:
     cases.append(("reference operations", replacing(public, 1, dict(public[1], result=unexpected)), 4))
     invalid_script = '{"reason":"ok","progress":false,"script_incomplete":false}'
     cases.append(("invalid script progress", replacing(script, 3, dict(script[3], result=invalid_script)), 4))
+    for limit, expected in ((True, 0), (False, 4), (1, 4), ("true", 4), (None, 4)):
+        value = json.dumps(dict(reason="script_error", progress=1, script_incomplete=True, script_call_limit=limit))
+        cases.append(("script call limit %r" % (limit,), replacing(
+            script, 3, dict(script[3], outcome="error", result=value)), expected))
+    stopped = {("script_error", "error"), ("timeout", "error"), ("cancelled", "cancelled")}
+    for reason in _MCP_REASONS:
+        for outcome in ("ok", "denied", "error", "cancelled"):
+            value = json.dumps(dict(reason=reason, progress=1, script_incomplete=True, script_call_limit=True))
+            cases.append(("call limit with %s and %s" % (reason, outcome), replacing(
+                script, 3, dict(script[3], outcome=outcome, result=value)), 0 if (reason, outcome) in stopped else 4))
+    value = json.dumps(dict(reason="script_error", progress=1, script_incomplete=False, script_call_limit=True))
+    cases.append(("call limit on a finished script", replacing(
+        script, 3, dict(script[3], outcome="error", result=value)), 4))
+    limited_request = json.dumps(dict(json.loads(http_result), script_call_limit=True))
+    cases.append(("call limit on a request", replacing(script, 2, dict(script[2], result=limited_request)), 4))
     cases.append(("valid host and path limit", script[:1] + _lk_with(
         script[1:3], arguments=dict(request_args, path="x" * 512, path_truncated=True)) + script[3:], 0))
     for reason in _MCP_REASONS:

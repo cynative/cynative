@@ -52,7 +52,10 @@ func (s *Sandbox) loop() error {
 	return nil
 }
 
-var errPendingTools = errors.New("sandbox: too many pending tool calls")
+var (
+	errPendingTools = errors.New("sandbox: too many pending tool calls")
+	errCallLimit    = fmt.Errorf("sandbox: script reached its limit of %d tool calls", MaxInnerCalls)
+)
 
 // toolFunc adapts a ToolFunc into an async sobek function returning a Promise.
 // It reserves and converts on the VM goroutine. Only admitted, converted
@@ -86,9 +89,15 @@ func (s *Sandbox) toolFunc(name string, fn ToolFunc) func(sobek.FunctionCall) so
 	}
 }
 
-// reserveTool holds one pending entry from before conversion until settlement.
+// reserveTool counts the attempt, then holds one pending entry from before
+// conversion until settlement. The count comes first and is never refunded, so
+// refused and failed calls use the allowance too.
 func (s *Sandbox) reserveTool() error {
+	s.calls++
+
 	switch {
+	case s.calls > MaxInnerCalls:
+		return errCallLimit
 	case s.converting:
 		return errConversionReentry
 	case s.inFlight >= s.pendingLimit:
@@ -103,7 +112,7 @@ func (s *Sandbox) reserveTool() error {
 func (s *Sandbox) rejectAdmission(reject func(any) error, err error) {
 	//nolint:errorlint // These are direct sentinels or an interrupt. Unwrapping a VM error can execute script code.
 	switch err {
-	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools:
+	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools, errCallLimit:
 		// The promise is still private and has no continuations to run.
 		_ = s.rejectHost(reject, err.Error())
 	default:
@@ -199,10 +208,25 @@ func (s *Sandbox) rejectHost(reject func(any) error, message string) error {
 	return reject(s.hostError(message))
 }
 
+// hostError builds an error whose message is shown when no script code catches it.
 func (s *Sandbox) hostError(message string) *sobek.Object {
-	obj := s.vm.NewGoError(sanitizedError{msg: message})
+	obj := s.newError(message)
 	// The captured WeakMap.set receives its private map and a native object key.
 	_, _ = s.setRejection(s.rejections, obj, s.vm.ToValue(message))
+	return obj
+}
+
+// newError builds a GoError without running script code. NewGoError assigns the
+// value property, which can run a setter the script put on a prototype, and
+// formatting its stack later reads the name, which can run a getter. Either one
+// could call a tool again each time.
+func (s *Sandbox) newError(message string) *sobek.Object {
+	// Defining data properties on a fresh ordinary object cannot fail.
+	obj := s.vm.CreateObject(s.goErrorPrototype)
+	_ = obj.DefineDataProperty("message", s.vm.ToValue(message),
+		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_FALSE)
+	_ = obj.DefineDataProperty("value", s.vm.ToValue(sanitizedError{msg: message}),
+		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_TRUE)
 	return obj
 }
 

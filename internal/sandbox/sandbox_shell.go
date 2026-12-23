@@ -51,7 +51,8 @@ func buildRuntime(s *Sandbox, funcs map[string]ToolFunc) error {
 }
 
 // installRejectionIdentity captures the native WeakMap constructor and methods
-// on a fresh runtime, before any registered tool or script can shadow them.
+// and the GoError prototype on a fresh runtime, before any registered tool or
+// script can shadow them.
 func (s *Sandbox) installRejectionIdentity() error {
 	constructor := s.vm.Get("WeakMap").ToObject(s.vm)
 	prototype := constructor.Get("prototype").ToObject(s.vm)
@@ -64,6 +65,7 @@ func (s *Sandbox) installRejectionIdentity() error {
 	s.weakMapConstructor = constructor
 	s.getRejection = get
 	s.setRejection = set
+	s.goErrorPrototype = s.vm.Get("GoError").ToObject(s.vm).Get("prototype").ToObject(s.vm)
 
 	return nil
 }

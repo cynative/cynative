@@ -3,6 +3,7 @@ package scriptworker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -57,10 +58,14 @@ func (c *client) run(ctx context.Context, spec setup, redact func(string, bool) 
 		return frame{kind: failed, text: "[error] cannot build sandbox"}
 	}
 	out, err := vm.Run(ctx, spec.Code, spec.Timeout)
-	if err != nil {
+	switch {
+	case errors.Is(err, sandbox.ErrInnerCallLimit):
+		return frame{kind: limited, text: out}
+	case err != nil:
 		return frame{kind: failed, text: out}
+	default:
+		return frame{kind: complete, text: out}
 	}
-	return frame{kind: complete, text: out}
 }
 
 func (c *client) listen(in io.Reader) {

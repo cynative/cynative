@@ -47,7 +47,9 @@ type ResultFacts struct {
 	Truncated        bool
 	Progress         int
 	ScriptIncomplete bool
-	operations       *operationSet
+	// ScriptCallLimit is set when the script went over its tool call limit.
+	ScriptCallLimit bool
+	operations      *operationSet
 }
 
 const (
@@ -160,6 +162,15 @@ func MarkReason(ctx context.Context, reason Reason) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.facts.Reason = reason
+	}
+}
+
+// MarkScriptCallLimit records that a script went over its tool call limit.
+func MarkScriptCallLimit(ctx context.Context) {
+	if r, ok := ctx.Value(resultKey).(*Result); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts.ScriptCallLimit = true
 	}
 }
 

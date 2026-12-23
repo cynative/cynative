@@ -26,6 +26,10 @@ import (
 // the caller record the failure (e.g. in an audit log) without parsing the text.
 var ErrScript = errors.New("sandbox: script execution failed")
 
+// ErrInnerCallLimit is the ErrScript of a script that attempted more than
+// MaxInnerCalls tool calls, whether or not it caught the refusals.
+var ErrInnerCallLimit = fmt.Errorf("%w: tool call limit reached", ErrScript)
+
 // ToolFunc is a host capability exposed to scripts as a JS function. It receives
 // the call's argument object encoded as a JSON string and returns a result
 // string. A returned error is surfaced to the script as a thrown JS exception.
@@ -74,20 +78,24 @@ type Sandbox struct {
 	// deadline until the script has reached a known point.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
-	// Capture the VM's WeakMap operations before scripts can replace them.
+	// Capture the VM's WeakMap operations and error prototype before scripts can
+	// replace them.
 	weakMapConstructor sobek.Value
 	getRejection       sobek.Callable
 	setRejection       sobek.Callable
+	goErrorPrototype   *sobek.Object
 
 	// Per-run state, owned by the loop goroutine (set under mu at the start of
 	// each Run). runCtx is the worker context, cancelled before done is closed.
 	// pending carries worker postbacks to the loop; inFlight counts outstanding
-	// calls; workers tracks their goroutines so they all leave before Run returns.
-	// rejections holds the weak association for errors created during this run.
+	// calls and calls counts every attempt, refused ones included; workers tracks
+	// their goroutines so they all leave before Run returns. rejections holds
+	// the weak association for errors created during this run.
 	runCtx          context.Context
 	pending         chan func() error
 	done            chan struct{}
 	inFlight        int
+	calls           int
 	workers         sync.WaitGroup
 	rejections      *sobek.Object
 	converting      bool
@@ -155,6 +163,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	s.pending = make(chan func() error)
 	s.done = make(chan struct{})
 	s.inFlight = 0
+	s.calls = 0
 	s.workers = sync.WaitGroup{}
 
 	var watch sync.WaitGroup
@@ -201,7 +210,12 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 		suffix = ctxSuffix(ctx, timeout)
 	}
 
-	out := strings.ToValidUTF8(s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false)), "�")
+	out := s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false))
+
+	if s.calls > MaxInnerCalls {
+		return out, ErrInnerCallLimit
+	}
+
 	if suffix != "" {
 		return out, ErrScript
 	}

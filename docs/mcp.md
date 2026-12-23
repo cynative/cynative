@@ -170,14 +170,17 @@ admitted call still gets a result audit record, subject to audit settlement.
 `code_execution` keeps the fenced text output and adds a summary in
 `result._meta["io.github.cynative/script"]` on every supported protocol
 version. A partial result also begins with a warning and both counts so
-clients that show only text can tell that some work failed.
+clients that show only text can tell that some work failed. When a script
+passes its tool call limit, one `[error]` line above the fence says so. The
+line can be missing if the script times out, is cancelled or its worker
+crashes.
 
 | `status` | `isError` | What happened |
 | --- | --- | --- |
 | `complete` | false or absent | The script finished without a recorded failure. |
 | `partial` | false or absent | The script finished with both successful and failed requests. |
 | `failed` | true | The call failed without recorded progress. |
-| `incomplete` | true | The script stopped early, including a throw or timeout, even if some requests succeeded. |
+| `incomplete` | true | The script stopped early, including a throw or timeout, or it finished after a call was refused by the 256-call limit. Some requests may have succeeded. |
 
 `progress` counts HTTP responses below 400. `failures` counts failed requests,
 including denials and HTTP errors that the script handled. A script error
@@ -322,7 +325,7 @@ and the per-call bounds listed below.
 | Downstream work | 32 work units per second, burst of 64, and 16 detached worker slots per process. A round trip, extra connection acquisition, or eligible opaque credential invocation costs a unit. A send inside an opaque invocation has its own unit when routed through Cynative. SDK cache hits can avoid work. A worker keeps its detached slot until the worker exits. |
 | `http_request` | 20-second default timeout, range 1 to 60 seconds. Response body limit defaults to 32 KiB and can be up to 10 MiB. |
 | Script worker | The Go memory target is 192 MiB. Linux and macOS limit additional address space to 384 MiB and check peak resident memory against 384 MiB every 5 ms. A process can briefly exceed a sampled limit. Windows limits committed memory to 384 MiB for both the worker process and its private job. The MCP server terminates the job on a memory-limit notification. |
-| `code_execution` | 120-second default timeout, range 1 to 600 seconds. The configured `sandbox_max_concurrency` defaults to 16, range 1 to 64. Pending calls are capped at the greater of 64 and that setting. Argument conversion permits 4,096 nodes or enumerated candidates, depth 32, and 64 KiB per argument. Console capture and host diagnostics each have a 32 KiB budget plus a truncation marker. Final redaction can change the reply size. Dates use ISO strings, sets and typed arrays become arrays and maps become arrays of key-value pairs. JMESPath accepts a 64 KiB expression and 10 MiB of JSON data with up to 65,536 nodes at depth 32. |
+| `code_execution` | 120-second default timeout, range 1 to 600 seconds. The configured `sandbox_max_concurrency` defaults to 16, range 1 to 64. Pending calls are capped at the greater of 64 and that setting. Each script gets 256 tool call attempts. Failed and refused attempts count, and later ones are refused. Argument conversion permits 4,096 nodes or enumerated candidates, depth 32, and 64 KiB per argument. Console capture and host diagnostics each have a 32 KiB budget plus a truncation marker. Final redaction can change the reply size. Dates use ISO strings, sets and typed arrays become arrays and maps become arrays of key-value pairs. JMESPath accepts a 64 KiB expression and 10 MiB of JSON data with up to 65,536 nodes at depth 32. |
 | Signed downloads | At most 8 exact URLs per outer call, each at most 4,096 bytes. |
 | AWS refresh | Each HTTP request has a 20-second timeout. A caller waits up to 10 seconds for credential retrieval. Fast IMDS uses a 250 ms dial timeout, a 500 ms header timeout, and a 1-second HTTP timeout. |
 | Google ADC | 1 MiB credential file cap. Metadata probe timeout 500 ms, per-request timeout 2 seconds, body cap 64 KiB, refresh deadline 5 seconds, and 30-second early token refresh. The file-backed refresh HTTP client uses 15 seconds for headers and 30 seconds overall. |
@@ -376,9 +379,17 @@ Each result is a compact JSON object inside the audit record's `result` string.
 It carries a reason code and, when there is an HTTP response, the status,
 bounded response body byte count before rendering, and truncation flag. HTTP
 results carry the egress route when selected. A script result carries its
-progress count and whether the script ended before completion. The reason
-codes are `ok`, `gate_denied`, `refused`, `http_error`, `transport_error`,
-`cancelled`, `timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
+progress count and `script_incomplete`, which is true when the run failed or the
+script passed its tool call limit. A worker that could not start counts as a
+failed run. The field is false for a call refused or stopped before the server
+tried to run the script. If the script passed the limit, the result also carries
+`"script_call_limit":true`. The script worker counts every attempt and reports
+this, so a worker that times out, is cancelled or crashes before it
+reports can lose the field, and a compromised worker can forge or omit it. The
+server keeps its own count of the calls that reach it. It refuses any past the
+limit, stops the worker and sets the field itself. The reason codes are `ok`,
+`gate_denied`, `refused`, `http_error`, `transport_error`, `cancelled`,
+`timeout`, `script_error`, `script_incomplete`, `audit_error`, and `error`.
 
 The MCP audit and stderr omit URL queries, fragments, and userinfo, request
 bodies, header values and caller-supplied header names, script source,

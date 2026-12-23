@@ -167,6 +167,9 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	if ferr := fatal.Err(); ferr != nil {
 		return "", ferr
 	}
+	if errors.Is(err, sandbox.ErrInnerCallLimit) {
+		audit.MarkScriptCallLimit(ctx)
+	}
 	if err != nil {
 		audit.MarkScriptIncomplete(ctx)
 		// A script failure (syntax/runtime/timeout/rejection) is signaled as
@@ -350,6 +353,8 @@ func codeDescription(preamble string, descs []*schema.ToolInfo, marshal func(any
 	var b strings.Builder
 
 	b.WriteString(preamble)
+	fmt.Fprintf(&b, codeCallLimit, sandbox.MaxInnerCalls)
+	b.WriteString(codeFunctions)
 
 	for _, d := range descs {
 		fmt.Fprintf(
@@ -368,7 +373,7 @@ func codeDescription(preamble string, descs []*schema.ToolInfo, marshal func(any
 // Output, redirect and state rules differ between the CLI and MCP.
 const (
 	codeExecPreamble = "Run JavaScript in a sandbox — the only way to execute code here. " + codeUsage +
-		"Only what you console.log(...) is returned. Log whole values or parsed fields, never substrings cut from JSON text. " +
+		"Only what you console.log(...) is returned, plus any error diagnostics. Log whole values or parsed fields, never substrings cut from JSON text. " +
 		"A tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 		codeRuntime +
 		"Redirects are not followed; a 3xx resolves normally. " +
@@ -377,13 +382,13 @@ const (
 		"with the same auth_provider, later in the same turn while it is among the 64 newest.\n" +
 		codeHelpers +
 		"- State persists across code_execution calls ONLY via globalThis.x = …; top-level let/const/var/function " +
-		"are scoped to a single call.\n\n" + codeFunctions
+		"are scoped to a single call.\n"
 	mcpCodePreamble = "Run JavaScript in a sandbox — the way to execute code within Cynative. " + codeUsage +
-		"Only what you console.log(...) is returned; a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
+		"Only what you console.log(...) is returned, plus any error diagnostics; a tool result that is JSON arrives as an object, otherwise a string.\n\n" +
 		codeRuntime + "Redirects are not followed. " + mcpLocationRule + "\n" +
 		codeHelpers +
 		"- Each call starts in a fresh sandbox. Client approval of a script covers every inner request.\n" +
-		"- " + mcpCredentialRule + " " + mcpUntrustedRule + "\n\n" + codeFunctions
+		"- " + mcpCredentialRule + " " + mcpUntrustedRule + "\n"
 )
 
 const codeUsage = "Use it to (1) compute and " +
@@ -416,5 +421,10 @@ const codeHelpers = "- xml.parse(str) → object (SYNC; throws on bad input). Le
 	"- mapConcurrent(items, fn, limit) → Promise of results in input order (ASYNC; await it). Runs " +
 	"fn(item, index) with at most limit concurrent calls (omit limit for the host cap); stops launching after " +
 	"the first failure and rethrows. Prefer it for fanning out over many resources.\n"
+
+const codeCallLimit = "- One script gets %d tool call attempts. Failed and refused attempts count. " +
+	"Later calls are refused and the script is reported as incomplete. Catch failures inside each " +
+	"mapConcurrent callback, or one failure loses the whole result array. Split larger jobs across scripts " +
+	"and print what remains.\n\n"
 
 const codeFunctions = "Available functions (call as JS functions; each takes one arguments object and returns a Promise):\n"
