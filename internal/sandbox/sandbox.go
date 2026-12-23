@@ -74,20 +74,24 @@ type Sandbox struct {
 	// deadline until the script has reached a known point.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
-	// Capture the VM's WeakMap operations before scripts can replace them.
+	// Capture the VM's WeakMap operations and error prototype before scripts can
+	// replace them.
 	weakMapConstructor sobek.Value
 	getRejection       sobek.Callable
 	setRejection       sobek.Callable
+	goErrorPrototype   *sobek.Object
 
 	// Per-run state, owned by the loop goroutine (set under mu at the start of
 	// each Run). runCtx is the worker context, cancelled before done is closed.
 	// pending carries worker postbacks to the loop; inFlight counts outstanding
-	// calls; workers tracks their goroutines so they all leave before Run returns.
-	// rejections holds the weak association for errors created during this run.
+	// calls and calls counts every attempt, refused ones included; workers tracks
+	// their goroutines so they all leave before Run returns. rejections holds
+	// the weak association for errors created during this run.
 	runCtx          context.Context
 	pending         chan func() error
 	done            chan struct{}
 	inFlight        int
+	calls           int
 	workers         sync.WaitGroup
 	rejections      *sobek.Object
 	converting      bool
@@ -155,6 +159,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	s.pending = make(chan func() error)
 	s.done = make(chan struct{})
 	s.inFlight = 0
+	s.calls = 0
 	s.workers = sync.WaitGroup{}
 
 	var watch sync.WaitGroup
@@ -199,6 +204,11 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 
 	if runCtx.Err() != nil {
 		suffix = ctxSuffix(ctx, timeout)
+	}
+
+	// The note goes first so that clipping a long diagnostic cannot drop it.
+	if s.calls > MaxInnerCalls {
+		suffix = callLimitNote() + suffix
 	}
 
 	out := strings.ToValidUTF8(s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false)), "�")

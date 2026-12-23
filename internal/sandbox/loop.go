@@ -52,7 +52,18 @@ func (s *Sandbox) loop() error {
 	return nil
 }
 
-var errPendingTools = errors.New("sandbox: too many pending tool calls")
+var (
+	errPendingTools = errors.New("sandbox: too many pending tool calls")
+	errCallLimit    = fmt.Errorf("sandbox: script reached its limit of %d tool calls", MaxInnerCalls)
+)
+
+// callLimitNote tells the caller that a run went over the limit, even when the
+// script caught every refusal.
+func callLimitNote() string {
+	return fmt.Sprintf("\n[error] script reached its limit of %d tool calls. "+
+		"Later calls were refused, so results may be incomplete. "+
+		"Continue with the unfinished items in another script.", MaxInnerCalls)
+}
 
 // toolFunc adapts a ToolFunc into an async sobek function returning a Promise.
 // It reserves and converts on the VM goroutine. Only admitted, converted
@@ -86,9 +97,15 @@ func (s *Sandbox) toolFunc(name string, fn ToolFunc) func(sobek.FunctionCall) so
 	}
 }
 
-// reserveTool holds one pending entry from before conversion until settlement.
+// reserveTool counts the attempt, then holds one pending entry from before
+// conversion until settlement. The count comes first and is never refunded, so
+// refused and failed calls use the allowance too.
 func (s *Sandbox) reserveTool() error {
+	s.calls++
+
 	switch {
+	case s.calls > MaxInnerCalls:
+		return errCallLimit
 	case s.converting:
 		return errConversionReentry
 	case s.inFlight >= s.pendingLimit:
@@ -106,9 +123,28 @@ func (s *Sandbox) rejectAdmission(reject func(any) error, err error) {
 	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools:
 		// The promise is still private and has no continuations to run.
 		_ = s.rejectHost(reject, err.Error())
+	case errCallLimit:
+		_ = reject(s.callLimitError())
 	default:
 		panic(err) // Preserve an interrupt raised during argument conversion.
 	}
+}
+
+// callLimitError builds the refusal without running script code. NewGoError
+// assigns properties, which can run a setter the script put on the prototype,
+// and that setter could call the tool again without end.
+func (s *Sandbox) callLimitError() *sobek.Object {
+	message := errCallLimit.Error()
+	msg := s.vm.ToValue(message)
+
+	// Defining data properties on a fresh ordinary object cannot fail.
+	obj := s.vm.CreateObject(s.goErrorPrototype)
+	_ = obj.DefineDataProperty("message", msg, sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_FALSE)
+	_ = obj.DefineDataProperty("value", s.vm.ToValue(sanitizedError{msg: message}),
+		sobek.FLAG_TRUE, sobek.FLAG_TRUE, sobek.FLAG_TRUE)
+	_, _ = s.setRejection(s.rejections, obj, msg)
+
+	return obj
 }
 
 // runWorker runs the blocking ToolFunc off the loop goroutine, then posts a
