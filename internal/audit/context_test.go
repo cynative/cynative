@@ -255,8 +255,16 @@ func TestResultFacts(t *testing.T) {
 	if got := parent.Facts(); got != (audit.ResultFacts{Reason: audit.ReasonScriptError}) {
 		t.Fatalf("parent facts = %+v", got)
 	}
+	audit.MarkScriptCallLimit(ctx)
+	if got := parent.Facts(); !got.ScriptCallLimit || got.Reason != audit.ReasonScriptError {
+		t.Fatalf("parent facts after the call limit = %+v", got)
+	}
+	if result.Facts().ScriptCallLimit {
+		t.Fatal("the call limit reached a child result")
+	}
 	audit.MarkHTTP(t.Context(), 200, 0, false)
 	audit.MarkReason(t.Context(), audit.ReasonOK)
+	audit.MarkScriptCallLimit(t.Context())
 }
 
 func TestOperationRecorderIsolation(t *testing.T) {

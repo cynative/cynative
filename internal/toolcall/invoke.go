@@ -86,7 +86,7 @@ func Invoke(ctx context.Context, in Invocation) (string, Outcome, error) {
 		return "", outcome, stop
 	}
 
-	return in.reply(outcome.Result, unfenced), outcome, nil
+	return in.reply(outcome, unfenced), outcome, nil
 }
 
 func (in Invocation) runAdmitted(ctx context.Context) (Outcome, bool, error) {
@@ -246,13 +246,18 @@ func (in Invocation) log(rec audit.Record) error {
 	return in.Sink.Log(rec)
 }
 
-func (in Invocation) reply(result string, unfenced bool) string {
+func (in Invocation) reply(outcome Outcome, unfenced bool) string {
+	result := outcome.Result
 	if unfenced {
 		return result
 	}
 	if in.ReplySuffix != nil {
 		result += in.ReplySuffix()
 	}
+	reply := WrapUntrusted(in.Name, result)
+	if outcome.Facts.ScriptCallLimit {
+		return callLimitNote() + reply
+	}
 
-	return WrapUntrusted(in.Name, result)
+	return reply
 }

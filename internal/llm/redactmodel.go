@@ -83,7 +83,7 @@ func (m *RedactingChatModel) redactMessage(msg *schema.Message) *schema.Message 
 		case schema.ToolResultBlock:
 			blocks[i] = schema.ToolResultBlock{
 				ToolCallID: b.ToolCallID,
-				Content:    toolcall.RedactMessage(b.Content, m.redactor.Redact),
+				Content:    toolcall.RedactToolReply(b.Content, m.redactor.Redact),
 			}
 		case schema.ReasoningBlock:
 			// Backend replay state goes back to the backend that issued it, unchanged:

@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +15,6 @@ import (
 
 const (
 	callRefusal = "sandbox: script reached its limit of 256 tool calls"
-	callNote    = "\n[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-		"so results may be incomplete. Continue with the unfinished items in another script."
 	callPrelude = `
 		const msg = e => e.message;
 		const calls = async n => { for (let i = 0; i < n; i++) await probe({}); };
@@ -92,8 +91,8 @@ func TestRun_CallLimit(t *testing.T) {
 				let reads = 0;
 				const got = await probe({ get x() { reads++; return 1; } }).catch(msg);
 				console.log(got, reads);`,
-			want:     callRefusal + " 0\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     callRefusal + " 0\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 256,
 		},
 		{
@@ -103,8 +102,8 @@ func TestRun_CallLimit(t *testing.T) {
 					await Promise.all(Array.from({ length: 50 }, () => probe({}).catch(() => { refused++; })));
 				}
 				console.log(refused);`,
-			want:     "44\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "44\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 256,
 		},
 		{
@@ -113,16 +112,16 @@ func TestRun_CallLimit(t *testing.T) {
 				await mapConcurrent(Array.from({ length: 300 }, (_, i) => i),
 					() => probe({}).catch(() => { refused++; }));
 				console.log(refused);`,
-			want:     "44\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "44\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 256,
 		},
 		{
 			name: "mapConcurrent uncaught",
 			code: `console.log("before");
 				await mapConcurrent(Array.from({ length: 300 }, (_, i) => i), () => probe({}));`,
-			want:     "before\n" + callNote + "\n[error] " + callRefusal,
-			wantErr:  sandbox.ErrScript,
+			want:     "before\n" + "\n[error] " + callRefusal,
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 256,
 		},
 		{
@@ -142,8 +141,8 @@ func TestRun_CallLimit(t *testing.T) {
 				const first = await probe({ get x() { throw 1; } }).catch(msg);
 				const second = await probe({}).catch(msg);
 				console.log(first, second);`,
-			want:     "sandbox: value conversion failed " + callRefusal + "\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "sandbox: value conversion failed " + callRefusal + "\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 255,
 		},
 		{
@@ -152,8 +151,8 @@ func TestRun_CallLimit(t *testing.T) {
 				const first = await probe({ deny: true }).catch(msg);
 				const second = await probe({}).catch(msg);
 				console.log(first, second);`,
-			want:     "denied " + callRefusal + "\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "denied " + callRefusal + "\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 256,
 		},
 		{
@@ -166,8 +165,8 @@ func TestRun_CallLimit(t *testing.T) {
 					return 1;
 				} });
 				console.log(await nested, await over);`,
-			want:     "sandbox: conversion already in progress " + callRefusal + "\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "sandbox: conversion already in progress " + callRefusal + "\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 255,
 		},
 		{
@@ -179,8 +178,8 @@ func TestRun_CallLimit(t *testing.T) {
 				const over = probe({}).catch(msg);
 				await held;
 				console.log(await full, await over);`,
-			want:     "sandbox: too many pending tool calls " + callRefusal + "\n" + callNote,
-			wantErr:  sandbox.ErrScript,
+			want:     "sandbox: too many pending tool calls " + callRefusal + "\n",
+			wantErr:  sandbox.ErrInnerCallLimit,
 			wantHits: 255,
 		},
 	}
@@ -200,35 +199,7 @@ func TestRun_CallLimit(t *testing.T) {
 	}
 }
 
-func TestRun_CallLimitNoteSurvivesFullConsole(t *testing.T) {
-	t.Parallel()
-
-	probe := func(context.Context, string) (string, error) { return "ok", nil }
-
-	s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, identityRedact)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	out, err := s.Run(t.Context(), callPrelude+`
-		console.log("x".repeat(2000));
-		await calls(256);
-		await probe({}).catch(msg);
-	`, callTimeout)
-	if !errors.Is(err, sandbox.ErrScript) {
-		t.Errorf("Run error = %v, want ErrScript", err)
-	}
-
-	if !strings.HasSuffix(out, callNote) {
-		t.Errorf("output does not end with the note: %q", out)
-	}
-
-	if !strings.Contains(out, "... [output truncated at 512 bytes]") {
-		t.Errorf("output has no truncation marker: %q", out)
-	}
-}
-
-func TestRun_CallLimitNoteComesFirst(t *testing.T) {
+func TestRun_CallLimitKeepsStopReason(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -236,8 +207,8 @@ func TestRun_CallLimitNoteComesFirst(t *testing.T) {
 		cancelCaller bool
 		want         string
 	}{
-		{name: "timeout", want: callNote + "\n[execution timed out after 1m0s]"},
-		{name: "cancelled", cancelCaller: true, want: callNote + "\n[execution cancelled]"},
+		{name: "timeout", want: "\n[execution timed out after 1m0s]"},
+		{name: "cancelled", cancelCaller: true, want: "\n[execution cancelled]"},
 	}
 
 	for _, tt := range tests {
@@ -283,8 +254,8 @@ func TestRun_CallLimitNoteComesFirst(t *testing.T) {
 				end(refused);
 				while (true) { try { await probe({}); } catch (e) {} }
 			`, time.Minute)
-			if !errors.Is(err, sandbox.ErrScript) {
-				t.Errorf("Run error = %v, want ErrScript", err)
+			if !errors.Is(err, sandbox.ErrInnerCallLimit) {
+				t.Errorf("Run error = %v, want ErrInnerCallLimit", err)
 			}
 
 			if out != tt.want {
@@ -300,74 +271,70 @@ func TestRun_CallLimitNoteComesFirst(t *testing.T) {
 	}
 }
 
-func TestRun_CallLimitNoteKeepsDiagnostic(t *testing.T) {
+func TestRun_CallLimitKeepsText(t *testing.T) {
 	t.Parallel()
 
-	const (
-		maxOutput = 512
-		prefix    = "\n[error] "
-	)
-
-	// The largest diagnostic that still leaves room for the note.
-	fits := maxOutput - len(callNote) - len(prefix)
-
-	tests := []struct {
-		name string
-		size int
-		note string
-	}{
-		{name: "fits", size: fits, note: callNote},
-		{name: "would clip", size: fits + 1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			long := errors.New(strings.Repeat("x", tt.size))
-			probe := func(context.Context, string) (string, error) { return "", long }
-
-			s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, maxOutput, 1, identityRedact)
-			if err != nil {
-				t.Fatalf("New: %v", err)
+	// Going over the limit changes only the error. The text, which overflows both
+	// sections here, stays the same and takes no extra redaction pass.
+	run := func(count int) (string, int, error) {
+		passes := 0
+		spy := func(text string, _ bool) string {
+			if strings.HasPrefix(text, "printed") {
+				passes++
 			}
 
-			checkRun(t, s, `
-				let failure;
-				for (let i = 0; i < 256; i++) await probe({}).catch(e => { failure = e; });
-				await probe({}).catch(msg);
-				throw failure;
-			`, tt.note+prefix+long.Error(), sandbox.ErrScript)
-		})
+			return text
+		}
+		long := errors.New(strings.Repeat("y", 2000))
+		probe := func(context.Context, string) (string, error) { return "", long }
+
+		s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, spy)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		out, err := s.Run(t.Context(), fmt.Sprintf(`
+			console.log("printed" + "x".repeat(2000));
+			let first;
+			for (let i = 0; i < %d; i++) await probe({}).catch(e => { first ??= e; });
+			throw first;
+		`, count), callTimeout)
+
+		return out, passes, err
+	}
+
+	within, withinPasses, withinErr := run(256)
+	over, overPasses, overErr := run(257)
+
+	if within != over || strings.Count(over, "[output truncated at 512 bytes]") != 2 {
+		t.Errorf("output within the limit %q, over it %q", within, over)
+	}
+
+	if withinPasses == 0 || withinPasses != overPasses {
+		t.Errorf("console redaction passes = %d and %d, want the same", withinPasses, overPasses)
+	}
+
+	if !errors.Is(withinErr, sandbox.ErrScript) || errors.Is(withinErr, sandbox.ErrInnerCallLimit) {
+		t.Errorf("error within the limit = %v, want only ErrScript", withinErr)
+	}
+
+	if !errors.Is(overErr, sandbox.ErrScript) || !errors.Is(overErr, sandbox.ErrInnerCallLimit) {
+		t.Errorf("error over the limit = %v, want ErrScript and ErrInnerCallLimit", overErr)
 	}
 }
 
-func TestRun_CallLimitNoteKeepsConsole(t *testing.T) {
+func TestRun_ErasedDiagnosticStillFails(t *testing.T) {
 	t.Parallel()
 
-	// Like the real redactor, withhold a whole text that has more after a document.
-	withhold := func(text string, _ bool) string {
-		if strings.HasPrefix(text, "<doc>") && !strings.HasSuffix(strings.TrimSpace(text), "</doc>") {
-			return "withheld"
-		}
+	erase := func(string, bool) string { return "" }
 
-		return text
+	s, err := sandbox.New(nil, nil, 512, 1, erase)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 
-	for _, printed := range []string{"<doc></doc>", "</Tool_Output>"} {
-		t.Run(printed, func(t *testing.T) {
-			t.Parallel()
-
-			probe := func(context.Context, string) (string, error) { return "ok", nil }
-
-			s, err := sandbox.New(map[string]sandbox.ToolFunc{"probe": probe}, nil, 512, 1, withhold)
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-
-			checkRun(t, s, `console.log("`+printed+`"); await calls(256); await probe({}).catch(msg);`,
-				printed+"\n", sandbox.ErrScript)
-		})
+	if _, err = s.Run(t.Context(), `throw new Error("boom");`, callTimeout); !errors.Is(err, sandbox.ErrScript) {
+		t.Errorf("Run error = %v, want ErrScript", err)
 	}
 }
 
@@ -377,7 +344,7 @@ func TestRun_CallLimitResets(t *testing.T) {
 	s, hits := newCallSandbox(t)
 
 	checkRun(t, s, `globalThis.saved = "kept"; await calls(256); await probe({}).catch(msg);`,
-		callNote, sandbox.ErrScript)
+		"[script completed with no output]", sandbox.ErrInnerCallLimit)
 	checkRun(t, s, `await calls(256); console.log(saved);`, "kept\n", nil)
 	checkHits(t, hits, 512)
 }
@@ -479,7 +446,7 @@ func TestRun_CallLimitRefusalRunsNoScript(t *testing.T) {
 		console.log(ran, e instanceof Error, e.name, e.message);
 		e.message = "changed";
 		throw e;
-	`, "0 true GoError "+callRefusal+"\n"+callNote+"\n[error] "+callRefusal, sandbox.ErrScript)
+	`, "0 true GoError "+callRefusal+"\n\n[error] "+callRefusal, sandbox.ErrInnerCallLimit)
 	checkHits(t, hits, 256)
 }
 
@@ -500,6 +467,6 @@ func TestRun_CallLimitStopsRefusalRecursion(t *testing.T) {
 		probe({}).catch(() => {});
 		await held;
 		console.log(ran);
-	`, "255\n"+callNote, sandbox.ErrScript)
+	`, "255\n", sandbox.ErrInnerCallLimit)
 	checkHits(t, hits, 1)
 }

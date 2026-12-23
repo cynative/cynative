@@ -57,14 +57,6 @@ var (
 	errCallLimit    = fmt.Errorf("sandbox: script reached its limit of %d tool calls", MaxInnerCalls)
 )
 
-// callLimitNote tells the caller that a run went over the limit, even when the
-// script caught every refusal.
-func callLimitNote() string {
-	return fmt.Sprintf("\n[error] script reached its limit of %d tool calls. "+
-		"Later calls were refused, so results may be incomplete. "+
-		"Continue with the unfinished items in another script.", MaxInnerCalls)
-}
-
 // toolFunc adapts a ToolFunc into an async sobek function returning a Promise.
 // It reserves and converts on the VM goroutine. Only admitted, converted
 // calls spawn a worker, which handles waiting for a concurrency slot.

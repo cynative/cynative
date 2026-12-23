@@ -55,6 +55,8 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 		return "[execution cancelled]", sandbox.ErrScript
 	case err != nil:
 		return workerFailure, sandbox.ErrScript
+	case reply.kind == limited:
+		return reply.text, sandbox.ErrInnerCallLimit
 	case reply.kind == failed:
 		return reply.text, sandbox.ErrScript
 	default:
@@ -109,7 +111,7 @@ func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
 		if err != nil {
 			return frame{}, err
 		}
-		if f.id == 0 && (f.kind == complete || f.kind == failed) {
+		if f.id == 0 && (f.kind == complete || f.kind == failed || f.kind == limited) {
 			return f, nil
 		}
 		if f.kind != call || f.id != id || id > sandbox.MaxInnerCalls || !s.dispatch(f) {

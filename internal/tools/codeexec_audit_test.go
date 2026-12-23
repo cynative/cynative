@@ -473,26 +473,25 @@ func TestCodeExec_CallLimitKeepsAuditFailure(t *testing.T) {
 	const args = `{"code":"for (let i = 0; i < 255; i++) await http_request({});` +
 		`await http_request({get x() { http_request({}).catch(() => {}); return 1; }}).catch(() => {});"}`
 
-	run := func(t *testing.T, sink audit.Sink) (string, *audit.Failure, error) {
+	run := func(t *testing.T, sink audit.Sink) (string, audit.ResultFacts, error) {
 		t.Helper()
 		tool, err := tools.NewCodeExecutionToolWithSink(
 			[]schema.InvokableTool{echoTool{err: nil}}, io.Discard, 4, sink)
 		if err != nil {
 			t.Fatalf("build code tool: %v", err)
 		}
-		ctx, fail := audit.WithFailure(t.Context())
+		ctx, facts := audit.WithResult(t.Context())
 		ctx = audit.WithScope(ctx, audit.Scope{SessionID: "S", RunID: "R", Depth: 0})
 		out, err := tool.Run(ctx, args)
 
-		return out, fail, err
+		return out, facts.Facts(), err
 	}
 
 	t.Run("sink works", func(t *testing.T) {
 		t.Parallel()
-		out, fail, err := run(t, &refSink{})
-		if err != nil || !fail.ScriptIncomplete() ||
-			!strings.Contains(out, "script reached its limit of 256 tool calls") {
-			t.Fatalf("out %q, incomplete=%v, err=%v", out, fail.ScriptIncomplete(), err)
+		out, facts, err := run(t, &refSink{})
+		if err != nil || !facts.ScriptCallLimit {
+			t.Fatalf("out %q, limit=%v, err=%v", out, facts.ScriptCallLimit, err)
 		}
 	})
 

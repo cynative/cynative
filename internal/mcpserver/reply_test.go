@@ -100,6 +100,7 @@ func testToolOutcomes(t *testing.T) {
 		want    string
 		isError bool
 		status  string
+		note    bool
 	}{
 		"success": {tool: httpToolName, text: "ok", mark: audit.MarkProgress, want: "ok"},
 		"ordinary Go error": {
@@ -116,6 +117,10 @@ func testToolOutcomes(t *testing.T) {
 		"throw partial": {
 			tool: codeToolName, text: partial + "uncaught", mark: markIncomplete,
 			want: partial + "uncaught", isError: true, status: "incomplete",
+		},
+		"call limit": {
+			tool: codeToolName, text: partial + "password=fixture-plain", mark: markCallLimit,
+			want: partial + "password=[REDACTED:credential-field]", isError: true, status: "incomplete", note: true,
 		},
 		"timeout partial": {
 			tool: codeToolName, text: partial + "timed out", mark: markIncomplete,
@@ -146,6 +151,10 @@ func testToolOutcomes(t *testing.T) {
 			if fixture.status == "partial" {
 				want = "Cynative: partial script result (progress=1, failures=1).\n\n" + want
 			}
+			if fixture.note {
+				want = "[error] script reached its limit of 256 tool calls. Later calls were refused, " +
+					"so results may be incomplete. Continue with the unfinished items in another script.\n" + want
+			}
 			result := requireReply(t, reply, want, fixture.isError)
 			if result.Meta["io.github.cynative/callId"] != "host-call-1" {
 				t.Fatal("reply did not identify the recorded call")
@@ -166,6 +175,11 @@ func markPartial(ctx context.Context) {
 func markIncomplete(ctx context.Context) {
 	markPartial(ctx)
 	audit.MarkScriptIncomplete(ctx)
+}
+
+func markCallLimit(ctx context.Context) {
+	markIncomplete(ctx)
+	audit.MarkScriptCallLimit(ctx)
 }
 
 func assertAuditPair(t *testing.T, recorder chan audit.Record, name string) {

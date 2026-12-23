@@ -167,6 +167,9 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	if ferr := fatal.Err(); ferr != nil {
 		return "", ferr
 	}
+	if errors.Is(err, sandbox.ErrInnerCallLimit) {
+		audit.MarkScriptCallLimit(ctx)
+	}
 	if err != nil {
 		audit.MarkScriptIncomplete(ctx)
 		// A script failure (syntax/runtime/timeout/rejection) is signaled as

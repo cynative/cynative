@@ -392,10 +392,80 @@ func TestRunner_CallLimit(t *testing.T) {
 		});
 		console.log(refused);
 	`, 30*time.Second)
-	want := "44\n\n[error] script reached its limit of 256 tool calls. Later calls were refused, " +
-		"so results may be incomplete. Continue with the unfinished items in another script."
-	if got != want || !errors.Is(err, sandbox.ErrScript) || host.Load() != 256 {
+	if got != "44\n" || !errors.Is(err, sandbox.ErrInnerCallLimit) || host.Load() != 256 {
 		t.Fatalf("reply %q, err=%v, host calls=%d", got, err, host.Load())
+	}
+
+	// Attempts refused in the worker count but send no frame, so the parent
+	// cannot work out from the frames that the script passed the limit.
+	host.Store(0)
+	got, err = r.Run(t.Context(), `
+		for (let i = 0; i < 257; i++) await probe({ get x() { throw 1; } }).catch(() => {});
+		console.log("done");
+	`, 30*time.Second)
+	if got != "done\n" || !errors.Is(err, sandbox.ErrInnerCallLimit) || host.Load() != 0 {
+		t.Fatalf("no dispatch: reply %q, err=%v, host calls=%d", got, err, host.Load())
+	}
+}
+
+// finalWorker sends one final frame and exits, or holds until the run ends.
+func finalWorker(final frame, hold bool) func(context.Context) (*process, error) {
+	return func(ctx context.Context) (*process, error) {
+		var out bytes.Buffer
+		if err := writeFrame(&out, final); err != nil {
+			return nil, err
+		}
+		return &process{in: nopWriteCloser{io.Discard}, out: &out, wait: func() error {
+			if hold {
+				<-ctx.Done()
+			}
+			return nil
+		}}, nil
+	}
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+func TestRunner_FinalFrame(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		final frame
+		hold  bool
+		want  string
+		is    error
+		isNot error
+	}{
+		{name: "complete", final: frame{kind: complete, text: "out"}, want: "out", isNot: sandbox.ErrScript},
+		{
+			name: "failed", final: frame{kind: failed, text: "out"}, want: "out",
+			is: sandbox.ErrScript, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{name: "limited", final: frame{kind: limited, text: "out"}, want: "out", is: sandbox.ErrInnerCallLimit},
+		{
+			name: "limited with a call id", final: frame{kind: limited, id: 1, text: "out"}, want: workerFailure,
+			is: sandbox.ErrScript, isNot: sandbox.ErrInnerCallLimit,
+		},
+		{
+			name: "limited then deadline", final: frame{kind: limited, text: "out"}, hold: true,
+			want: "[execution timed out after 50ms]", is: context.DeadlineExceeded, isNot: sandbox.ErrInnerCallLimit,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			timeout := 30 * time.Second
+			if tc.hold {
+				timeout = 50 * time.Millisecond
+			}
+			r := New(nil, 1, unchanged)
+			r.launch = finalWorker(tc.final, tc.hold)
+			got, err := r.Run(t.Context(), "unused", timeout)
+			if got != tc.want || !errors.Is(err, tc.is) || tc.isNot != nil && errors.Is(err, tc.isNot) {
+				t.Errorf("reply %q, err=%v", got, err)
+			}
+		})
 	}
 }
 

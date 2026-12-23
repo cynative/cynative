@@ -51,6 +51,8 @@ const (
 	reject
 	complete
 	failed
+	// limited is a failed script that went over the tool call limit.
+	limited
 )
 
 type frame struct {
@@ -89,7 +91,7 @@ func (f frame) limit() int {
 		return maxSetupBytes
 	case resolve, reject:
 		return maxResponseBytes
-	case call, complete, failed:
+	case call, complete, failed, limited:
 		return maxWorkerBytes
 	}
 	return 0
