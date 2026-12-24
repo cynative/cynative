@@ -78,7 +78,7 @@ func ValidateKeyConfigs(entry *ProviderEntry) error {
 // value is no exemption, because Bifrost uses it only for Gemini, Gemma and
 // fine-tuned models and goes through getAuthTokenSource for the rest.
 func ValidateVertexADC(entry *ProviderEntry, anchored bool) error {
-	if anchored || schemas.ModelProvider(entry.Provider) != schemas.Vertex {
+	if entry == nil || anchored || schemas.ModelProvider(entry.Provider) != schemas.Vertex {
 		return nil
 	}
 

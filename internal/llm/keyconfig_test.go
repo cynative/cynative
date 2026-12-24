@@ -298,3 +298,11 @@ func TestValidateVertexADC(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateVertexADC_NilEntry(t *testing.T) {
+	t.Parallel()
+
+	if err := llm.ValidateVertexADC(nil, false); err != nil {
+		t.Errorf("ValidateVertexADC(nil) = %v, want nil", err)
+	}
+}
