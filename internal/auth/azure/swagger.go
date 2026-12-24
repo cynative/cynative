@@ -533,14 +533,19 @@ func indexed(ix *Index, p, ref string) error {
 	return fmt.Errorf("%w: %q", errRefConfined, ref)
 }
 
-// refPointer splits a JSON pointer of the form /parameters/<name> or /definitions/<name> and unescapes the name as
-// RFC 6901 defines (~1 is '/', ~0 is '~'). It returns the table as a constant and the name as a copy, so a key built
-// from them keeps none of the $ref string alive.
-func refPointer(pointer string) (string, string, error) {
+// refPointer reads a URI fragment holding a JSON pointer of the form /parameters/<name> or /definitions/<name>. As
+// RFC 6901 section 6 defines, it percent-decodes the whole fragment first, refusing a malformed escape, so %2F
+// separates tokens as '/' does; it then unescapes the name (~1 is '/', ~0 is '~'). It returns the table as a constant
+// and the name as a copy, so a key built from them keeps none of the $ref string alive.
+func refPointer(fragment string) (string, string, error) {
+	pointer, err := url.PathUnescape(fragment)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: pointer %q: %w", errRefKind, fragment, err)
+	}
 	parts := strings.Split(pointer, "/")
 	if len(parts) != 3 || parts[0] != "" || parts[2] == "" ||
 		(parts[1] != refTableParameters && parts[1] != refTableDefinitions) {
-		return "", "", fmt.Errorf("%w: pointer %q", errRefKind, pointer)
+		return "", "", fmt.Errorf("%w: pointer %q", errRefKind, fragment)
 	}
 	table := refTableParameters
 	if parts[1] == refTableDefinitions {

@@ -2,6 +2,7 @@ package azure
 
 import (
 	"errors"
+	"net/url"
 	"path"
 	"reflect"
 	"strings"
@@ -39,6 +40,34 @@ func FuzzSummarize(f *testing.F) {
 			if op.ID == "" || !swaggerMethods[strings.ToLower(op.Method)] || op.Method != strings.ToUpper(op.Method) {
 				t.Fatalf("bad op %+v", op)
 			}
+		}
+	})
+}
+
+// FuzzRefPointer guards the ref pointer parser: a refused pointer is errRefKind, and an accepted one names a followed
+// table and a non-empty entry that encodes back, by RFC 6901 and then percent-encoding, to a pointer naming the same.
+func FuzzRefPointer(f *testing.F) {
+	for _, seed := range []string{
+		"", "/parameters/ApiVersionParameter", "/definitions/A~1B~0C", "/definitions/X~01", "/responses/X",
+		"/definitions/Foo%20Bar", "/definitions/A%7E1B", "%2Fdefinitions%2FX", "/definitions/A%252FB",
+		"/definitions/A%2FB", "/definitions/X%", "/definitions/X%zz", "/definitions/%FF",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, pointer string) {
+		table, name, err := refPointer(pointer)
+		if err != nil {
+			if !errors.Is(err, errRefKind) {
+				t.Fatalf("error %v is not errRefKind", err)
+			}
+			return
+		}
+		if (table != refTableParameters && table != refTableDefinitions) || name == "" {
+			t.Fatalf("refPointer(%q) = %q, %q", pointer, table, name)
+		}
+		again := "/" + table + "/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(name))
+		if gotTable, got, aerr := refPointer(again); aerr != nil || gotTable != table || got != name {
+			t.Fatalf("refPointer(%q) = %q, %q, %v, want %q, %q", again, gotTable, got, aerr, table, name)
 		}
 	})
 }

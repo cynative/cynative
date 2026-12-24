@@ -126,11 +126,13 @@ type flight struct {
 	abandoned bool
 }
 
-// indexLoad is one index load that every concurrent Index caller waits on. The loader writes ix before it closes
-// done, and callers read ix only after done is closed.
+// indexLoad is one index load that every concurrent Index caller waits on. The loader writes ix and err before it
+// closes done, and callers read them only after done is closed. err is this load's own listing failure, which also
+// stands when a stale disk copy answered, so it is the reason only when ix is nil.
 type indexLoad struct {
 	done chan struct{}
 	ix   *Index
+	err  error
 }
 
 // NewSpecStore builds the store. Nothing is read until the first Index, File or Summary call.
@@ -187,8 +189,8 @@ func NewSpecStore(cfg SpecStoreConfig) *SpecStore {
 }
 
 // Index returns the specs index, from memory, the disk cache or a fresh listing. When there is no index, the error
-// wraps ErrSpecsUnavailable and either this caller's context error, when its context ended first, or the last listing
-// failure, scrubbed.
+// wraps ErrSpecsUnavailable and either this caller's context error, when its context ended first, or the listing failure
+// of the load it waited for, scrubbed.
 //
 // A loaded index is returned without waiting. Otherwise the caller starts the store's one load, or joins the one in
 // flight, and waits for it or for its own context. The load runs in its own goroutine under the context of the caller
@@ -202,6 +204,12 @@ func (s *SpecStore) Index(ctx context.Context) (*Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSpecsUnavailable, err)
 	}
+
+	return s.awaitIndexLoad(ctx, l)
+}
+
+// awaitIndexLoad waits for l or for the caller's own context and returns that load's outcome.
+func (s *SpecStore) awaitIndexLoad(ctx context.Context, l *indexLoad) (*Index, error) {
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", ErrSpecsUnavailable, ctx.Err())
@@ -211,11 +219,13 @@ func (s *SpecStore) Index(ctx context.Context) (*Index, error) {
 		return l.ix, nil
 	}
 
-	return nil, s.scrub(fmt.Errorf("%w: %w", ErrSpecsUnavailable, s.failure.Err()))
+	return nil, s.scrub(fmt.Errorf("%w: %w", ErrSpecsUnavailable, l.err))
 }
 
 // joinIndexLoad returns the index load in flight, starting one when none is. The loader clears loading before it
 // closes done, so a caller that finds none after that point starts a new load, which a failed load needs for a retry.
+// The loader also copies the recorded failure into the load before it clears loading, because from then on a new load
+// can overwrite the record.
 // A caller whose context has ended joins a load in flight but never starts one; with none in flight it gets its
 // context's error.
 func (s *SpecStore) joinIndexLoad(ctx context.Context) (*indexLoad, error) {
@@ -232,6 +242,7 @@ func (s *SpecStore) joinIndexLoad(ctx context.Context) (*indexLoad, error) {
 	if err := s.workGate.Spawn(ctx, func() {
 		defer cleanup()
 		l.ix = s.index.Get(loadCtx)
+		l.err = s.failure.Err()
 		s.loadMu.Lock()
 		s.loading = nil
 		s.loadMu.Unlock()

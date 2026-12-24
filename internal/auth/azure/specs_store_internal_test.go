@@ -306,6 +306,44 @@ func TestSpecStore_IndexFailureIsRecordedAndScrubbed(t *testing.T) {
 	}
 }
 
+// TestSpecStore_IndexWaiterReportsItsOwnAttempt pins that a waiter reports the cause of the attempt it joined, however
+// a later attempt ended before the waiter read it. The older waiter is held by joining the first load and reading its
+// outcome only once the second attempt is over, when that load is the one ready arm of its wait.
+func TestSpecStore_IndexWaiterReportsItsOwnAttempt(t *testing.T) {
+	t.Parallel()
+	errFirst, errSecond := errors.New("first attempt"), errors.New("second attempt")
+	for name, second := range map[string]error{"the retry succeeds": nil, "the retry fails differently": errSecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			release := make(chan struct{})
+			s, _ := newTestStore(t, newRawServer(), func(context.Context, *http.Client, string) (*Listing, error) {
+				if calls.Add(1) == 1 {
+					<-release
+
+					return nil, errFirst
+				}
+
+				return listingOf(computeNew), second
+			})
+			older, err := s.joinIndexLoad(t.Context())
+			if err != nil {
+				t.Fatalf("join the first attempt: %v", err)
+			}
+			close(release)
+			<-older.done
+			if _, err = s.Index(t.Context()); !errors.Is(err, second) || calls.Load() != 2 {
+				t.Fatalf("second attempt = %v after %d listings, want %v after 2", err, calls.Load(), second)
+			}
+			ix, err := s.awaitIndexLoad(t.Context(), older)
+			if want := ErrSpecsUnavailable.Error() + ": first attempt"; ix != nil || !errors.Is(err, errFirst) ||
+				!errors.Is(err, ErrSpecsUnavailable) || err.Error() != want {
+				t.Fatalf("older waiter: Index = %+v, %v, want the first attempt's cause", ix, err)
+			}
+		})
+	}
+}
+
 type scrubbedTestError struct {
 	text string
 	err  error

@@ -196,6 +196,12 @@ func TestRefPointer(t *testing.T) {
 		"/parameters/ApiVersionParameter": {"parameters", "ApiVersionParameter"},
 		"/definitions/A~1B~0C":            {"definitions", "A/B~C"},
 		"/definitions/X~01":               {"definitions", "X~1"},
+		// The fragment is percent-decoded once, before the pointer is split and its ~ escapes are read.
+		"/definitions/Foo%20Bar":  {"definitions", "Foo Bar"},
+		"/definitions/A%7E1B%7e0": {"definitions", "A/B~"},
+		"/definitions/A%252FB":    {"definitions", "A%2FB"},
+		"/definitions/A+B":        {"definitions", "A+B"},
+		"%2Fparameters%2FX":       {"parameters", "X"},
 	} {
 		kind, name, err := refPointer(ptr)
 		if err != nil || kind != want[0] || name != want[1] {
@@ -205,7 +211,11 @@ func TestRefPointer(t *testing.T) {
 			t.Errorf("refPointer(%q) returned a string inside the pointer, which would keep the $ref alive", ptr)
 		}
 	}
-	for _, ptr := range []string{"parameters/X", "/parameters", "/parameters/", "/responses/X", "/definitions/X/properties/y"} {
+	for _, ptr := range []string{
+		"parameters/X", "/parameters", "/parameters/", "/responses/X", "/definitions/X/properties/y",
+		"/definitions/A%2FB", // An escaped slash separates tokens like a plain one; a slash in a name is ~1.
+		"/definitions/X%", "/definitions/X%2", "/definitions/X%zz",
+	} {
 		if _, _, err := refPointer(ptr); !errors.Is(err, errRefKind) {
 			t.Errorf("refPointer(%q) error = %v, want errRefKind", ptr, err)
 		}
@@ -220,7 +230,9 @@ func TestRefResolverResolve(t *testing.T) {
 	})
 	ix := refIndex(testOpFile, commonFile, localFile)
 	r := newRefResolver(files, ix, NewBudget(1<<20))
-	own, err := decodeSwagger([]byte(`{"parameters":{"Local":{"name":"l","in":"query"}},"definitions":{"D":{}}}`))
+	own, err := decodeSwagger(
+		[]byte(`{"parameters":{"Local":{"name":"l","in":"query"}},"definitions":{"D":{},"Foo Bar":{}}}`),
+	)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -234,6 +246,9 @@ func TestRefResolverResolve(t *testing.T) {
 	}
 	if _, readerr := r.target(ctx, testOpFile, "#/definitions/D"); readerr != nil {
 		t.Fatalf("local definition: %v", readerr)
+	}
+	if key, readerr := r.target(ctx, testOpFile, "#/definitions/Foo%20Bar"); readerr != nil || key.name != "Foo Bar" {
+		t.Fatalf("escaped definition = %+v, %v", key, readerr)
 	}
 	remote := "../../../../../../common-types/resource-management/v5/types.json#/parameters/ApiVersionParameter"
 	for range 2 {
