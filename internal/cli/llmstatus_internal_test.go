@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/maximhq/bifrost/core/schemas"
+
 	"github.com/cynative/cynative/internal/config"
 	"github.com/cynative/cynative/internal/llm"
+	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/ui"
 )
 
@@ -60,6 +64,10 @@ func TestLLMConfigStatus(t *testing.T) {
 		{
 			"no keys for provider → API key not set",
 			cfgWith("openai", "gpt-5.5"), llm.ErrNoKeysForProvider, false, ui.ConnectorError,
+		},
+		{
+			"vertex ADC path → credentials fix",
+			cfgWith("vertex", "gemini-2.5-pro"), llm.ErrVertexADCPath, false, ui.ConnectorError,
 		},
 		{
 			"generic default (key config) → generic fix",
@@ -301,5 +309,73 @@ func TestLLMConfigStatus_EnvVarUnset_NotAPIKey(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(s.Hint), "api key") {
 		t.Errorf("Hint must not say \"API key\" for a non-key env var, got %q", s.Hint)
+	}
+}
+
+// runVertexADC runs args with a Vertex config that relies on Google's default
+// credentials and reports whether a chat model was built.
+func runVertexADC(t *testing.T, anchored bool, args []string) (bool, *fakeUI, error) {
+	t.Helper()
+
+	cfg := cfgWith("vertex", "gemini-2.5-pro")
+	cfg.LLM.Keys = []schemas.Key{{VertexKeyConfig: &schemas.VertexKeyConfig{}}}
+
+	u := &fakeUI{} //nolint:exhaustruct // recorders zero.
+	built := false
+	d := testDeps()
+	d.ui = u
+	d.loadConfig = func(string) (config.Config, error) { return cfg, nil }
+	d.adcAnchored = func() bool { return anchored }
+	d.newChatModel = func(context.Context, config.Config, func(schema.Usage)) (chatModel, error) {
+		built = true
+		return &fakeChatModel{ //nolint:exhaustruct // answers the live probe.
+			responses: []*schema.Message{schema.AssistantMessage(d.newDoctorProbeNonce(), nil)},
+		}, nil
+	}
+	_, err := runWithArgs(t, d, args)
+
+	return built, u, err
+}
+
+// A Vertex run must stop before a chat model exists, because building and using
+// one is what makes Bifrost search for Google's default credentials.
+func TestVertexADCPath_RelativeStopsBeforeChatModel(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--live-llm"}, {"-p", "task", "--auto-approve"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+
+			built, u, err := runVertexADC(t, false, args)
+			if !errors.Is(err, ErrLLMUnavailable) || built {
+				t.Fatalf("err = %v, chat model built = %t, want ErrLLMUnavailable and none", err, built)
+			}
+			if len(u.llmStatuses) != 1 || !strings.Contains(u.llmStatuses[0].Hint, "APPDATA") {
+				t.Errorf("llmStatuses = %+v, want one that names APPDATA", u.llmStatuses)
+			}
+		})
+	}
+}
+
+func TestVertexADCPath_AbsoluteIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		args  []string
+		built bool
+	}{
+		{args: []string{"doctor"}, built: false},
+		{args: []string{"doctor", "--live-llm"}, built: true},
+		{args: []string{"-p", "task", "--auto-approve"}, built: true},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Parallel()
+
+			built, _, err := runVertexADC(t, true, tc.args)
+			if err != nil || built != tc.built {
+				t.Errorf("err = %v, chat model built = %t, want no error and %t", err, built, tc.built)
+			}
+		})
 	}
 }

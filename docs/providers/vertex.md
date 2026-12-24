@@ -57,6 +57,16 @@ Application Default Credentials (ADC) — the Google SDK then finds the
 credentials itself, e.g. from the `GOOGLE_APPLICATION_CREDENTIALS` file path
 shown in the quick-start. cynative has no single-env key fallback for Vertex.
 
+ADC's default file is under `APPDATA` on Windows. If `APPDATA` is empty, the
+Google SDK would look for that file in the working directory, so cynative
+refuses to use the model when any key relies on ADC. To avoid that, set
+`APPDATA` to any absolute path, set `GOOGLE_APPLICATION_CREDENTIALS`, or give
+every key `auth_credentials`. A Google Cloud VM with an attached service account
+is refused too, because the SDK looks for the file before it asks the metadata
+server. So is a key with only an API key value, because Bifrost uses that value
+only for Gemini, Gemma and fine-tuned models. AWS workload identity is not
+affected.
+
 ## Links
 
 - Vertex AI docs: <https://cloud.google.com/vertex-ai/docs>
