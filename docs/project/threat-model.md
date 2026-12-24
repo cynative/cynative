@@ -133,7 +133,8 @@ credentials the operator supplies.
   directory is relative or cannot be found, or when `APPDATA` is relative on
   Windows, because an AWS config file can name a command to run. A default kubeconfig, `gh` config directory or
   Google ADC file that would still resolve to a relative path is treated as
-  absent. A path the operator names, such as `--config`, `KUBECONFIG` or
+  absent, and client-go does not copy an old kubeconfig from a relative path to
+  the default one. A path the operator names, such as `--config`, `KUBECONFIG` or
   `AZURE_CONFIG_DIR`, can still be relative. So can `GH_CONFIG_DIR` in the
   research CLI. MCP reads no token file from a relative one.
 - **Credential leakage** - no credential store; secrets are redacted from
