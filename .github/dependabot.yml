@@ -49,6 +49,13 @@ updates:
       # the one that breaks. Drop this entry together with the glob entry, when
       # fileglob/goreleaser ship a release built against the glob v1 layout.
       - dependency-name: "github.com/ghostiam/protogetter"
+      # golangci-lint v2.16.0 requires gobwas/glob v1.0.0 (directly and via
+      # depguard v2.3.0 and protogetter v1.0.2), so bumping it hits the same
+      # go mod tidy failure as the glob entry above. Patch updates stay
+      # allowed. Drop this entry together with the glob entry, when
+      # fileglob/goreleaser ship a release built against the glob v1 layout.
+      - dependency-name: "github.com/golangci/golangci-lint/v2"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # go-header v1 is a breaking API rewrite that golangci-lint (which pins
       # the v0.5.x API) cannot compile against, so forcing the major bump on
       # this indirect module breaks `go tool golangci-lint`. Minor/patch
