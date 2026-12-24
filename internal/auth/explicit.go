@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"maps"
 	"path/filepath"
+	"slices"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 // envSet reports whether lookupEnv returns a non-empty value for key (empty ==
@@ -115,4 +118,27 @@ func azureExplicitlyConfigured(lookupEnv func(string) (string, bool)) bool {
 // kubectl-default, the sole explicit signal is the KUBECONFIG env var.
 func kubeExplicitlyConfigured(lookupEnv func(string) (string, bool)) bool {
 	return envSet(lookupEnv, "KUBECONFIG")
+}
+
+// anchorKubeconfigRules keeps client-go's default rules out of the working
+// directory. client-go joins the default file to an unset home as "", which
+// leaves a relative path. Before loading anything, it also copies an old default
+// file to the current default path. It finds the old file through HOME alone,
+// which Windows normally leaves unset, so the copy would put a checkout's
+// .kube\config in the user's home. A KUBECONFIG value is the operator's choice
+// and is kept, but the copy happens with it too.
+func anchorKubeconfigRules(rules *clientcmd.ClientConfigLoadingRules, lookupEnv func(string) (string, bool)) {
+	maps.DeleteFunc(rules.MigrationRules, func(destination, source string) bool {
+		return !filepath.IsAbs(destination) || !filepath.IsAbs(source)
+	})
+
+	if !kubeExplicitlyConfigured(lookupEnv) {
+		rules.Precedence = slices.DeleteFunc(rules.Precedence, func(path string) bool { return !filepath.IsAbs(path) })
+	}
+}
+
+// githubConfigAnchored reports whether the gh config directory is outside the
+// working directory's control. Only GH_CONFIG_DIR may be relative.
+func githubConfigAnchored(lookupEnv func(string) (string, bool), configDir string) bool {
+	return envSet(lookupEnv, "GH_CONFIG_DIR") || filepath.IsAbs(configDir)
 }

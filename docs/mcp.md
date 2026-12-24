@@ -405,7 +405,9 @@ canary assertions require the research CLI's evidence.
 If `cynative mcp` reports `session failed` before connecting, check the flags
 and arguments against `cynative mcp --help`. The command uses this fixed
 message for invalid flags and arguments. A config or proxy setting that cannot
-be loaded prints `config failed` or `egress failed` without the cause. For
+be loaded prints `config failed` or `egress failed` without the cause. A
+missing or relative home directory, or a relative `APPDATA` on Windows, also
+prints `config failed`. For
 connector, worker and audit checks, run [`cynative doctor --mcp`](#check-readiness)
 with the same `--config`.
 

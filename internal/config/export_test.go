@@ -30,6 +30,16 @@ func WithHomeDir(fn func() (string, error)) LoaderOption {
 	return func(l *Loader) { l.homeDir = fn }
 }
 
+// WithAccountHome overrides the home directory the OS records for the account.
+func WithAccountHome(home string) LoaderOption {
+	return func(l *Loader) { l.accountHome = func() string { return home } }
+}
+
+// WithGOOS selects the platform whose base directories a Loader checks.
+func WithGOOS(goos string) LoaderOption {
+	return func(l *Loader) { l.goos = goos }
+}
+
 // ExpandTilde exposes expandTilde for unit tests.
 func ExpandTilde(path string, homeDir func() (string, error)) (string, error) {
 	return expandTilde(path, homeDir)

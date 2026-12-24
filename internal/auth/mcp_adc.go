@@ -51,11 +51,20 @@ type adcInputs struct {
 }
 
 func (e *Egress) adcFinder() ADCFinder {
-	if e.WorkGate() == nil {
+	switch {
+	case e.WorkGate() != nil:
+		return e.findMCPADC
+	case !e.adc.anchored():
+		return findComputeADC
+	default:
 		return e.findCLIADC
 	}
+}
 
-	return e.findMCPADC
+// anchored reports whether the SDK's ADC search stays out of the working
+// directory: the operator named a file, or the well-known path is absolute.
+func (a adcInputs) anchored() bool {
+	return envSet(a.lookup, "GOOGLE_APPLICATION_CREDENTIALS") || a.wellKnownPath() != ""
 }
 
 func (e *Egress) withMCPRefreshClient(ctx context.Context) context.Context {

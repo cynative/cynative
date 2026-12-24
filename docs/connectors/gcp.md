@@ -31,7 +31,9 @@ Cynative calls Google Application Default Credentials with the `https://www.goog
 
 ### Credential sources
 
-Cynative loads GCP credentials through `google.FindDefaultCredentials`. The ADC search order determines which identity is used — cynative reads `GOOGLE_APPLICATION_CREDENTIALS` (and, on Windows, `APPDATA` to locate the well-known ADC file) only as startup presence signals. The gcloud project/config variables (`CLOUDSDK_*`, `GOOGLE_CLOUD_PROJECT`) are **not** consulted by cynative's project resolution — see [Target selection](#target-selection) for what actually sets the permission-catalog project.
+Cynative loads GCP credentials through `google.FindDefaultCredentials`. The ADC search order determines which identity is used — cynative reads `GOOGLE_APPLICATION_CREDENTIALS` (and, on Windows, `APPDATA` to locate the well-known ADC file) at startup to see whether GCP is configured and whether that file has an absolute path. The gcloud project/config variables (`CLOUDSDK_*`, `GOOGLE_CLOUD_PROJECT`) are **not** consulted by cynative's project resolution — see [Target selection](#target-selection) for what actually sets the permission-catalog project.
+
+On Windows, if `APPDATA` is empty and `GOOGLE_APPLICATION_CREDENTIALS` is unset, cynative skips the well-known file and tries only the metadata server. A relative `APPDATA` stops startup.
 
 - `GOOGLE_APPLICATION_CREDENTIALS` — path to a credential JSON; first source in the ADC search order.
 

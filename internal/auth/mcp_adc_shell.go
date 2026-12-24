@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/user"
@@ -9,6 +10,11 @@ import (
 
 	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2/google"
+)
+
+var errADCNotAnchored = errors.New(
+	"gcp: no absolute home directory (APPDATA on Windows) to find default credentials in; " +
+		"set it or GOOGLE_APPLICATION_CREDENTIALS",
 )
 
 func defaultADCInputs() adcInputs {
@@ -34,6 +40,18 @@ func adcUnixHome() string {
 
 func (e *Egress) findCLIADC(ctx context.Context, scopes ...string) (*google.Credentials, error) {
 	return google.FindDefaultCredentials(e.withRefreshClient(ctx), scopes...)
+}
+
+// findComputeADC is the last step of the SDK's ADC search on its own. It serves
+// a process whose well-known ADC path is relative, because the SDK would read
+// that file from the working directory.
+func findComputeADC(ctx context.Context, scopes ...string) (*google.Credentials, error) {
+	if !metadata.OnGCEWithContext(ctx) {
+		return nil, errADCNotAnchored
+	}
+	project, _ := metadata.ProjectIDWithContext(ctx) // Best effort, as in the SDK.
+
+	return &google.Credentials{ProjectID: project, TokenSource: google.ComputeTokenSource("", scopes...)}, nil
 }
 
 func parseADCFile(ctx context.Context, raw []byte, scopes []string) (*google.Credentials, error) {
