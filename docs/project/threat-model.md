@@ -127,6 +127,15 @@ credentials the operator supplies.
   Selection is always explicit by name and the model never chooses an
   agent. Every audited tool call records the agent's name, source and file
   digest.
+- **Repository-supplied config and credentials** - the default config file and
+  the connectors' default credential files are read only from an absolute base
+  directory. Startup stops before any of those files is opened when the home
+  directory is relative or cannot be found, or when `APPDATA` is relative on
+  Windows, because an AWS config file can name a command to run. A default kubeconfig, `gh` config directory or
+  Google ADC file that would still resolve to a relative path is treated as
+  absent. A path the operator names, such as `--config`, `KUBECONFIG` or
+  `AZURE_CONFIG_DIR`, can still be relative. So can `GH_CONFIG_DIR` in the
+  research CLI. MCP reads no token file from a relative one.
 - **Credential leakage** - no credential store; secrets are redacted from
   tool results, the audit log (readable only by the running user) and every
   line the LLM SDK logs. Reasoning a model returns goes back unredacted to the

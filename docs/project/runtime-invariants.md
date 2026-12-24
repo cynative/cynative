@@ -140,6 +140,10 @@ object names or the caller's `api_reference` operation. MCP projects these match
 
 ### Credentials and redaction
 
+- Never read a default config or credential file from a relative base directory.
+  [Config loading](../../internal/config/config.go) refuses a missing or relative home and
+  a relative `APPDATA` for every command that uses credentials. An SDK that joins its default path to an unset variable needs its
+  own check, like the ones in [explicit.go](../../internal/auth/explicit.go).
 - Keep credential headers in [credentialHeaderNames](../../internal/redact/rules.go).
   Use `redact.CredentialHeaders` and `redact.IsCredentialHeader` for request rejection, GitLab
   lookups, response masking and audit sanitization. Use `redact.IsCredentialParam` on decoded

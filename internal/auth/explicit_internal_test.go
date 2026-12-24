@@ -2,6 +2,7 @@ package auth
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -182,6 +183,79 @@ func TestKubeExplicitlyConfigured(t *testing.T) {
 			t.Parallel()
 			if got := kubeExplicitlyConfigured(envFrom(tc.env)); got != tc.want {
 				t.Fatalf("kubeExplicitlyConfigured = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDefaultFilesAnchored(t *testing.T) {
+	t.Parallel()
+
+	abs := t.TempDir()
+	relative := filepath.Join(".kube", "config")
+	cases := []struct {
+		name     string
+		env      map[string]string
+		path     string
+		kube, gh bool
+	}{
+		{name: "absolute default", path: abs, kube: true, gh: true},
+		{name: "relative default", path: relative},
+		{name: "empty selectors", env: map[string]string{"KUBECONFIG": "", "GH_CONFIG_DIR": ""}, path: relative},
+		{name: "named kubeconfig", env: map[string]string{"KUBECONFIG": relative}, path: relative, kube: true},
+		{name: "named gh directory", env: map[string]string{"GH_CONFIG_DIR": relative}, path: relative, gh: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			lookup := envFrom(tc.env)
+			if got := kubeconfigAnchored(lookup, tc.path); got != tc.kube {
+				t.Errorf("kubeconfigAnchored = %t, want %t", got, tc.kube)
+			}
+			if got := githubConfigAnchored(lookup, tc.path); got != tc.gh {
+				t.Errorf("githubConfigAnchored = %t, want %t", got, tc.gh)
+			}
+		})
+	}
+}
+
+// The SDK's own search would read a relative well-known file, so an unanchored
+// CLI must get a finder that never consults it.
+func TestADCFinder_CLIAnchoring(t *testing.T) {
+	t.Parallel()
+
+	abs := t.TempDir()
+	cases := []struct {
+		name, goos, home string
+		env              map[string]string
+		sdk              bool
+	}{
+		{name: "absolute home", goos: "linux", home: abs, sdk: true},
+		{name: "empty home", goos: "linux"},
+		{name: "relative home", goos: "linux", home: "."},
+		{name: "empty APPDATA", goos: "windows", home: abs},
+		{name: "relative APPDATA", goos: "windows", home: abs, env: map[string]string{"APPDATA": "."}},
+		{name: "absolute APPDATA", goos: "windows", env: map[string]string{"APPDATA": abs}, sdk: true},
+		{
+			name: "named file", goos: "windows",
+			env: map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": "adc.json"}, sdk: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := *NoProxy()
+			e.adc.goos = tc.goos
+			e.adc.homeDir = func() string { return tc.home }
+			e.adc.lookup = envFrom(tc.env)
+			want := reflect.ValueOf(findComputeADC).Pointer()
+			if tc.sdk {
+				want = reflect.ValueOf(e.findCLIADC).Pointer()
+			}
+			if reflect.ValueOf(e.adcFinder()).Pointer() != want {
+				t.Errorf("wrong ADC finder, want the SDK search = %t", tc.sdk)
 			}
 		})
 	}

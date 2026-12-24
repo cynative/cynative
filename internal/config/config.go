@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ var (
 	ErrLLMProviderMissing = errors.New("llm.provider is required — set CYNATIVE_LLM_PROVIDER or 'llm.provider'")
 	// ErrLLMModelMissing means a provider was set but no llm.model.
 	ErrLLMModelMissing = errors.New("llm.model is required — set CYNATIVE_LLM_MODEL or 'llm.model'")
+	// ErrRelativeBaseDir means the home directory or APPDATA is a relative path.
+	ErrRelativeBaseDir = errors.New("must be an absolute path")
 )
 
 // AWSConfig holds AWS-specific hardening configuration.
@@ -492,8 +495,10 @@ func validateConfig(c Config, validateStruct func(any) error) error {
 // environment lookup and home-directory resolution — are injected so loading is
 // hermetic and parallel-safe; NewLoader wires the real implementations.
 type Loader struct {
-	env     llm.LookupEnv
-	homeDir func() (string, error)
+	env         llm.LookupEnv
+	homeDir     func() (string, error)
+	accountHome func() string
+	goos        string
 }
 
 // LoaderOption customizes a Loader; tests use these to inject fakes.
@@ -502,7 +507,7 @@ type LoaderOption func(*Loader)
 // NewLoader returns a Loader that resolves CYNATIVE_* and canonical-env
 // variables through env and the home directory via [os.UserHomeDir].
 func NewLoader(env llm.LookupEnv, opts ...LoaderOption) *Loader {
-	l := &Loader{env: env, homeDir: os.UserHomeDir}
+	l := &Loader{env: env, homeDir: os.UserHomeDir, accountHome: accountHome, goos: runtime.GOOS}
 	for _, opt := range opts {
 		opt(l)
 	}
@@ -612,10 +617,42 @@ func ValidateLLM(entry *llm.ProviderEntry) error {
 	return llm.ValidateReasoning(entry)
 }
 
+// checkBaseDirs refuses a missing or relative home directory or, on Windows, a
+// relative APPDATA. Default config and credential files are joined to them, by
+// this process, by the cloud SDKs and by credential helpers, so any other value
+// would read those files from the working directory. An AWS config file can name
+// a command to run. With HOME unset, the account's own home directory is enough,
+// because the AWS and Google SDKs fall back to it. A source that does not has to
+// handle an unset HOME itself, and so does one that joins an empty APPDATA.
+func (l *Loader) checkBaseDirs() error {
+	home, err := l.homeDir()
+	if err != nil {
+		home = l.accountHome()
+	}
+
+	if !filepath.IsAbs(home) {
+		return fmt.Errorf("home directory %q %w", home, ErrRelativeBaseDir)
+	}
+
+	if l.goos != "windows" {
+		return nil
+	}
+
+	if appData, _ := l.env("APPDATA"); appData != "" && !filepath.IsAbs(appData) {
+		return fmt.Errorf("APPDATA %q %w", appData, ErrRelativeBaseDir)
+	}
+
+	return nil
+}
+
 // Load reads configuration from cfgFile (or the default location when empty),
 // merges CYNATIVE_* environment variables resolved through the Loader's env,
 // and returns the populated Config.
 func (l *Loader) Load(cfgFile string) (Config, error) {
+	if err := l.checkBaseDirs(); err != nil {
+		return Config{}, err
+	}
+
 	v := viper.New()
 	setDefaults(v)
 

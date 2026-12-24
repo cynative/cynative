@@ -26,6 +26,9 @@ func defaultReadFile(name string) ([]byte, error) {
 // vs verbose-only. Shell I/O.
 func loadSelectedCluster() (resolvedCluster, error, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if !kubeconfigAnchored(os.LookupEnv, clientcmd.RecommendedHomeFile) {
+		rules = &clientcmd.ClientConfigLoadingRules{} //nolint:exhaustruct // no files, as if none existed.
+	}
 
 	raw, err := rules.Load()
 	if err != nil {

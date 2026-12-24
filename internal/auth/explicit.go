@@ -116,3 +116,16 @@ func azureExplicitlyConfigured(lookupEnv func(string) (string, bool)) bool {
 func kubeExplicitlyConfigured(lookupEnv func(string) (string, bool)) bool {
 	return envSet(lookupEnv, "KUBECONFIG")
 }
+
+// kubeconfigAnchored reports whether kubeconfig discovery stays out of the
+// working directory. client-go joins the default file to an unset home as "",
+// which leaves a relative path. A KUBECONFIG value is the operator's choice.
+func kubeconfigAnchored(lookupEnv func(string) (string, bool), defaultFile string) bool {
+	return kubeExplicitlyConfigured(lookupEnv) || filepath.IsAbs(defaultFile)
+}
+
+// githubConfigAnchored is the same check for the gh config directory. Only
+// GH_CONFIG_DIR may be relative.
+func githubConfigAnchored(lookupEnv func(string) (string, bool), configDir string) bool {
+	return envSet(lookupEnv, "GH_CONFIG_DIR") || filepath.IsAbs(configDir)
+}

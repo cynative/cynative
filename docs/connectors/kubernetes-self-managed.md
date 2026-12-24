@@ -60,7 +60,7 @@ In practice a cloud connector's discovered credentials often already carry the n
 
 The connector discovers the kubeconfig exactly as `kubectl` does and reads only safe, static fields:
 
-- `KUBECONFIG` — a list of kubeconfig files client-go loads and merges (colon-separated on Unix, semicolon-separated on Windows) before falling back to `~/.kube/config`; the sole targeting/discovery signal. Cynative also reads it as the explicit-selection signal for loud-vs-quiet skip diagnostics.
+- `KUBECONFIG` — a list of kubeconfig files client-go loads and merges (colon-separated on Unix, semicolon-separated on Windows) before falling back to `~/.kube/config`; the sole targeting/discovery signal. Cynative also reads it as the explicit-selection signal for loud-vs-quiet skip diagnostics. If it is unset and the default path is not absolute (`HOME` unset on Linux or macOS, for example), cynative reads no kubeconfig.
 
 It selects the `current-context` and supports exactly two credential modes:
 

@@ -36,7 +36,7 @@ Cynative asks the GitHub CLI auth library ([go-gh](https://github.com/cli/go-gh)
 - `GH_TOKEN` — highest-precedence GitHub token; read by go-gh for `github.com` and used as cynative's identity.
 - `GITHUB_TOKEN` — second-precedence token (also the GitHub Actions built-in token).
 - `GH_PATH` — path to the `gh` executable go-gh shells out to for the keyring-fallback token lookup.
-- `GH_CONFIG_DIR` — directory go-gh reads the `gh auth login` token (`hosts.yml`) from.
+- `GH_CONFIG_DIR` — directory go-gh reads the `gh auth login` token (`hosts.yml`) from. Without it, cynative uses the default directory only when that path is absolute. Otherwise it skips `hosts.yml` and the keyring lookup and uses only the token variables above.
 
 ### Registration and validation
 

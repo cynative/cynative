@@ -25,6 +25,10 @@ func resolveGithubToken(ctx context.Context, gate *workgate.Gate) (string, bool,
 	lookup := githubKeyring
 	if gate == nil {
 		lookup = func(_ context.Context, host string) (string, error) {
+			if !githubConfigAnchored(os.LookupEnv, ghConfig.ConfigDir()) {
+				token, _ := firstNonEmpty(os.LookupEnv, "GH_TOKEN", "GITHUB_TOKEN")
+				return token, nil
+			}
 			token, _ := ghAuth.TokenForHost(host)
 			return token, nil
 		}

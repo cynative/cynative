@@ -2067,3 +2067,50 @@ func TestLoad_ConnectorYAMLRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_RelativeBaseDir(t *testing.T) {
+	t.Parallel()
+
+	abs := t.TempDir()
+	unset := errors.New("home is not defined")
+	explicit := writeConfig(t, "audit:\n  path: /tmp/audit.log\ncache:\n  dir: /tmp/cache\n")
+
+	cases := []struct {
+		name    string
+		goos    string
+		home    string
+		homeErr error
+		account string
+		appData string
+		cfgFile string
+		refused bool
+	}{
+		{name: "dot home", goos: "linux", home: ".", refused: true},
+		{name: "nested home", goos: "linux", home: "checkout/home", refused: true},
+		{name: "relative home with an explicit config", goos: "linux", home: ".", cfgFile: explicit, refused: true},
+		{name: "unset home with an account home", goos: "linux", homeErr: unset, account: abs, cfgFile: explicit},
+		{name: "unset home without an account home", goos: "linux", homeErr: unset, cfgFile: explicit, refused: true},
+		{name: "relative account home", goos: "linux", homeErr: unset, account: ".", cfgFile: explicit, refused: true},
+		{name: "relative home with an account home", goos: "linux", home: ".", account: abs, refused: true},
+		{name: "absolute home", goos: "linux", home: abs},
+		{name: "relative APPDATA", goos: "windows", home: abs, appData: ".", refused: true},
+		{name: "empty APPDATA", goos: "windows", home: abs},
+		{name: "absolute APPDATA", goos: "windows", home: abs, appData: abs},
+		{name: "APPDATA off Windows", goos: "linux", home: abs, appData: "."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := config.NewLoader(
+				envMap(map[string]string{"APPDATA": tc.appData}),
+				config.WithHomeDir(func() (string, error) { return tc.home, tc.homeErr }),
+				config.WithAccountHome(tc.account),
+				config.WithGOOS(tc.goos),
+			).Load(tc.cfgFile)
+			if tc.refused != errors.Is(err, config.ErrRelativeBaseDir) || (!tc.refused && err != nil) {
+				t.Fatalf("Load() error = %v, want refused = %t", err, tc.refused)
+			}
+		})
+	}
+}
