@@ -9,9 +9,15 @@ import (
 )
 
 // stopSummaryDirective is appended (as a trusted host user message) before the
-// tool-less summary turn that explains the wall to the operator.
+// tool-less summary turn. The summary is the run's only answer, so it has to carry the
+// results gathered before the halt as well as the wall.
 const stopSummaryDirective = "You have stopped because you hit several consecutive tool " +
-	"failures and appear to be stuck. Do NOT call any more tools. In 2-4 sentences for the " +
+	"failures and appear to be stuck. Do NOT call any more tools. This is your final answer, so " +
+	"start with what the task has established so far: every result the tool calls above returned " +
+	"that bears on the question, with its identifiers, including resources that turned out not " +
+	"to exist and reads that were denied. Use only what those results show, mark security " +
+	"findings you have not passed through verify_findings as UNVERIFIED, and list what you did " +
+	"not get to check. If nothing was established, say so. Then, in 2-4 sentences for the " +
 	"operator: (1) the wall you hit, (2) the specific input, credential, or decision you need " +
 	"to proceed, and (3) a concrete recommended next step they can confirm with \"yes\" or by " +
 	"supplying the value. Be direct; do not apologize at length."
@@ -57,8 +63,8 @@ func completePendingToolResults(turn []*schema.Message) []*schema.Message {
 }
 
 // failureSummary halts the run after maxConsecutiveFailures no-progress calls: it
-// renders a host header, runs ONE tool-less Generate asking the model to name the wall
-// and the missing input, and returns that as the turn's answer (recorded to history so
+// renders a host header, runs ONE tool-less Generate asking the model for its results so
+// far, the wall and the missing input, and returns that as the turn's answer (recorded to history so
 // an interactive follow-up resumes with context). A blank/errored completion falls back
 // to a deterministic notice, which Run keeps out of history. An interrupt arriving before or during the summary wins; a
 // context cancellation during the summary Generate propagates rather than degrading to a

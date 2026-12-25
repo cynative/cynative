@@ -176,7 +176,8 @@ func (t *httpRequestTool) Run(ctx context.Context, argumentsInJSON string) (stri
 // StructuredRunner), so it mirrors Run's failure signaling: a 4xx/5xx is surfaced to
 // the failure recorder, whose context descends from the outer code_execution call, so
 // repeated blocked requests inside a script still trip the consecutive-failure halt
-// instead of looking like successful inner calls.
+// instead of looking like successful inner calls. The transport marks the responses
+// that are answers, such as a 404, and the halt does not count those.
 func (t *httpRequestTool) StructuredRun(ctx context.Context, argumentsInJSON string) (string, error) {
 	if err := t.validate(ctx, argumentsInJSON); err != nil {
 		return "", err

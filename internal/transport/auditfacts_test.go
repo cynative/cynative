@@ -3,6 +3,7 @@ package transport_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -97,5 +98,78 @@ func TestMCP_AuditActionGateReason(t *testing.T) {
 	}
 	if ops, truncated := result.Facts().Operations(); truncated || !slices.Equal(ops, []string{"example:Read"}) {
 		t.Fatalf("denied operations = %q, truncated = %v", ops, truncated)
+	}
+}
+
+func TestExecute_MarksProviderAnswers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		header http.Header
+		want   int
+	}{
+		{"absent", http.StatusNotFound, nil, 1},
+		{"empty repository", http.StatusConflict, nil, 1},
+		{"gone", http.StatusGone, nil, 1},
+		{"out of reach", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"12"}}, 1},
+		{"primary rate limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, 0},
+		{"secondary rate limit", http.StatusForbidden, http.Header{"Retry-After": {"60"}}, 0},
+		{"read", http.StatusOK, nil, 0},
+		{"bad request", http.StatusBadRequest, nil, 0},
+		{"bad credential", http.StatusUnauthorized, nil, 0},
+		{"throttled", http.StatusTooManyRequests, nil, 0},
+		{"service error", http.StatusServiceUnavailable, nil, 0},
+	} {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/structured=%v", tc.name, structured), func(t *testing.T) {
+				t.Parallel()
+				header := tc.header.Clone()
+				if header == nil {
+					header = make(http.Header)
+				}
+				c := newLocationClient(redact.New(), func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader("reply")),
+					}, nil
+				})
+				ctx, outcomes := audit.WithFailure(t.Context())
+				args := requestArgsForLocation(t, locationIssuer, 0)
+				if _, err := executeLocation(ctx, c, args, &locationProvider{}, structured); err != nil {
+					t.Fatal(err)
+				}
+				if got := outcomes.Answered(); got != tc.want {
+					t.Errorf("answered = %d, want %d", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A refusal before dispatch or a lost body is never an answer, whatever the status line said.
+func TestExecute_UndeliveredResponseIsNotAnAnswer(t *testing.T) {
+	t.Parallel()
+	for _, structured := range []bool{false, true} {
+		for name, provider := range map[string]*locationProvider{
+			"lost body": {},
+			"denied": {authorize: func(context.Context, authreq.View, authreq.ProviderArgs) error {
+				return errors.New("synthetic action denial")
+			}},
+		} {
+			t.Run(fmt.Sprintf("%s/structured=%v", name, structured), func(t *testing.T) {
+				t.Parallel()
+				c := newLocationClient(redact.New(), func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusNotFound, Header: make(http.Header),
+						Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)),
+					}, nil
+				})
+				ctx, outcomes := audit.WithFailure(t.Context())
+				_, err := executeLocation(ctx, c, requestArgsForLocation(t, locationIssuer, 0), provider, structured)
+				if err == nil || outcomes.Answered() != 0 {
+					t.Errorf("answered = %d, error = %v", outcomes.Answered(), err)
+				}
+			})
+		}
 	}
 }

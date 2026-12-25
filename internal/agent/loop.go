@@ -171,6 +171,9 @@ type runState struct {
 	// consecutiveFailures counts no-progress tool calls in this run; reset on any
 	// progress. At maxConsecutiveFailures the run halts into a model summary.
 	consecutiveFailures int
+	// answeredCalls holds the calls whose only outcomes were provider answers, so
+	// trackFailures can tell a repeat from a new question.
+	answeredCalls map[toolCallKey]bool
 	// consecutiveEmpty counts blank assistant turns in this run; reset on any turn
 	// that carries text or a tool call. At maxConsecutiveEmpty the run gives up.
 	// It lives here, not on *Agent, so concurrent sub-runs share no mutable state.
@@ -193,6 +196,9 @@ type runState struct {
 	// reject any earlier assistant turn without one.
 	hostAnswer bool
 }
+
+// toolCallKey identifies a tool call by what it asks for, ignoring its call ID.
+type toolCallKey struct{ name, args string }
 
 // runScopedTool is implemented by the in-package orchestration tools that need
 // the current run's state. dispatch prefers runScoped over Run, so these tools
@@ -452,21 +458,14 @@ func (a *Agent) handleBlankTurn(
 func (a *Agent) dispatchAndTrack(
 	ctx context.Context, rs *runState, tc schema.ToolCallBlock, turn []*schema.Message,
 ) ([]*schema.Message, string, error) {
-	result, failures, derr := a.dispatch(ctx, rs, tc)
+	result, outcome, derr := a.dispatch(ctx, rs, tc)
 	if derr != nil {
 		return turn, "", fmt.Errorf("agent: %w", derr)
 	}
 	// Tool errors ride in the result text, never as a Go error.
 	turn = append(turn, schema.ToolMessage(result, tc.ID))
 
-	// Credit every failed attempt (a batched code_execution can carry several), so a
-	// script probing N bad IDs reaches the ceiling instead of counting as one; any
-	// progress (a call with no failures) resets the streak.
-	if failures > 0 {
-		rs.consecutiveFailures += failures
-	} else {
-		rs.consecutiveFailures = 0
-	}
+	rs.trackFailures(tc, outcome)
 
 	// Post-dispatch halt check: interrupt or budget may have been crossed during this
 	// tool call; interrupt and budget take precedence over the consecutive-failure halt.
@@ -531,8 +530,10 @@ func (a *Agent) cancelOnInterrupt(cancel context.CancelFunc, poll time.Duration)
 	}
 }
 
-// dispatch audits the tool call and returns the no-progress failures to credit.
-func (a *Agent) dispatch(ctx context.Context, rs *runState, tc schema.ToolCallBlock) (string, int, error) {
+// dispatch audits the tool call and returns its reply and classified outcome.
+func (a *Agent) dispatch(
+	ctx context.Context, rs *runState, tc schema.ToolCallBlock,
+) (string, toolcall.Outcome, error) {
 	callID := ""
 	if a.newID != nil {
 		callID = a.newID()
@@ -551,27 +552,50 @@ func (a *Agent) dispatch(ctx context.Context, rs *runState, tc schema.ToolCallBl
 	case t != nil:
 		in.Prepare = a.prepareIO
 	}
-	reply, outcome, err := toolcall.Invoke(ctx, in)
-	if err != nil {
-		return "", 0, err
-	}
 
-	return reply, creditedFailures(outcome), nil
+	return toolcall.Invoke(ctx, in)
+}
+
+// trackFailures applies one tool call to the consecutive-failure streak. Every failed
+// attempt counts (a batched code_execution can carry several), so a script making N
+// denied or malformed requests reaches the ceiling instead of counting as one.
+//
+// A call whose only outcomes were provider answers leaves the streak alone. A 404 can
+// be the finding, so it is not a failure, but it must not clear earlier denials either.
+// Asking for the same thing again learns nothing, so each repeat counts as one failure.
+// Any other call without failures resets the streak.
+func (rs *runState) trackFailures(tc schema.ToolCallBlock, oc toolcall.Outcome) {
+	key := toolCallKey{name: tc.Name, args: tc.Arguments}
+	credited := creditedFailures(oc)
+	switch {
+	case credited > 0:
+		rs.consecutiveFailures += credited
+	case oc.Progress > 0 || oc.Answered == 0:
+		rs.consecutiveFailures = 0
+	case rs.answeredCalls[key]:
+		rs.consecutiveFailures++
+	default:
+		if rs.answeredCalls == nil {
+			rs.answeredCalls = make(map[toolCallKey]bool)
+		}
+		rs.answeredCalls[key] = true
+	}
 }
 
 // creditedFailures is how many no-progress failures to add to the consecutive-failure
-// streak for one tool call: the recorder's tally, floored at 1 for any non-OK outcome
-// so a denial or a Go error (which records no count) still counts. It is ZERO when the
-// call also made useful progress (a sub-4xx response) — a mixed-success code_execution
-// fan-out is not a stuck streak — and zero for a plain OK call.
+// streak for one tool call: the recorder's tally without the provider's answers,
+// floored at 1 for any other non-OK outcome so a denial or a Go error (which records no
+// count) or a script that stopped early still counts. It is ZERO when the call also
+// made useful progress (a sub-4xx response), since a mixed-success code_execution
+// fan-out is not a stuck streak, and zero for a plain OK call.
 func creditedFailures(oc toolcall.Outcome) int {
 	if oc.Progress > 0 {
 		return 0
 	}
-	if oc.Failures > 0 {
-		return oc.Failures
+	if unanswered := oc.Failures - oc.Answered; unanswered > 0 {
+		return unanswered
 	}
-	if oc.Outcome != audit.OutcomeOK {
+	if oc.Outcome != audit.OutcomeOK && (oc.Answered == 0 || oc.ScriptIncomplete) {
 		return 1
 	}
 

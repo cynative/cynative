@@ -403,8 +403,33 @@ func (c *Client) ExecuteStructured(
 	if err != nil {
 		return nil, c.egress.ScrubError(err)
 	}
-	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	markResponse(ctx, resp, len(out.Body), out.Truncated)
 	return out, nil
+}
+
+// markResponse records a response the caller is about to receive.
+func markResponse(ctx context.Context, resp *http.Response, responseBytes int, truncated bool) {
+	audit.MarkHTTP(ctx, resp.StatusCode, responseBytes, truncated)
+	if isAnswer(resp) {
+		audit.MarkAnswered(ctx)
+	}
+}
+
+// isAnswer reports whether an error response tells the caller something about the
+// resource: it is absent or gone, its state rules out the read (GitHub sends 409 for an
+// empty repository), or the credential cannot reach it. Other errors describe the
+// request or the service. That includes 400, although some AWS protocols send it for a
+// missing resource too. GitHub can send its rate limit as a 403, recognized here by its
+// headers. A throttled 403 that says so only in the body passes for an answer.
+func isAnswer(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusConflict, http.StatusGone:
+		return true
+	case http.StatusForbidden:
+		return resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-Ratelimit-Remaining") != "0"
+	default:
+		return false
+	}
 }
 
 // readResponse is shared by the dump and JavaScript exits. Consume at most one
@@ -607,7 +632,7 @@ func (c *Client) formatResponse(
 		dump = dumpResponse(resp, result.Body)
 	}
 	result.Truncated = result.Truncated || len(dump) > maxBytes
-	audit.MarkHTTP(ctx, resp.StatusCode, len(result.Body), result.Truncated)
+	markResponse(ctx, resp, len(result.Body), result.Truncated)
 	dump = clip(dump, maxBytes)
 	if result.Truncated {
 		if result.Reason != "" {

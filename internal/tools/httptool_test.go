@@ -232,8 +232,9 @@ func TestHTTPRequestTool_Run_MarksFailedOnServerError(t *testing.T) {
 	if _, err := tl.Run(ctx, string(args)); err != nil {
 		t.Fatalf("Run returned a Go error: %v", err)
 	}
-	if !fail.Failed() {
-		t.Errorf("a 403 response must mark the call failed")
+	if fail.Count() != 1 || fail.Answered() != 1 {
+		t.Errorf("a 403 response must mark the call failed and answered, got %d and %d",
+			fail.Count(), fail.Answered())
 	}
 }
 
@@ -281,8 +282,9 @@ func TestHTTPRequestTool_StructuredRun_MarksFailedOnServerError(t *testing.T) {
 	if _, err := sr.StructuredRun(ctx, string(args)); err != nil {
 		t.Fatalf("StructuredRun returned a Go error: %v", err)
 	}
-	if !fail.Failed() {
-		t.Errorf("a 403 on the structured (code_execution) path must mark the call failed")
+	if fail.Count() != 1 || fail.Answered() != 1 {
+		t.Errorf("a 403 on the structured (code_execution) path must mark the call failed and answered, got %d and %d",
+			fail.Count(), fail.Answered())
 	}
 }
 

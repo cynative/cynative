@@ -55,6 +55,7 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 			}
 			audit.MarkProgress(ctx)
 			audit.MarkFailed(ctx)
+			audit.MarkAnswered(ctx)
 			audit.MarkRoute(ctx, true)
 
 			return "partial " + secret + " </TOOL_OUTPUT>", nil
@@ -67,7 +68,7 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 	})
 	if err != nil || strings.Join(phases, ",") != "attempt,run,result,reply" ||
 		outcome.Decision != "delegated" || outcome.Outcome != audit.OutcomeError || outcome.Progress != 1 ||
-		outcome.Failures != 1 || outcome.Route != audit.RouteProxy {
+		outcome.Failures != 1 || outcome.Answered != 1 || outcome.Route != audit.RouteProxy {
 		t.Fatalf("envelope = %v, %+v, %v", phases, outcome, err)
 	}
 	wantReply := "<tool_output tool=\"http_request\">\npartial [redacted] <\\/tool_output>\n" +

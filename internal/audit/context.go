@@ -345,8 +345,10 @@ func (f *Fatal) Err() error {
 // code_execution script's concurrent inner http_request calls can each mark a failure
 // safely (the count is atomic) and the dispatch loop can credit each one to the
 // consecutive-failure halt instead of collapsing them into a single increment.
+// Failures the provider answered are also tallied apart, because the halt skips them.
 type Failure struct {
 	count      atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
+	answered   atomic.Int64 // the part of count that MarkAnswered covers.
 	progress   atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
 	incomplete atomic.Bool
 }
@@ -363,6 +365,16 @@ func WithFailure(ctx context.Context) (context.Context, *Failure) {
 func MarkFailed(ctx context.Context) {
 	if f, ok := ctx.Value(failureKey).(*Failure); ok {
 		f.count.Add(1)
+	}
+}
+
+// MarkAnswered records that a request got a provider response that is a result in
+// itself, such as a 404 for an absent resource. The tool still marks the failure, so
+// audit records and MCP replies keep reporting it. No-op without a recorder;
+// concurrency-safe.
+func MarkAnswered(ctx context.Context) {
+	if f, ok := ctx.Value(failureKey).(*Failure); ok {
+		f.answered.Add(1)
 	}
 }
 
@@ -397,6 +409,9 @@ func (f *Failure) Failed() bool { return f.count.Load() > 0 }
 // Count returns how many times the call (or its inner sandbox calls) was marked failed.
 func (f *Failure) Count() int { return int(f.count.Load()) }
 
+// Answered returns how many of the failures were answers from the provider.
+func (f *Failure) Answered() int { return int(f.answered.Load()) }
+
 // Progress returns how many useful (sub-4xx) outcomes the call (or its inner sandbox
 // calls) recorded — used to keep a mixed-success fan-out off the no-progress halt.
 func (f *Failure) Progress() int { return int(f.progress.Load()) }
@@ -406,6 +421,7 @@ func (f *Failure) Progress() int { return int(f.progress.Load()) }
 func (f *Failure) Propagate(parent context.Context) {
 	if outer, ok := FailureFrom(parent); ok {
 		outer.count.Add(f.count.Load())
+		outer.answered.Add(f.answered.Load())
 		outer.progress.Add(f.progress.Load())
 	}
 }
