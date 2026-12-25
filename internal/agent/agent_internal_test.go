@@ -1701,7 +1701,10 @@ func TestCreditedFailures(t *testing.T) {
 	}
 	answered := func(failures, answered int, incomplete bool) toolcall.Outcome {
 		return toolcall.Outcome{
-			Outcome: audit.OutcomeError, Failures: failures, Answered: answered, ScriptIncomplete: incomplete,
+			Outcome:          audit.OutcomeError,
+			Failures:         failures,
+			Answers:          make([]string, answered),
+			ScriptIncomplete: incomplete,
 		}
 	}
 	for name, tc := range map[string]struct {

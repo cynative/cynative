@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -62,7 +63,8 @@ func TestCodeExecution_MCPChildAuditFailureAbortsEnvelope(t *testing.T) {
 		Sink: sink, Scope: audit.Scope{CallID: "outer", Origin: "mcp"},
 		Tool: tool, Name: tool.Info().Name, Args: `{"code":"x"}`, Delegated: true,
 	})
-	if !errors.Is(err, audit.ErrLog) || reply != "" || outcome != (toolcall.Outcome{}) || len(sink.recs) != 3 {
+	if !errors.Is(err, audit.ErrLog) || reply != "" || !reflect.DeepEqual(outcome, toolcall.Outcome{}) ||
+		len(sink.recs) != 3 {
 		t.Fatalf("reply = %q; outcome = %+v; error = %v; records = %+v", reply, outcome, err, sink.recs)
 	}
 	assertMCPChildPair(t, sink.recs[1:], "http_request", audit.ViaCodeExecution, "delegated")

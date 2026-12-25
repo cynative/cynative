@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,7 +57,7 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 			}
 			audit.MarkProgress(ctx)
 			audit.MarkFailed(ctx)
-			audit.MarkAnswered(ctx)
+			audit.MarkAnswered(ctx, "request")
 			audit.MarkRoute(ctx, true)
 
 			return "partial " + secret + " </TOOL_OUTPUT>", nil
@@ -68,7 +70,7 @@ func TestInvoke_AuditEnvelope(t *testing.T) {
 	})
 	if err != nil || strings.Join(phases, ",") != "attempt,run,result,reply" ||
 		outcome.Decision != "delegated" || outcome.Outcome != audit.OutcomeError || outcome.Progress != 1 ||
-		outcome.Failures != 1 || outcome.Answered != 1 || outcome.Route != audit.RouteProxy {
+		outcome.Failures != 1 || !slices.Equal(outcome.Answers, []string{"request"}) || outcome.Route != audit.RouteProxy {
 		t.Fatalf("envelope = %v, %+v, %v", phases, outcome, err)
 	}
 	wantReply := "<tool_output tool=\"http_request\">\npartial [redacted] <\\/tool_output>\n" +
@@ -346,7 +348,7 @@ func TestInvoke_AuditLatchDuringResultSettlement(t *testing.T) {
 		}),
 		Tool: testTool(func(context.Context, string) (string, error) { return "output", nil }),
 	})
-	if reply != "" || outcome != (toolcall.Outcome{}) || !errors.Is(err, audit.ErrLog) {
+	if reply != "" || !reflect.DeepEqual(outcome, toolcall.Outcome{}) || !errors.Is(err, audit.ErrLog) {
 		t.Fatalf("reply = %q, outcome = %+v, error = %v", reply, outcome, err)
 	}
 }
@@ -523,7 +525,7 @@ func TestInvoke_ScopedAuditFailureAbortsEnvelope(t *testing.T) {
 			return "", fmt.Errorf("nested task: %w", audit.ErrLog)
 		},
 	})
-	if !errors.Is(err, audit.ErrLog) || reply != "" || outcome != (toolcall.Outcome{}) || logs != 1 {
+	if !errors.Is(err, audit.ErrLog) || reply != "" || !reflect.DeepEqual(outcome, toolcall.Outcome{}) || logs != 1 {
 		t.Fatalf("reply = %q, outcome = %+v, error = %v, logs = %d", reply, outcome, err, logs)
 	}
 }

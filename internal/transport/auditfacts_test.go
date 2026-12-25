@@ -138,7 +138,7 @@ func TestExecute_MarksProviderAnswers(t *testing.T) {
 				if _, err := executeLocation(ctx, c, args, &locationProvider{}, structured); err != nil {
 					t.Fatal(err)
 				}
-				if got := outcomes.Answered(); got != tc.want {
+				if got := len(outcomes.Answers()); got != tc.want {
 					t.Errorf("answered = %d, want %d", got, tc.want)
 				}
 			})
@@ -166,8 +166,55 @@ func TestExecute_UndeliveredResponseIsNotAnAnswer(t *testing.T) {
 				})
 				ctx, outcomes := audit.WithFailure(t.Context())
 				_, err := executeLocation(ctx, c, requestArgsForLocation(t, locationIssuer, 0), provider, structured)
-				if err == nil || outcomes.Answered() != 0 {
-					t.Errorf("answered = %d, error = %v", outcomes.Answered(), err)
+				if err == nil || len(outcomes.Answers()) != 0 {
+					t.Errorf("answers = %q, error = %v", outcomes.Answers(), err)
+				}
+			})
+		}
+	}
+}
+
+// The key must match for the same question and differ for any other, because a repeat
+// counts toward the failure streak and a new question does not.
+func TestExecute_AnswerKeyIdentifiesTheRequest(t *testing.T) {
+	t.Parallel()
+	const first = `{"method":"GET","url":"https://example.com/a","auth_provider":"loopback"}`
+	for name, tc := range map[string]struct {
+		args string
+		same bool
+	}{
+		"reordered": {`{ "auth_provider":"loopback", "url":"https://example.com/a", "method":"GET" }`, true},
+		"other limits": {
+			`{"method":"GET","url":"https://example.com/a","auth_provider":"loopback",` +
+				`"timeout_seconds":5,"max_response_body_size":4096}`, true,
+		},
+		"other url":    {`{"method":"GET","url":"https://example.com/b","auth_provider":"loopback"}`, false},
+		"other method": {`{"method":"HEAD","url":"https://example.com/a","auth_provider":"loopback"}`, false},
+		"other body":   {`{"method":"GET","url":"https://example.com/a","auth_provider":"loopback","body":"x"}`, false},
+		"other header": {
+			`{"method":"GET","url":"https://example.com/a","auth_provider":"loopback",` +
+				`"headers":[{"key":"X-Amz-Target","value":"Get"}]}`, false,
+		},
+	} {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/structured=%v", name, structured), func(t *testing.T) {
+				t.Parallel()
+				c := newLocationClient(redact.New(), func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Header:     make(http.Header),
+						Body:       http.NoBody,
+					}, nil
+				})
+				ctx, outcomes := audit.WithFailure(t.Context())
+				for _, args := range []string{first, tc.args} {
+					if _, err := executeLocation(ctx, c, args, &locationProvider{}, structured); err != nil {
+						t.Fatal(err)
+					}
+				}
+				keys := outcomes.Answers()
+				if len(keys) != 2 || (keys[0] == keys[1]) != tc.same {
+					t.Errorf("keys = %x, want same = %v", keys, tc.same)
 				}
 			})
 		}

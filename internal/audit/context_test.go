@@ -162,15 +162,18 @@ func TestFailure_Propagate(t *testing.T) {
 	child, counts := audit.WithFailure(parent)
 	audit.MarkFailed(child)
 	audit.MarkFailed(child)
-	audit.MarkAnswered(child)
+	audit.MarkAnswered(parent, "a")
+	audit.MarkAnswered(child, "b")
+	audit.MarkAnswered(child, "b")
 	audit.MarkProgress(child)
 	counts.Propagate(parent)
-	if total.Count() != 2 || total.Answered() != 1 || total.Progress() != 2 || counts.Progress() != 1 {
+	if total.Count() != 2 || total.Progress() != 2 || counts.Progress() != 1 ||
+		!slices.Equal(total.Answers(), []string{"a", "b", "b"}) {
 		t.Errorf(
-			"parent failures/answered/progress = %d/%d/%d, child progress = %d",
+			"parent failures/progress = %d/%d, answers = %q, child progress = %d",
 			total.Count(),
-			total.Answered(),
 			total.Progress(),
+			total.Answers(),
 			counts.Progress(),
 		)
 	}
@@ -179,7 +182,7 @@ func TestFailure_Propagate(t *testing.T) {
 func TestMarkAnswered_WithoutRecorder(t *testing.T) {
 	t.Parallel()
 
-	audit.MarkAnswered(t.Context()) // No recorder installed: a safe no-op.
+	audit.MarkAnswered(t.Context(), "a") // No recorder installed: a safe no-op.
 }
 
 func TestFailure_CountsProgress(t *testing.T) {

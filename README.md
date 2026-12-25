@@ -283,7 +283,7 @@ Cynative prints a short operational footer (timing, token usage) to **stderr** -
 | `max_total_tokens`<br>`CYNATIVE_MAX_TOTAL_TOKENS` | 0 (unbounded) | Per-session token ceiling, shared across the main loop, task sub-agents, the always-on verifier and interactive follow-ups. |
 | `max_iterations`<br>`CYNATIVE_MAX_ITERATIONS` | 32 | Max main-loop tool-calling iterations per turn. |
 | `max_subagent_iterations`<br>`CYNATIVE_MAX_SUBAGENT_ITERATIONS` | 10 | Max iterations inside a task sub-agent. |
-| `max_consecutive_failures`<br>`CYNATIVE_MAX_CONSECUTIVE_FAILURES` | 5 | Consecutive failed requests or tool calls before a halt-and-summarize (0 disables). Requests inside one script count separately. A provider's 404, 409, 410, or 403 without a rate-limit header is a result, so it counts only when the same call is repeated. |
+| `max_consecutive_failures`<br>`CYNATIVE_MAX_CONSECUTIVE_FAILURES` | 5 | Consecutive failed requests or tool calls before a halt-and-summarize (0 disables). Requests inside one script count separately. A provider's 404, 409, 410, or 403 without a rate-limit header is a result. It counts, once per tool call, only when the call repeats requests that already got one. |
 | `sandbox_max_concurrency`<br>`CYNATIVE_SANDBOX_MAX_CONCURRENCY` | 16 | Max concurrent in-sandbox tool calls. |
 
 Finding verification (`verify_findings` tool) makes extra model calls - budget for them on any run that produces findings.

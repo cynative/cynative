@@ -171,9 +171,9 @@ type runState struct {
 	// consecutiveFailures counts no-progress tool calls in this run; reset on any
 	// progress. At maxConsecutiveFailures the run halts into a model summary.
 	consecutiveFailures int
-	// answeredCalls holds the calls whose only outcomes were provider answers, so
+	// answered holds the keys of the requests a provider has answered in this run, so
 	// trackFailures can tell a repeat from a new question.
-	answeredCalls map[toolCallKey]bool
+	answered map[string]bool
 	// consecutiveEmpty counts blank assistant turns in this run; reset on any turn
 	// that carries text or a tool call. At maxConsecutiveEmpty the run gives up.
 	// It lives here, not on *Agent, so concurrent sub-runs share no mutable state.
@@ -196,9 +196,6 @@ type runState struct {
 	// reject any earlier assistant turn without one.
 	hostAnswer bool
 }
-
-// toolCallKey identifies a tool call by what it asks for, ignoring its call ID.
-type toolCallKey struct{ name, args string }
 
 // runScopedTool is implemented by the in-package orchestration tools that need
 // the current run's state. dispatch prefers runScoped over Run, so these tools
@@ -465,7 +462,7 @@ func (a *Agent) dispatchAndTrack(
 	// Tool errors ride in the result text, never as a Go error.
 	turn = append(turn, schema.ToolMessage(result, tc.ID))
 
-	rs.trackFailures(tc, outcome)
+	rs.trackFailures(outcome)
 
 	// Post-dispatch halt check: interrupt or budget may have been crossed during this
 	// tool call; interrupt and budget take precedence over the consecutive-failure halt.
@@ -562,24 +559,34 @@ func (a *Agent) dispatch(
 //
 // A call whose only outcomes were provider answers leaves the streak alone. A 404 can
 // be the finding, so it is not a failure, but it must not clear earlier denials either.
-// Asking for the same thing again learns nothing, so each repeat counts as one failure.
-// Any other call without failures resets the streak.
-func (rs *runState) trackFailures(tc schema.ToolCallBlock, oc toolcall.Outcome) {
-	key := toolCallKey{name: tc.Name, args: tc.Arguments}
+// If the run already had every one of those answers, the call learned nothing and counts
+// as one failure. It counts once however many requests it repeats, because running an
+// edited script over the same names is a normal way to fix its output. Any other call
+// without failures resets the streak.
+func (rs *runState) trackFailures(oc toolcall.Outcome) {
+	learned := rs.recordAnswers(oc.Answers)
 	credited := creditedFailures(oc)
 	switch {
 	case credited > 0:
 		rs.consecutiveFailures += credited
-	case oc.Progress > 0 || oc.Answered == 0:
+	case oc.Progress > 0 || len(oc.Answers) == 0:
 		rs.consecutiveFailures = 0
-	case rs.answeredCalls[key]:
+	case !learned:
 		rs.consecutiveFailures++
-	default:
-		if rs.answeredCalls == nil {
-			rs.answeredCalls = make(map[toolCallKey]bool)
-		}
-		rs.answeredCalls[key] = true
 	}
+}
+
+// recordAnswers remembers the answered requests and reports whether any was new.
+func (rs *runState) recordAnswers(requests []string) bool {
+	known := len(rs.answered)
+	if rs.answered == nil {
+		rs.answered = make(map[string]bool, len(requests))
+	}
+	for _, r := range requests {
+		rs.answered[r] = true
+	}
+
+	return len(rs.answered) > known
 }
 
 // creditedFailures is how many no-progress failures to add to the consecutive-failure
@@ -592,10 +599,10 @@ func creditedFailures(oc toolcall.Outcome) int {
 	if oc.Progress > 0 {
 		return 0
 	}
-	if unanswered := oc.Failures - oc.Answered; unanswered > 0 {
+	if unanswered := oc.Failures - len(oc.Answers); unanswered > 0 {
 		return unanswered
 	}
-	if oc.Outcome != audit.OutcomeOK && (oc.Answered == 0 || oc.ScriptIncomplete) {
+	if oc.ScriptIncomplete || (oc.Outcome != audit.OutcomeOK && len(oc.Answers) == 0) {
 		return 1
 	}
 

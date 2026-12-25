@@ -3,6 +3,7 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -380,6 +381,9 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 
 	status := resp.StatusCode
 	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
+	if ferr == nil {
+		c.markAnswer(ctx, resp, arguments)
+	}
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -403,16 +407,24 @@ func (c *Client) ExecuteStructured(
 	if err != nil {
 		return nil, c.egress.ScrubError(err)
 	}
-	markResponse(ctx, resp, len(out.Body), out.Truncated)
+	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	c.markAnswer(ctx, resp, arguments)
 	return out, nil
 }
 
-// markResponse records a response the caller is about to receive.
-func markResponse(ctx context.Context, resp *http.Response, responseBytes int, truncated bool) {
-	audit.MarkHTTP(ctx, resp.StatusCode, responseBytes, truncated)
-	if isAnswer(resp) {
-		audit.MarkAnswered(ctx)
+// markAnswer records an error response that is a result in itself. The key covers what
+// the request asked for, however the JSON was written, and leaves out the limits on
+// reading the reply. It is a digest, so the recorder holds no request text.
+func (c *Client) markAnswer(ctx context.Context, resp *http.Response, arguments string) {
+	if !isAnswer(resp) {
+		return
 	}
+	var args RequestArgs
+	_ = c.decodeRequestArgs(arguments, &args) // do has already decoded these arguments.
+	args.TimeoutSeconds, args.MaxResponseBodySize = 0, 0
+	raw, _ := json.Marshal(args) // RequestArgs holds only strings and integers, so it always marshals.
+	key := sha256.Sum256(raw)
+	audit.MarkAnswered(ctx, string(key[:]))
 }
 
 // isAnswer reports whether an error response tells the caller something about the
@@ -632,7 +644,7 @@ func (c *Client) formatResponse(
 		dump = dumpResponse(resp, result.Body)
 	}
 	result.Truncated = result.Truncated || len(dump) > maxBytes
-	markResponse(ctx, resp, len(result.Body), result.Truncated)
+	audit.MarkHTTP(ctx, resp.StatusCode, len(result.Body), result.Truncated)
 	dump = clip(dump, maxBytes)
 	if result.Truncated {
 		if result.Reason != "" {

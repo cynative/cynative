@@ -96,12 +96,16 @@ func getCall(srv *httptest.Server, path string) *schema.Message {
 
 // scriptCall reads the paths in order from one script that handles every rejection.
 func scriptCall(srv *httptest.Server, paths ...string) *schema.Message {
+	return codeCall(readAll(srv, paths...))
+}
+
+func readAll(srv *httptest.Server, paths ...string) string {
 	var code strings.Builder
 	for _, p := range paths {
 		fmt.Fprintf(&code, "try { await http_request(%s) } catch (e) {}\n", getArgs(srv, p))
 	}
 
-	return codeCall(code.String())
+	return code.String()
 }
 
 func codeCall(code string) *schema.Message {
@@ -119,6 +123,36 @@ func TestRun_ProviderAnswersDoNotHalt(t *testing.T) {
 	)
 	if halted {
 		t.Error("distinct provider answers halted the run")
+	}
+}
+
+// TestRun_EditedScriptOverSameNamesCountsOnce covers fixing a script's output by running
+// it again. Each rerun repeats every request but counts as a single failure.
+func TestRun_EditedScriptOverSameNamesCountsOnce(t *testing.T) {
+	t.Parallel()
+	srv := statusServer(t)
+	names := []string{"/404/a", "/403/b", "/404/c", "/404/d", "/404/e"}
+	rerun := func(edit string) *schema.Message { return codeCall(readAll(srv, names...) + edit) }
+	if halted, _ := runBreaker(t, srv, 3, rerun("//1"), rerun("//2"), rerun("//3")); halted {
+		t.Error("two reruns halted a run that allows three failures")
+	}
+	if halted, _ := runBreaker(t, srv, 3, rerun("//1"), rerun("//2"), rerun("//3"), rerun("//4")); !halted {
+		t.Error("three reruns that learned nothing did not halt")
+	}
+}
+
+// TestRun_NewAnswerAmongRepeatsDoesNotCount covers a script that learns one more thing
+// each time, including one that repeats a request it has just made.
+func TestRun_NewAnswerAmongRepeatsDoesNotCount(t *testing.T) {
+	t.Parallel()
+	srv := statusServer(t)
+	halted, _ := runBreaker(t, srv, 1,
+		scriptCall(srv, "/404/a", "/404/a", "/404/a"),
+		scriptCall(srv, "/404/a", "/404/b"),
+		scriptCall(srv, "/404/a", "/404/b", "/404/c"),
+	)
+	if halted {
+		t.Error("a script with a new answer counted as a failure")
 	}
 }
 
@@ -162,6 +196,10 @@ func TestRun_StuckCallsStillHalt(t *testing.T) {
 		},
 		"the same absent resource again": {
 			getCall(srv, "/404/a"), getCall(srv, "/404/a"), getCall(srv, "/404/a"), getCall(srv, "/404/a"),
+		},
+		"edited scripts and direct calls for one absent resource": {
+			codeCall(readAll(srv, "/404/a") + "//1"), codeCall(readAll(srv, "/404/a") + "//2"),
+			getCall(srv, "/404/a"), codeCall(readAll(srv, "/404/a") + "//3"),
 		},
 		"scripts that crash after an answer": {
 			codeCall("await http_request(" + getArgs(srv, "/404/a") + "); boom1()"),
