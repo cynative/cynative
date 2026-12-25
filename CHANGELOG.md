@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.16.1](https://github.com/cynative/cynative/compare/v1.16.0...v1.16.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agent:** keep provider answers out of the failure streak ([#605](https://github.com/cynative/cynative/issues/605)) ([d1b15d0](https://github.com/cynative/cynative/commit/d1b15d000871d14b712a86b658b5827915ff0a9f))
+
+
+### Dependencies
+
+* bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump aws-actions/configure-aws-credentials from 6.3.2 to 6.3.3 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/charmbracelet/x/ansi from 0.12.1 to 0.12.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/go-openapi/strfmt from 0.28.1 to 0.28.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/goreleaser/goreleaser/v2 from 2.20.6 to 2.20.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/goreleaser/nfpm/v2 from 2.49.1 to 2.49.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/mattn/go-runewidth from 0.0.33 to 0.0.34 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/sourcegraph/go-diff from 0.12.0 to 0.13.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/theupdateframework/go-tuf from 0.7.1 to 0.7.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github/codeql-action/analyze from 4.39.5 to 4.39.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github/codeql-action/init from 4.39.5 to 4.39.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump google-github-actions/auth from 3.0.0 to 3.1.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump googleapis/release-please-action from 5.0.0 to 5.0.4 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+
 ## [1.16.0](https://github.com/cynative/cynative/compare/v1.15.2...v1.16.0) (2026-12-25)
 
 
