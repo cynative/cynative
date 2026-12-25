@@ -1,6 +1,6 @@
 module github.com/cynative/cynative
 
-go 1.27.4
+go 1.27.5
 
 require (
 	charm.land/glamour/v2 v2.1.0
@@ -114,6 +114,7 @@ require (
 	github.com/alfatraining/structtag v1.0.0 // indirect
 	github.com/alingse/asasalint v0.0.11 // indirect
 	github.com/alingse/nilnesserr v0.2.0 // indirect
+	github.com/anchore/ar v0.1.0 // indirect
 	github.com/anchore/go-macholibre v0.1.1 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/apache/arrow-go/v18 v18.9.0 // indirect
@@ -146,7 +147,6 @@ require (
 	github.com/bkielbasa/cyclop v1.2.3 // indirect
 	github.com/blacktop/go-dwarf v1.1.0 // indirect
 	github.com/blacktop/go-macho v1.1.302 // indirect
-	github.com/blakesmith/ar v0.0.0-20190502131153-809d4375e1fb // indirect
 	github.com/blizzy78/varnamelen v0.8.0 // indirect
 	github.com/bluesky-social/indigo v0.0.0-20240813042137-4006c0eca043 // indirect
 	github.com/bombsimon/wsl/v4 v4.7.0 // indirect
@@ -174,7 +174,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/fang v1.0.1 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20260811164956-006e29f97886 // indirect
-	github.com/charmbracelet/x/ansi v0.12.1 // indirect
+	github.com/charmbracelet/x/ansi v0.12.2 // indirect
 	github.com/charmbracelet/x/exp/charmtone v0.0.0-20260622092256-25656177ba8e // indirect
 	github.com/charmbracelet/x/exp/slice v0.0.0-20260330094520-2dce04b6f8a4 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
@@ -245,7 +245,7 @@ require (
 	github.com/go-openapi/runtime v0.35.0 // indirect
 	github.com/go-openapi/runtime/server-middleware v0.35.0 // indirect
 	github.com/go-openapi/spec v1.0.4 // indirect
-	github.com/go-openapi/strfmt v0.28.1 // indirect
+	github.com/go-openapi/strfmt v0.28.2 // indirect
 	github.com/go-openapi/swag/conv v0.31.0 // indirect
 	github.com/go-openapi/swag/fileutils v0.31.0 // indirect
 	github.com/go-openapi/swag/jsonutils v0.31.0 // indirect
@@ -306,8 +306,8 @@ require (
 	github.com/goreleaser/chglog v0.7.6 // indirect
 	github.com/goreleaser/fileglob v1.4.1 // indirect
 	github.com/goreleaser/go-shellwords v1.0.13 // indirect
-	github.com/goreleaser/goreleaser/v2 v2.20.6 // indirect
-	github.com/goreleaser/nfpm/v2 v2.49.1 // indirect
+	github.com/goreleaser/goreleaser/v2 v2.20.7 // indirect
+	github.com/goreleaser/nfpm/v2 v2.49.2 // indirect
 	github.com/goreleaser/quill v0.0.0-20260630015114-8310f3e9a321 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
@@ -375,7 +375,7 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-mastodon v0.0.13 // indirect
-	github.com/mattn/go-runewidth v0.0.33 // indirect
+	github.com/mattn/go-runewidth v0.0.34 // indirect
 	github.com/mgechev/revive v1.18.0 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/mitchellh/copystructure v1.2.0 // indirect
@@ -464,7 +464,7 @@ require (
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	github.com/slack-go/slack v0.36.0 // indirect
 	github.com/sonatard/noctx v0.5.1 // indirect
-	github.com/sourcegraph/go-diff v0.12.0 // indirect
+	github.com/sourcegraph/go-diff v0.13.0 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	github.com/spf13/afero v1.16.1 // indirect
 	github.com/spf13/cast v1.11.0 // indirect
@@ -478,7 +478,7 @@ require (
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
 	github.com/tetafro/godot v1.5.6 // indirect
-	github.com/theupdateframework/go-tuf v0.7.1 // indirect
+	github.com/theupdateframework/go-tuf v0.7.2 // indirect
 	github.com/theupdateframework/go-tuf/v2 v2.6.0 // indirect
 	github.com/tidwall/gjson v1.22.0 // indirect
 	github.com/tidwall/match v1.2.2 // indirect
