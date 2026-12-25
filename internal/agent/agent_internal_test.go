@@ -1699,6 +1699,14 @@ func TestCreditedFailures(t *testing.T) {
 	oc := func(outcome string, failures, progress int) toolcall.Outcome {
 		return toolcall.Outcome{Outcome: outcome, Failures: failures, Progress: progress}
 	}
+	answered := func(failures, answered int, incomplete bool) toolcall.Outcome {
+		return toolcall.Outcome{
+			Outcome:          audit.OutcomeError,
+			Failures:         failures,
+			Answers:          make([]string, answered),
+			ScriptIncomplete: incomplete,
+		}
+	}
 	for name, tc := range map[string]struct {
 		oc   toolcall.Outcome
 		want int
@@ -1708,6 +1716,10 @@ func TestCreditedFailures(t *testing.T) {
 		"go error floors to one":      {oc(audit.OutcomeError, 0, 0), 1},
 		"ok is zero":                  {oc(audit.OutcomeOK, 0, 0), 0},
 		"progress overrides failures": {oc(audit.OutcomeError, 5, 2), 0}, // mixed fan-out → not stuck.
+		"answers are not failures":    {answered(4, 4, false), 0},
+		"only the rest is credited":   {answered(5, 3, false), 2},
+		"crash after answers":         {answered(3, 3, true), 1},
+		"crash is not added twice":    {answered(3, 1, true), 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1746,11 +1758,11 @@ func TestDispatch_CountsEachInnerFailure(t *testing.T) {
 		runID: "r",
 	}
 
-	_, failures, err := a.dispatch(context.Background(), rs, dispatchTC("multifail", "{}"))
+	_, outcome, err := a.dispatch(context.Background(), rs, dispatchTC("multifail", "{}"))
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-	if failures != 3 {
+	if failures := creditedFailures(outcome); failures != 3 {
 		t.Errorf("dispatch failures = %d, want 3 (one per inner mark)", failures)
 	}
 }
@@ -1783,11 +1795,11 @@ func TestDispatch_MixedOutcomeCreditsZero(t *testing.T) {
 		runID: "r",
 	}
 
-	_, credited, err := a.dispatch(context.Background(), rs, dispatchTC("mixed", "{}"))
+	_, outcome, err := a.dispatch(context.Background(), rs, dispatchTC("mixed", "{}"))
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-	if credited != 0 {
+	if credited := creditedFailures(outcome); credited != 0 {
 		t.Errorf("a mixed-success call must credit 0 failures (made progress), got %d", credited)
 	}
 }

@@ -3,6 +3,7 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -380,6 +381,9 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 
 	status := resp.StatusCode
 	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
+	if ferr == nil {
+		c.markAnswer(ctx, resp, arguments)
+	}
 
 	return body, status, c.egress.ScrubError(ferr)
 }
@@ -404,7 +408,40 @@ func (c *Client) ExecuteStructured(
 		return nil, c.egress.ScrubError(err)
 	}
 	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	c.markAnswer(ctx, resp, arguments)
 	return out, nil
+}
+
+// markAnswer records an error response that is a result in itself. The key covers what
+// the request asked for, however the JSON was written, and leaves out the limits on
+// reading the reply. It is a digest, so the recorder holds no request text.
+func (c *Client) markAnswer(ctx context.Context, resp *http.Response, arguments string) {
+	if !isAnswer(resp) {
+		return
+	}
+	var args RequestArgs
+	_ = c.decodeRequestArgs(arguments, &args) // do has already decoded these arguments.
+	args.TimeoutSeconds, args.MaxResponseBodySize = 0, 0
+	raw, _ := json.Marshal(args) // RequestArgs holds only strings and integers, so it always marshals.
+	key := sha256.Sum256(raw)
+	audit.MarkAnswered(ctx, string(key[:]))
+}
+
+// isAnswer reports whether an error response tells the caller something about the
+// resource: it is absent or gone, its state rules out the read (GitHub sends 409 for an
+// empty repository), or the credential cannot reach it. Other errors describe the
+// request or the service. That includes 400, although some AWS protocols send it for a
+// missing resource too. GitHub can send its rate limit as a 403, recognized here by its
+// headers. A throttled 403 that says so only in the body passes for an answer.
+func isAnswer(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusConflict, http.StatusGone:
+		return true
+	case http.StatusForbidden:
+		return resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-Ratelimit-Remaining") != "0"
+	default:
+		return false
+	}
 }
 
 // readResponse is shared by the dump and JavaScript exits. Consume at most one

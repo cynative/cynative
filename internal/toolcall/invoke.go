@@ -39,6 +39,7 @@ type Outcome struct {
 	Result           string
 	Route            string
 	Failures         int
+	Answers          []string // Request keys of the failures that were provider answers, such as a 404.
 	Progress         int
 	ScriptIncomplete bool
 	Facts            audit.ResultFacts
@@ -177,7 +178,7 @@ func (in Invocation) runIO(ctx context.Context) (Outcome, bool, error) {
 		return outcome, unfenced, fatal
 	}
 
-	outcome.Failures, outcome.Progress = failure.Count(), failure.Progress()
+	outcome.Failures, outcome.Answers, outcome.Progress = failure.Count(), failure.Answers(), failure.Progress()
 	outcome.ScriptIncomplete = failure.ScriptIncomplete()
 	outcome.Facts.Progress, outcome.Facts.ScriptIncomplete = outcome.Progress, outcome.ScriptIncomplete
 	switch {

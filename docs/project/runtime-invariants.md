@@ -29,7 +29,13 @@ and [threat model](threat-model.md).
 3. Follow [httptool.go](../../internal/tools/httptool.go). When a nil Go error accompanies a
    failure message, call `audit.MarkFailed(ctx)`. Call `audit.MarkProgress(ctx)` on useful work.
    HTTP status 400 and above counts as failure. The sandbox forwards both counts to the loop
-   for `max_consecutive_failures`.
+   for `max_consecutive_failures`. The transport also calls `audit.MarkAnswered` for a 403, 404,
+   409 or 410 from the provider, because that can be the finding. The loop leaves those out of
+   the streak, and they never reset it. A tool call that only gets answers the run already had
+   counts as one failure. The request itself is the key, so editing a script does not hide a
+   repeat. A 403 with `Retry-After` or `X-RateLimit-Remaining: 0` is a rate limit and counts.
+   Audit records and MCP replies still report every one as a failure. Never mark an answer for
+   a request refused before dispatch.
 4. Preserve [toolcall.Invoke](../../internal/toolcall/invoke.go) audit ordering and result
    fencing. When the Go error is nil, only host-authored constants with no external text
    may bypass `toolcall.WrapUntrusted`.

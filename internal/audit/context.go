@@ -345,10 +345,15 @@ func (f *Fatal) Err() error {
 // code_execution script's concurrent inner http_request calls can each mark a failure
 // safely (the count is atomic) and the dispatch loop can credit each one to the
 // consecutive-failure halt instead of collapsing them into a single increment.
+// Failures the provider answered are also listed apart, because the halt treats them
+// differently.
 type Failure struct {
 	count      atomic.Int64 // no-progress outcomes (errors, denials, >=400 responses).
 	progress   atomic.Int64 // useful outcomes (a <400 response), so a mixed fan-out is not "stuck".
 	incomplete atomic.Bool
+
+	mu      sync.Mutex
+	answers []string // one request key per MarkAnswered, repeats included; guarded by mu.
 }
 
 // WithFailure installs a fresh Failure recorder on ctx and returns it.
@@ -364,6 +369,22 @@ func MarkFailed(ctx context.Context) {
 	if f, ok := ctx.Value(failureKey).(*Failure); ok {
 		f.count.Add(1)
 	}
+}
+
+// MarkAnswered records that a request got a provider response that is a result in
+// itself, such as a 404 for an absent resource. request is an opaque key that is equal
+// for equal requests. The tool still marks the failure, so audit records and MCP replies
+// keep reporting it. No-op without a recorder; concurrency-safe.
+func MarkAnswered(ctx context.Context, request string) {
+	if f, ok := ctx.Value(failureKey).(*Failure); ok {
+		f.addAnswers(request)
+	}
+}
+
+func (f *Failure) addAnswers(requests ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers = append(f.answers, requests...)
 }
 
 // FailureFrom returns the failure recorder installed on ctx, if any.
@@ -397,6 +418,15 @@ func (f *Failure) Failed() bool { return f.count.Load() > 0 }
 // Count returns how many times the call (or its inner sandbox calls) was marked failed.
 func (f *Failure) Count() int { return int(f.count.Load()) }
 
+// Answers returns the request key of every failure that was an answer from the
+// provider. The caller owns the slice.
+func (f *Failure) Answers() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.answers)
+}
+
 // Progress returns how many useful (sub-4xx) outcomes the call (or its inner sandbox
 // calls) recorded — used to keep a mixed-success fan-out off the no-progress halt.
 func (f *Failure) Progress() int { return int(f.progress.Load()) }
@@ -406,6 +436,7 @@ func (f *Failure) Progress() int { return int(f.progress.Load()) }
 func (f *Failure) Propagate(parent context.Context) {
 	if outer, ok := FailureFrom(parent); ok {
 		outer.count.Add(f.count.Load())
+		outer.addAnswers(f.Answers()...)
 		outer.progress.Add(f.progress.Load())
 	}
 }

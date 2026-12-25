@@ -97,13 +97,13 @@ func dispatchLookup(t *testing.T, failing bool, outcome apiref.Outcome) ([]audit
 	tool := tools.NewAPIReferenceTool([]auth.Provider{p}, nil, sink)
 	a := auditAgent(sink, map[string]schema.InvokableTool{"api_reference": tool})
 	rs := &runState{depth: 1, out: io.Discard, runID: "R"}
-	_, credited, err := a.dispatch(context.Background(), rs, dispatchTC("api_reference",
+	_, result, err := a.dispatch(context.Background(), rs, dispatchTC("api_reference",
 		`{"connector":"kubernetes","model":"apps/v1","operation":"listThings","kubernetes_auth":{}}`))
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
 
-	return sink.recs, credited
+	return sink.recs, creditedFailures(result)
 }
 
 // TestDispatch_TargetedLookupAuditsEachRead pins the record order (the lookup's attempt, a pair per read, the
