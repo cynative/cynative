@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
 	"github.com/cynative/cynative/internal/audit"
@@ -140,6 +141,10 @@ func TestMCP_CommandWiring(t *testing.T) {
 	var gotGate *workgate.Gate
 	var gotRedactor *redact.Redactor
 	report := make(chan struct{})
+	d.adcAnchored = func() bool {
+		t.Error("MCP checked the model's default credentials")
+		return false
+	}
 	d.loadConfig = func(path string) (config.Config, error) {
 		if path != "local.yaml" {
 			t.Errorf("config path = %q", path)
@@ -216,8 +221,13 @@ func TestDoctor_MCP(t *testing.T) {
 	t.Parallel()
 	p := newMCPTestPorts(t)
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	p.d.adcAnchored = func() bool {
+		t.Error("MCP checked the model's default credentials")
+		return false
+	}
 	p.d.loadConfig = func(string) (config.Config, error) {
-		cfg := config.Config{}
+		cfg := cfgWith("vertex", "gemini-2.5-pro") // needs ADC, which MCP must not check.
+		cfg.LLM.Keys = []schemas.Key{{VertexKeyConfig: &schemas.VertexKeyConfig{}}}
 		cfg.Audit.Enabled, cfg.Audit.Path = true, path
 		return cfg, nil
 	}

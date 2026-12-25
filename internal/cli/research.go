@@ -169,7 +169,11 @@ type deps struct {
 	// newEgress builds the operator's outbound routing policy from the
 	// environment. Production reads the real variables in the shell; tests
 	// inject a policy or an error.
-	newEgress          func() (*auth.Egress, error)
+	newEgress func() (*auth.Egress, error)
+	// adcAnchored reports whether the operator named Google's default
+	// credentials file or its well-known path is absolute. Production reads the
+	// environment in the shell.
+	adcAnchored        func() bool
 	newChatModel       func(ctx context.Context, cfg config.Config, recordUsage func(schema.Usage)) (chatModel, error)
 	newHTTPRequestTool func(
 		providers []auth.Provider, egress *auth.Egress, surface tools.Surface, r *redact.Redactor,
@@ -306,7 +310,7 @@ func (d *deps) runResearch(ctx context.Context, req runRequest, cfg config.Confi
 
 	// Structural LLM gate (local, no network): render the LLM block and abort
 	// before building anything LLM-dependent. Connectors are already shown above.
-	if verr := config.ValidateLLM(&cfg.LLM); verr != nil {
+	if verr := d.checkLLM(&cfg.LLM); verr != nil {
 		d.ui.RenderLLM(d.errOut, llmConfigStatus(cfg, verr))
 
 		return ErrLLMUnavailable

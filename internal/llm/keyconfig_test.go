@@ -244,3 +244,65 @@ func TestValidateKeyPresence_BaseURLStillNeedsKey(t *testing.T) {
 		t.Errorf("base_url with no key entry must still be flagged, got %v", err)
 	}
 }
+
+func TestValidateVertexADC(t *testing.T) {
+	t.Parallel()
+
+	secret := func(v string) schemas.SecretVar { return schemas.SecretVar{Val: v} }
+	vertex := func(edit func(*schemas.VertexKeyConfig)) schemas.Key {
+		return keyWithConfig(func(k *schemas.Key) {
+			k.VertexKeyConfig = &schemas.VertexKeyConfig{ProjectID: secret("p"), Region: secret("r")}
+			if edit != nil {
+				edit(k.VertexKeyConfig)
+			}
+		})
+	}
+	usesADC := vertex(nil)
+	hasCredentials := vertex(func(c *schemas.VertexKeyConfig) { c.AuthCredentials = secret("{}") })
+	audience := secret("aud")
+	federated := vertex(func(c *schemas.VertexKeyConfig) {
+		c.AWSWorkloadIdentity = &schemas.VertexAWSWorkloadIdentityConfig{Audience: audience}
+	})
+	noAudience := vertex(func(c *schemas.VertexKeyConfig) {
+		c.AWSWorkloadIdentity = &schemas.VertexAWSWorkloadIdentityConfig{}
+	})
+	withValue := vertex(nil)
+	withValue.Value = secret("api-key")
+
+	cases := []struct {
+		name     string
+		provider string
+		keys     []schemas.Key
+		anchored bool
+		refused  bool
+	}{
+		{name: "ADC under a relative path", provider: "vertex", keys: []schemas.Key{usesADC}, refused: true},
+		{name: "ADC under an absolute path", provider: "vertex", keys: []schemas.Key{usesADC}, anchored: true},
+		{name: "auth_credentials", provider: "vertex", keys: []schemas.Key{hasCredentials}},
+		{name: "AWS workload identity", provider: "vertex", keys: []schemas.Key{federated}},
+		{name: "AWS block without an audience", provider: "vertex", keys: []schemas.Key{noAudience}, refused: true},
+		{name: "key value", provider: "vertex", keys: []schemas.Key{withValue}, refused: true},
+		{name: "second key", provider: "vertex", keys: []schemas.Key{hasCredentials, usesADC}, refused: true},
+		{name: "no vertex block", provider: "vertex", keys: []schemas.Key{keyWithConfig(nil)}},
+		{name: "another provider", provider: "openai", keys: []schemas.Key{usesADC}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			entry := llm.ProviderEntry{Provider: tc.provider, Keys: tc.keys}
+			err := llm.ValidateVertexADC(&entry, tc.anchored)
+			if errors.Is(err, llm.ErrVertexADCPath) != tc.refused || (!tc.refused && err != nil) {
+				t.Errorf("ValidateVertexADC() = %v, want refused = %t", err, tc.refused)
+			}
+		})
+	}
+}
+
+func TestValidateVertexADC_NilEntry(t *testing.T) {
+	t.Parallel()
+
+	if err := llm.ValidateVertexADC(nil, false); err != nil {
+		t.Errorf("ValidateVertexADC(nil) = %v, want nil", err)
+	}
+}

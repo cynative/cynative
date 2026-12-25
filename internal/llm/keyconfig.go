@@ -69,6 +69,29 @@ func ValidateKeyConfigs(entry *ProviderEntry) error {
 	return nil // every other provider's per-key config is optional or absent.
 }
 
+// ValidateVertexADC returns ErrVertexADCPath when a Vertex key relies on Google
+// Application Default Credentials and anchored is false. Bifrost then calls the
+// Google SDK, which joins its default file to an empty APPDATA on Windows and
+// would read it from the working directory. A checkout could then choose the
+// Google account a run signs in with. The order mirrors Bifrost's
+// getAuthTokenSource: AWS federation, then auth_credentials, then ADC. A key
+// value is no exemption, because Bifrost uses it only for Gemini, Gemma and
+// fine-tuned models and goes through getAuthTokenSource for the rest.
+func ValidateVertexADC(entry *ProviderEntry, anchored bool) error {
+	if entry == nil || anchored || schemas.ModelProvider(entry.Provider) != schemas.Vertex {
+		return nil
+	}
+
+	for i := range entry.Keys {
+		cfg := entry.Keys[i].VertexKeyConfig
+		if cfg != nil && !cfg.AWSWorkloadIdentity.IsSet() && cfg.AuthCredentials.GetValue() == "" {
+			return ErrVertexADCPath
+		}
+	}
+
+	return nil
+}
+
 // requireKeyConfigs returns keyConfigError unless every configured key carries
 // the provider's required config (zero keys also fail).
 func requireKeyConfigs(

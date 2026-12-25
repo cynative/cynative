@@ -21,7 +21,18 @@ func llmOKStatus(cfg config.Config) ui.LLMStatus {
 	}
 }
 
-// llmConfigStatus maps a config.ValidateLLM error to a Tier-1 onboarding block
+// checkLLM validates the LLM block, then where its credentials would be read
+// from. It runs before anything builds a chat model. MCP has no model and skips
+// it, so a server started without APPDATA keeps working.
+func (d *deps) checkLLM(entry *llm.ProviderEntry) error {
+	if err := config.ValidateLLM(entry); err != nil {
+		return err
+	}
+
+	return llm.ValidateVertexADC(entry, d.adcAnchored())
+}
+
+// llmConfigStatus maps a checkLLM error to a Tier-1 onboarding block
 // (no provider) or a Tier-2 ✗ fix line (provider set but otherwise invalid).
 func llmConfigStatus(cfg config.Config, err error) ui.LLMStatus {
 	if errors.Is(err, config.ErrLLMProviderMissing) {
@@ -58,6 +69,10 @@ func llmConfigStatus(cfg config.Config, err error) ui.LLMStatus {
 		} else {
 			s.Hint = "Set the required env var (see docs/providers/README.md for this provider's setup)."
 		}
+	case errors.Is(err, llm.ErrVertexADCPath):
+		s.Reason = "no absolute path to Google default credentials"
+		s.Hint = "Set APPDATA to an absolute path, or set " +
+			"GOOGLE_APPLICATION_CREDENTIALS or llm.vertex.auth_credentials. See docs/providers/vertex.md."
 	case errors.Is(err, llm.ErrInvalidReasoningEffort),
 		errors.Is(err, llm.ErrInvalidReasoningMaxTokens),
 		errors.Is(err, llm.ErrReasoningConflict):

@@ -132,7 +132,7 @@ func llmDoctorProbeMismatchStatus(cfg config.Config) ui.LLMStatus {
 // runDoctor prints banner → connector inventory → LLM status and returns
 // ErrLLMUnavailable or ErrDoctorNotReady when health checks fail.
 // Ambient connector absences (verbose-only) do not fail the command.
-// With liveLLM, a tool-less Generate runs only after ValidateLLM passes.
+// With liveLLM, a tool-less Generate runs only after checkLLM passes.
 func (d *deps) runDoctor(ctx context.Context, cfg config.Config, verbose, liveLLM bool) error {
 	d.ui.RenderBanner(d.errOut)
 
@@ -147,7 +147,7 @@ func (d *deps) runDoctor(ctx context.Context, cfg config.Config, verbose, liveLL
 	}
 	health := connectorHealthFromViews(views)
 
-	if verr := config.ValidateLLM(&cfg.LLM); verr != nil {
+	if verr := d.checkLLM(&cfg.LLM); verr != nil {
 		d.ui.RenderLLM(d.errOut, llmConfigStatus(cfg, verr))
 		fmt.Fprintln(d.errOut, "Doctor: not ready")
 		fmt.Fprintln(d.errOut, "  Connector checks may perform live read-only network calls.")

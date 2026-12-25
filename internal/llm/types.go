@@ -22,6 +22,9 @@ var (
 	// without a nil guard, so cynative rejects the config at load time rather
 	// than letting the SDK panic at request time.
 	ErrKeyConfigRequired = errors.New("provider requires a per-key config block")
+	// ErrVertexADCPath is returned when Vertex would look for Google's default
+	// credentials file under a relative path.
+	ErrVertexADCPath = errors.New("vertex would read default credentials from the working directory")
 	// ErrUnknownProvider is returned when llm.provider is not one of the
 	// chat-capable providers cynative can drive (ChatProviders). Bifrost
 	// would error cleanly on the first chat request anyway; rejecting at

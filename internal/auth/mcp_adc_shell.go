@@ -27,6 +27,10 @@ func defaultADCInputs() adcInputs {
 	}
 }
 
+// ADCAnchored reports whether, in this process's environment, the operator named
+// Google's default credentials file or its well-known path is absolute.
+func ADCAnchored() bool { return defaultADCInputs().anchored() }
+
 func adcUnixHome() string {
 	if home := os.Getenv("HOME"); home != "" {
 		return home
