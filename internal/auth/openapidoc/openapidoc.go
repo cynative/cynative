@@ -397,16 +397,27 @@ func isScalarUnion(m map[string]json.RawMessage) bool {
 	return slices.Equal(types, []string{"integer", stringType})
 }
 
-// mergeParams lets an operation-level parameter replace a path-level one with the same name and location.
+// mergeParams lets an operation-level parameter replace a path-level one with the same name and location, in the
+// path-level one's place. A new one is appended. When the list repeats a name and location, the first entry is the
+// one replaced.
 func mergeParams(shared, own []DocParam) []DocParam {
 	out := slices.Clone(shared)
+	// The document sets how many parameters an operation has, so each one is found by key and not by a scan.
+	first := make(map[[2]string]int, len(shared)+len(own))
+	for i, p := range shared {
+		key := [2]string{p.Name, p.In}
+		if _, ok := first[key]; !ok {
+			first[key] = i
+		}
+	}
 	for _, p := range own {
-		i := slices.IndexFunc(out, func(q DocParam) bool { return q.Name == p.Name && q.In == p.In })
-		if i < 0 {
-			out = append(out, p)
+		key := [2]string{p.Name, p.In}
+		if i, ok := first[key]; ok {
+			out[i] = p
 			continue
 		}
-		out[i] = p
+		first[key] = len(out)
+		out = append(out, p)
 	}
 	return out
 }
