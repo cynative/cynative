@@ -166,20 +166,26 @@ func literalGroups(path string) string {
 }
 
 // labelParams makes every {label} in path a required path input: a declared one is required whatever the
-// metadata says, and an undeclared one is added as a string with no description.
+// metadata says, and an undeclared one is added as a string with no description. When params declares a path
+// parameter twice, only the first entry becomes required.
 func labelParams(path string, params []openapidoc.DocParam) []openapidoc.DocParam {
 	out := slices.Clone(params)
+	// The document sets how many labels a path has, so each one is found by name and not by a scan.
+	first := make(map[string]int, len(params))
+	for i, p := range params {
+		if _, ok := first[p.Name]; !ok && p.In == string(apiref.LocationPath) {
+			first[p.Name] = i
+		}
+	}
 	for _, m := range docLabel.FindAllStringSubmatch(path, -1) {
-		i := slices.IndexFunc(out, func(p openapidoc.DocParam) bool {
-			return p.Name == m[1] && p.In == string(apiref.LocationPath)
-		})
-		if i < 0 {
-			out = append(out, openapidoc.DocParam{
-				Name: m[1], In: string(apiref.LocationPath), Type: "string", Required: true,
-			})
+		if i, ok := first[m[1]]; ok {
+			out[i].Required = true
 			continue
 		}
-		out[i].Required = true
+		first[m[1]] = len(out)
+		out = append(out, openapidoc.DocParam{
+			Name: m[1], In: string(apiref.LocationPath), Type: "string", Required: true,
+		})
 	}
 	return out
 }
