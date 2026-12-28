@@ -19,13 +19,20 @@ var redirectOptionalKeys = map[string][]string{
 	"job-logs":           {"st", "rsct"},
 }
 
+// redirectVerdict is the eligibility the oracle expects from one matcher. An
+// undecided verdict depends on a value rule the oracle does not restate.
+type redirectVerdict struct {
+	eligible, decided bool
+}
+
 // FuzzGitHubRedirectQuery reorders a captured signing query, drops pieces and
-// may append one more. Order never matters, and a query missing a required key
-// is ineligible whatever the extra piece is. Without an extra piece, the query
-// stays eligible exactly when every dropped key is optional. An extra piece that
-// restores a dropped one exactly counts as not dropped. An extra piece that
-// fails raw-URL syntax makes the location ineligible, and a malformed, repeated
-// or foreign single extra piece makes the query ineligible.
+// may append an extra of one or more '&'-separated pieces. Order never matters,
+// and a query missing a required key is ineligible whatever the extra is. An
+// extra piece that restores a dropped one exactly counts as not dropped, and a
+// malformed, repeated or foreign extra piece makes the query ineligible. With no
+// other extra piece, the query stays eligible exactly when every key still
+// dropped is optional. An extra that fails raw-URL syntax makes the location
+// ineligible even when the query verdict is undecided.
 func FuzzGitHubRedirectQuery(f *testing.F) {
 	fixtures := readRedirectFixtures(f)
 	addRedirectQuerySeeds(f, fixtures)
@@ -43,19 +50,16 @@ func FuzzGitHubRedirectQuery(f *testing.F) {
 			})
 		}
 		kept, dropped := splitRedirectPieces(pieces, drop)
-		want, decided := redirectQueryOracle(fixture, kept, dropped, extra)
-		if !decided {
-			return
-		}
+		wantQuery, wantLocation := redirectOracle(fixture, kept, dropped, extra)
 		if extra != "" {
 			kept = append(kept, extra)
 		}
 		got := strings.Join(kept, "&")
-		if entry.matchesLocation(prefix+"?"+got) != want {
-			t.Fatalf("%s query %q: location eligibility != %t", fixture.Family, got, want)
+		if wantLocation.decided && entry.matchesLocation(prefix+"?"+got) != wantLocation.eligible {
+			t.Fatalf("%s query %q: location eligibility != %t", fixture.Family, got, wantLocation.eligible)
 		}
-		if validRedirectRawQuery(extra) && entry.matchesQuery(got) != want {
-			t.Fatalf("%s query %q: query eligibility != %t", fixture.Family, got, want)
+		if wantQuery.decided && entry.matchesQuery(got) != wantQuery.eligible {
+			t.Fatalf("%s query %q: query eligibility != %t", fixture.Family, got, wantQuery.eligible)
 		}
 	})
 }
@@ -108,10 +112,12 @@ func addRedirectQuerySeeds(f *testing.F, fixtures []redirectFixture) {
 	f.Add(seed, uint64(0), uint64(1<<rscd), "rscd=attachment%ZZfile")                        // Invalid escape.
 	f.Add(seed, uint64(0), uint64(1|1<<sr), pieces[0]+"&"+pieces[sr])                        // Multi-piece restore.
 	f.Add(seed, uint64(0), uint64(0), pieces[0])                                             // Repeats a key.
+	f.Add(seed, uint64(0), uint64(1<<sr), pieces[sr]+"&"+pieces[sr])                         // Repeats a restored key.
 	for _, extra := range []string{"x", "=v", "k=", "unknown=v"} {                           // Malformed and foreign pieces.
 		f.Add(seed, uint64(0), uint64(0), extra)
 	}
 	tarballSeed := uint8(tarball)
+	f.Add(tarballSeed, uint64(0), uint64(0), "x=#") // Foreign key that also fails the raw-URL check.
 	for _, extra := range []string{
 		"x=1&y=2",     // Multi-piece extra still lacks required token.
 		"token=&y=2",  // Empty value does not supply required token.
@@ -153,48 +159,56 @@ func splitRedirectPieces(pieces []string, drop uint64) ([]string, map[string]str
 	return kept, dropped
 }
 
-// redirectQueryOracle reports the expected eligibility, or false for decided
-// when extra is raw-URL-valid and supplies every dropped required key, and
-// either holds a raw '&' (more than one piece) or is a well-formed single
-// piece for a dropped or absent optional key whose verdict depends on a value
-// rule the oracle does not restate.
-func redirectQueryOracle(fixture redirectFixture, kept []string, dropped map[string]string, extra string) (bool, bool) {
-	for key := range dropped {
-		if extraSuppliesKey(extra, key) {
-			continue // Extra supplies this key.
-		}
-		if !slices.Contains(redirectOptionalKeys[fixture.Family], key) {
-			return false, true
-		}
-	}
+// redirectOracle returns the verdicts expected of matchesQuery and
+// matchesLocation. They differ only when extra fails raw-URL syntax, which
+// matchesLocation rejects and matchesQuery does not check.
+func redirectOracle(
+	fixture redirectFixture, kept []string, dropped map[string]string, extra string,
+) (redirectVerdict, redirectVerdict) {
+	query := redirectQueryVerdict(fixture, kept, dropped, extra)
 	if !validRedirectRawQuery(extra) {
-		return false, true
-	}
-	if strings.Contains(extra, "&") {
-		return false, false
-	}
-	extraKey, _, _ := strings.Cut(extra, "=")
-	if extra != "" && dropped[extraKey] != extra {
-		return false, !redirectExtraUnjudged(fixture, kept, dropped, extra)
+		return query, redirectVerdict{eligible: false, decided: true}
 	}
 
-	return len(kept) > 0 || extra != "", true
+	return query, query
 }
 
-// extraSuppliesKey reports whether any '&'-separated piece of extra has key
-// with a non-empty value.
-func extraSuppliesKey(extra, key string) bool {
-	if extra == "" {
-		return false
+// redirectQueryVerdict judges each piece of extra against the captured query. A
+// malformed, repeated or foreign piece, or a required key that stays missing,
+// decides the query is ineligible. Otherwise the verdict is undecided when some
+// piece has a new value for a dropped key, or an optional key the capture lacks.
+func redirectQueryVerdict(
+	fixture redirectFixture, kept []string, dropped map[string]string, extra string,
+) redirectVerdict {
+	ineligible := redirectVerdict{eligible: false, decided: true}
+	optional := redirectOptionalKeys[fixture.Family]
+	present := make(map[string]bool)
+	for _, piece := range kept {
+		key, _, _ := strings.Cut(piece, "=")
+		present[key] = true
 	}
-	for piece := range strings.SplitSeq(extra, "&") {
-		pieceKey, value, hasValue := strings.Cut(piece, "=")
-		if hasValue && value != "" && pieceKey == key {
-			return true
+	restoresOnly := true
+	if extra != "" {
+		for piece := range strings.SplitSeq(extra, "&") {
+			key, value, hasValue := strings.Cut(piece, "=")
+			if !hasValue || key == "" || value == "" || present[key] {
+				return ineligible
+			}
+			original, wasDropped := dropped[key]
+			if !wasDropped && !slices.Contains(optional, key) {
+				return ineligible
+			}
+			restoresOnly = restoresOnly && piece == original
+			present[key] = true
+		}
+	}
+	for key := range dropped {
+		if !present[key] && !slices.Contains(optional, key) {
+			return ineligible
 		}
 	}
 
-	return false
+	return redirectVerdict{eligible: restoresOnly, decided: restoresOnly}
 }
 
 // validRedirectRawQuery reports whether extra contains only raw URL bytes
@@ -231,25 +245,7 @@ func isRedirectURLByte(b byte) bool {
 	return strings.IndexByte(":/?[]@!$&'()*+,;=._~-", b) >= 0
 }
 
-// redirectExtraUnjudged reports a raw-URL-valid single extra piece that is well
-// formed and supplies a key the query lacks: a dropped key with a new value, or
-// an optional key the capture never carried. Whether it is eligible depends on
-// the value rule. Every other single extra piece is malformed, foreign or a
-// repeat, and is ineligible.
-func redirectExtraUnjudged(fixture redirectFixture, kept []string, dropped map[string]string, extra string) bool {
-	key, value, hasValue := strings.Cut(extra, "=")
-	if !hasValue || key == "" || value == "" {
-		return false
-	}
-	if _, wasDropped := dropped[key]; wasDropped {
-		return true
-	}
-	present := slices.ContainsFunc(kept, func(piece string) bool { return strings.HasPrefix(piece, key+"=") })
-
-	return !present && slices.Contains(redirectOptionalKeys[fixture.Family], key)
-}
-
-func TestRedirectQueryOracle(t *testing.T) {
+func TestRedirectOracle(t *testing.T) {
 	t.Parallel()
 
 	fixtures := readRedirectFixtures(t)
@@ -263,50 +259,65 @@ func TestRedirectQueryOracle(t *testing.T) {
 	sr := slices.IndexFunc(releasePieces, func(piece string) bool { return strings.HasPrefix(piece, "sr=") })
 	rscd := slices.IndexFunc(releasePieces, func(piece string) bool { return strings.HasPrefix(piece, "rscd=") })
 
+	eligible := redirectVerdict{eligible: true, decided: true}
+	ineligible := redirectVerdict{eligible: false, decided: true}
+	undecided := redirectVerdict{eligible: false, decided: false}
 	cases := map[string]struct {
-		family      string
-		drop        uint64
-		extra       string
-		want        bool
-		wantDecided bool
+		family       string
+		drop         uint64
+		extra        string
+		wantQuery    redirectVerdict
+		wantLocation redirectVerdict
 	}{
 		"dropped required key with multi-piece extra": {
-			family: "repo-tarball", drop: 1, extra: "x=1&y=2", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "x=1&y=2", wantQuery: ineligible, wantLocation: ineligible,
 		},
 		"dropped required key with empty value in multi-piece extra": {
-			family: "repo-tarball", drop: 1, extra: "token=&y=2", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "token=&y=2", wantQuery: ineligible, wantLocation: ineligible,
 		},
 		"dropped required key with fragment byte": {
-			family: "repo-tarball", drop: 1, extra: "token=#", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "token=#", wantQuery: undecided, wantLocation: ineligible,
 		},
 		"dropped required key with non-RFC-3986 byte": {
-			family: "repo-tarball", drop: 1, extra: "token=a|b", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "token=a|b", wantQuery: undecided, wantLocation: ineligible,
 		},
 		"dropped required key with truncated escape": {
-			family: "repo-tarball", drop: 1, extra: "token=%0", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "token=%0", wantQuery: undecided, wantLocation: ineligible,
 		},
 		"dropped required key with non-hex escape": {
-			family: "repo-tarball", drop: 1, extra: "token=%aG", want: false, wantDecided: true,
+			family: "repo-tarball", drop: 1, extra: "token=%aG", wantQuery: undecided, wantLocation: ineligible,
 		},
-		"multi-piece extra with fragment byte": {
-			family: "repo-tarball", drop: 1, extra: "token=a&y=#", want: false, wantDecided: true,
+		"foreign key with fragment byte": {
+			family: "repo-tarball", drop: 0, extra: "x=#", wantQuery: ineligible, wantLocation: ineligible,
+		},
+		"multi-piece extra with foreign key and fragment byte": {
+			family: "repo-tarball", drop: 1, extra: "token=a&y=#", wantQuery: ineligible, wantLocation: ineligible,
+		},
+		"multi-piece extra supplying dropped required key and foreign key": {
+			family: "repo-tarball", drop: 1, extra: "token=a&y=2", wantQuery: ineligible, wantLocation: ineligible,
 		},
 		"dropped required key with raw-URL-valid new value stays undecided": {
-			family: "repo-tarball", drop: 1, extra: "token=OTHER", want: false, wantDecided: false,
-		},
-		"multi-piece extra supplying dropped required key stays undecided": {
-			family: "repo-tarball", drop: 1, extra: "token=a&y=2", want: false, wantDecided: false,
+			family: "repo-tarball", drop: 1, extra: "token=OTHER", wantQuery: undecided, wantLocation: undecided,
 		},
 		"optional key with bad percent escape": {
-			family: "release-asset", drop: 1 << rscd, extra: "rscd=attachment%ZZfile", want: false, wantDecided: true,
+			family: "release-asset", drop: 1 << rscd, extra: "rscd=attachment%ZZfile",
+			wantQuery: undecided, wantLocation: ineligible,
 		},
 		"optional key with valid lowercase hex escape stays undecided": {
 			family: "release-asset", drop: 1 << rscd, extra: "rscd=attachment%3b+filename%3Dfile.dat",
-			want: false, wantDecided: false,
+			wantQuery: undecided, wantLocation: undecided,
 		},
-		"multi-piece extra restoring two dropped required keys stays undecided": {
+		"multi-piece extra restoring two dropped required keys": {
 			family: "release-asset", drop: 1 | 1<<sr, extra: releasePieces[0] + "&" + releasePieces[sr],
-			want: false, wantDecided: false,
+			wantQuery: eligible, wantLocation: eligible,
+		},
+		"multi-piece extra restoring one of two dropped required keys stays undecided": {
+			family: "release-asset", drop: 1 | 1<<sr, extra: releasePieces[0] + "&sr=OTHER",
+			wantQuery: undecided, wantLocation: undecided,
+		},
+		"multi-piece extra repeating a restored key": {
+			family: "release-asset", drop: 1 << sr, extra: releasePieces[sr] + "&" + releasePieces[sr],
+			wantQuery: ineligible, wantLocation: ineligible,
 		},
 	}
 	for name, tc := range cases {
@@ -316,9 +327,15 @@ func TestRedirectQueryOracle(t *testing.T) {
 			fixture := byFamily[tc.family]
 			_, query, _ := strings.Cut(fixture.Location, "?")
 			kept, dropped := splitRedirectPieces(strings.Split(query, "&"), tc.drop)
-			got, decided := redirectQueryOracle(fixture, kept, dropped, tc.extra)
-			if got != tc.want || decided != tc.wantDecided {
-				t.Fatalf("redirectQueryOracle = (%t, %t), want (%t, %t)", got, decided, tc.want, tc.wantDecided)
+			gotQuery, gotLocation := redirectOracle(fixture, kept, dropped, tc.extra)
+			if gotQuery != tc.wantQuery || gotLocation != tc.wantLocation {
+				t.Fatalf(
+					"redirectOracle = (%+v, %+v), want (%+v, %+v)",
+					gotQuery,
+					gotLocation,
+					tc.wantQuery,
+					tc.wantLocation,
+				)
 			}
 		})
 	}

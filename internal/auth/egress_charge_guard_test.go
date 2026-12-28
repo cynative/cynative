@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -32,12 +33,15 @@ const (
 )
 
 // uncharged lists each site the detector finds in file, as "<function>: <shape>"
-// in source order.
-func uncharged(file *ast.File) []string {
+// in source order. It fails on a method whose receiver declName cannot name.
+func uncharged(file *ast.File) ([]string, error) {
 	imports := importNames(file)
 	var hits []string
 	for _, decl := range file.Decls {
-		owner := declName(decl)
+		owner, err := declName(decl)
+		if err != nil {
+			return nil, err
+		}
 		ast.Inspect(decl, func(node ast.Node) bool {
 			if shape := clientShape(node, imports); shape != "" {
 				hits = append(hits, owner+": "+shape)
@@ -47,7 +51,21 @@ func uncharged(file *ast.File) []string {
 		})
 	}
 
-	return hits
+	return hits, nil
+}
+
+// unchargedAt runs the detector on the file at path.
+func unchargedAt(path string) ([]string, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	hits, err := uncharged(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return hits, nil
 }
 
 func importNames(file *ast.File) map[string]string {
@@ -64,13 +82,19 @@ func importNames(file *ast.File) map[string]string {
 	return names
 }
 
-func declName(decl ast.Decl) string {
+// declName names decl as Func, Type.Method or fileScope. The parser accepts
+// receivers the compiler rejects, such as () and (r []int), so a receiver
+// without a type name is an error.
+func declName(decl ast.Decl) (string, error) {
 	fn, ok := decl.(*ast.FuncDecl)
 	if !ok {
-		return fileScope
+		return fileScope, nil
 	}
 	if fn.Recv == nil {
-		return fn.Name.Name
+		return fn.Name.Name, nil
+	}
+	if len(fn.Recv.List) == 0 {
+		return "", fmt.Errorf("method %s has an empty receiver list", fn.Name.Name)
 	}
 	recv := fn.Recv.List[0].Type
 	for {
@@ -83,8 +107,10 @@ func declName(decl ast.Decl) string {
 			recv = expr.X
 		case *ast.IndexListExpr:
 			recv = expr.X
+		case *ast.Ident:
+			return expr.Name + "." + fn.Name.Name, nil
 		default:
-			return recv.(*ast.Ident).Name + "." + fn.Name.Name
+			return "", fmt.Errorf("method %s has a receiver with no type name (%T)", fn.Name.Name, expr)
 		}
 	}
 }
@@ -233,8 +259,48 @@ func TestUnchargedDetector(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := uncharged(file); !slices.Equal(got, tc.want) {
+			got, err := uncharged(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
 				t.Fatalf("uncharged = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnchargedDetector_RejectsUnnamedReceiver(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		src  string
+		want string
+	}{
+		"empty list": {"func () f() {}", "method f has an empty receiver list"},
+		"slice":      {"func (r []int) f() {}", "method f has a receiver with no type name (*ast.ArrayType)"},
+		"pointer to struct": {
+			"func (r *struct{}) f() {}",
+			"method f has a receiver with no type name (*ast.StructType)",
+		},
+		"imported type": {"func (r pkg.T) f() {}", "method f has a receiver with no type name (*ast.SelectorExpr)"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file, err := parser.ParseFile(
+				token.NewFileSet(),
+				"p.go",
+				"package p\n\n"+tc.src,
+				parser.SkipObjectResolution,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := uncharged(file)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("uncharged = (%q, %v), want error %q", got, err, tc.want)
 			}
 		})
 	}
@@ -346,11 +412,11 @@ func TestEgress_HTTPClientSitesAreReviewed(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		top, _, _ := strings.Cut(rel, "/")
 		parsed[top] = true
-		file, parseErr := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if parseErr != nil {
-			return parseErr
+		hits, detectErr := unchargedAt(path)
+		if detectErr != nil {
+			return detectErr
 		}
-		for _, hit := range uncharged(file) {
+		for _, hit := range hits {
 			owner, shape, _ := strings.Cut(hit, ": ")
 			found[rel+":"+owner] = append(found[rel+":"+owner], shape)
 		}
@@ -384,7 +450,11 @@ func TestEgress_HTTPClientSitesAreReviewed(t *testing.T) {
 	}
 	for key := range sites {
 		if _, ok := found[key]; !ok {
-			t.Errorf("%s is listed but builds no client: drop it", key)
+			t.Errorf(
+				"%s is listed but the detector finds no client shape there: check that the function does not "+
+					"build a client in a form the detector misses, then drop the entry",
+				key,
+			)
 		}
 	}
 }
