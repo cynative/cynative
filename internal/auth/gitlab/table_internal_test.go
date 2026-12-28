@@ -689,16 +689,16 @@ paths:
 	}
 }
 
-// TestLookup_OnlyOneLabelPerSegment verifies a segment with several labels, or an unclosed one, is no wildcard: values
-// that would fill its labels do not match, so such a route stays denied.
+// TestLookup_OnlyOneLabelPerSegment verifies a segment with several labels, or with an unpaired brace, is no wildcard:
+// values that would fill its labels do not match, so such a route stays denied.
 func TestLookup_OnlyOneLabelPerSegment(t *testing.T) {
 	t.Parallel()
-	for _, seg := range []string{"{a}-{b}", "{a}{b}", "v{a}.{b}", "v{a"} {
+	for _, seg := range []string{"{a}-{b}", "{a}{b}", "v{a}.{b}", "v{a", "v{{a}", "{{a}", "v{a}}", "v}{a}"} {
 		tbl, err := DistillOpenAPI([]byte("paths:\n  '/api/v4/x/" + seg + "/y':\n    get: {tags: [X]}\n"))
 		if err != nil {
 			t.Fatalf("DistillOpenAPI(%q): %v", seg, err)
 		}
-		for _, value := range []string{"1-2", "12", "v1.2", "v1"} {
+		for _, value := range []string{"1-2", "12", "v1.2", "v1", "v1}", "v}1"} {
 			if r, ok := tbl.Lookup("GET", "/api/v4/x/"+value+"/y"); ok {
 				t.Errorf("template segment %q matched %q as %+v, want no match", seg, value, r)
 			}

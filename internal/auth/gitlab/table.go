@@ -212,7 +212,7 @@ func sortTemplates(byMethod map[string][]Templ) {
 
 // isParam reports whether a template segment is a single "{param}" placeholder.
 func isParam(seg string) bool {
-	return strings.HasPrefix(seg, "{") && strings.IndexByte(seg, '}') == len(seg)-1
+	return strings.LastIndexByte(seg, '{') == 0 && strings.IndexByte(seg, '}') == len(seg)-1
 }
 
 // decodeSegs splits the ESCAPED request path on literal "/" and percent-decodes
@@ -328,14 +328,14 @@ func matchLastSegment(tmpl, seg string) (int, bool) {
 
 // matchSegment reports whether one decoded request segment fits a template segment, and at what cost. A label with
 // text around it takes at least one character, as it does in GitLab's router. A segment with more than one label, or
-// with an unclosed one, is compared as literal text, so values that would fill its labels do not match.
+// with an unpaired brace, is compared as literal text, so values that would fill its labels do not match.
 func matchSegment(tmpl, seg string) (int, bool) {
 	if isParam(tmpl) {
 		return paramCost, true
 	}
-	prefix, label, _ := strings.Cut(tmpl, "{")
-	_, suffix, closed := strings.Cut(label, "}")
-	if !closed || strings.Contains(suffix, "{") {
+	prefix, rest, _ := strings.Cut(tmpl, "{")
+	label, suffix, closed := strings.Cut(rest, "}")
+	if !closed || strings.ContainsAny(prefix+label+suffix, "{}") {
 		return 0, tmpl == seg
 	}
 	return inlineCost, len(seg) > len(prefix)+len(suffix) &&
