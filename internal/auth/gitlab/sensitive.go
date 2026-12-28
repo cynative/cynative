@@ -28,7 +28,9 @@ func AdmitTable(t *Table) error {
 }
 
 // hasVariablesSegment reports whether segs contains the sensitive "variables"
-// segment that marks a CI/CD-variable endpoint.
+// segment that marks a CI/CD-variable endpoint. A last segment counts with a format
+// suffix too: GitLab can serve "variables.json" from the bare variables endpoint.
 func hasVariablesSegment(segs []string) bool {
-	return slices.Contains(segs, sensitiveSegment)
+	return slices.Contains(segs, sensitiveSegment) ||
+		(len(segs) > 0 && stripFormatSuffix(segs[len(segs)-1]) == sensitiveSegment)
 }

@@ -69,3 +69,25 @@ func TestHasVariablesSegment(t *testing.T) {
 		t.Errorf("hasVariablesSegment(no variables) = true, want false")
 	}
 }
+
+// TestVariablesWithFormatSuffixIsSensitive asserts a template that ends in "variables" plus a format suffix belongs to
+// the variable family. Its request path is one GitLab can also serve from the bare variables route, so the distiller
+// forces ci-variables on it and admission rejects a table that says otherwise.
+func TestVariablesWithFormatSuffixIsSensitive(t *testing.T) {
+	t.Parallel()
+	tbl, err := DistillOpenAPI([]byte("paths:\n  /api/v4/projects/{id}/variables.json:\n    get: {tags: [Projects]}\n"))
+	if err != nil {
+		t.Fatalf("DistillOpenAPI: %v", err)
+	}
+	if r, ok := tbl.Lookup("GET", "/api/v4/projects/1/variables.json"); !ok || r.Category != ciVariablesKey {
+		t.Errorf("Lookup = %+v ok=%v, want %s", r, ok, ciVariablesKey)
+	}
+	poisoned, err := UnmarshalTable([]byte(
+		`{"m":{"GET":[{"p":["api","v4","projects","{id}","variables.json"],"r":{"c":"projects"}}]}}`))
+	if err != nil {
+		t.Fatalf("UnmarshalTable: %v", err)
+	}
+	if admitErr := AdmitTable(poisoned); !errors.Is(admitErr, ErrTableRejected) {
+		t.Errorf("AdmitTable(poisoned) = %v, want ErrTableRejected", admitErr)
+	}
+}

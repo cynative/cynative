@@ -526,17 +526,17 @@ func TestDocsRender_Admission(t *testing.T) {
 		"getApiV4ProjectsIdDashThingsThingId", "getApiV4ProjectsProjectIdPackagesNugetV2Packages",
 		"getApiV4ProjectsIdOdd",
 		"headApiV4ProjectsIdRepositoryFilesFilePath", "getApiV4JobsIdSbomScansSbomScanId",
+		"getApiV4ProjectsIdPackagesHelmChannelChartsFileNameTgz",
 	}
 	for _, id := range admitted {
 		if res := lookup(t, id); res.Outcome != apiref.OutcomeFound {
 			t.Errorf("%s: %+v", id, res)
 		}
 	}
-	// A label inside a segment never matches the gate's literal segment, and the gate strips the dotted suffix
-	// of the last segment; an untagged operation is not in the table at all. The gate reads an unescaped "()" as
-	// an empty optional group and registers the path without it, so the literal NuGet paths do not classify.
+	// An untagged operation is not in the table at all. The gate reads an unescaped "()" as an empty optional group
+	// and registers the path without it, so the literal NuGet paths do not classify.
 	for _, id := range []string{
-		"getApiV4ProjectsIdPackagesHelmChannelChartsFileNameTgz", "getApiV4SwaggerDoc",
+		"getApiV4SwaggerDoc",
 		"getApiV4ProjectsProjectIdPackagesNugetV2Findpackagesbyid",
 		"getApiV4ProjectsProjectIdPackagesNugetV2PackagesidPackageNameVersionPackageVersion",
 	} {
