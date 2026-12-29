@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,6 +51,15 @@ var httpMethods = map[string]bool{ //nolint:gochecknoglobals // immutable lookup
 // nonAlnumRun matches a run of non-alphanumeric characters, collapsed to one "-".
 var nonAlnumRun = regexp.MustCompile(`[^a-z0-9]+`)
 
+// literalGroup matches a "(...)" group with no "/" inside. GitLab's document leaves the parens of its OData calls
+// unescaped, as in NuGet's FindPackagesById() or Packages(Id='{package_name}',Version='{package_version}'). Every
+// optional group it has holds a "/".
+var literalGroup = regexp.MustCompile(`\(([^()/]*)\)`)
+
+// quotedLabels matches a template segment in which every label fills a pair of single quotes, as in the OData key
+// Packages(Id='{package_name}',Version='{package_version}').
+var quotedLabels = regexp.MustCompile(`^[^{}']*(?:'\{[^{}']+\}'[^{}']*)+$`)
+
 // multiSlash matches a run of two or more "/", collapsed to a single "/".
 var multiSlash = regexp.MustCompile(`/{2,}`)
 
@@ -73,9 +83,9 @@ func DistillOpenAPI(raw []byte) (*Table, error) {
 	for path, ops := range doc.Paths {
 		// GitLab's OpenAPI carries Grape route syntax the literal splitter mishandles:
 		// optional "(...)" groups (e.g. "(-/)", "(/{x})") that GitLab serves in BOTH the
-		// present and absent forms, and escaped "\(\)" parens that are LITERAL "()" (OData).
-		// Expand each raw path into the concrete path string(s) it represents before
-		// splitting, so every real endpoint form registers and classifies.
+		// present and absent forms, and LITERAL parens (OData), escaped or not. Expand each
+		// raw path into the concrete path string(s) it represents before splitting, so
+		// every real endpoint form registers and classifies.
 		for _, concrete := range expandOptionalGroups(path) {
 			segs := splitPathSegs(concrete)
 			registerOps(t.byMethod, segs, ops)
@@ -119,10 +129,10 @@ func registerOps(byMethod map[string][]Templ, segs []string, ops map[string]yaml
 // into the set of concrete path strings it represents, so each real endpoint form
 // can be split and registered. Two cases:
 //
-//   - Escaped parens "\(" / "\)" are LITERAL "(" / ")" (Grape OData routes, e.g.
-//     ".../FindPackagesById\(\)") — they are unescaped to bare "()" and NOT treated
-//     as an optional group, so a single concrete form with literal parens results.
-//   - An UNESCAPED "(...)" group is an OPTIONAL segment Grape serves in both forms,
+//   - Escaped parens "\(" / "\)", and the parens of a literalGroup, are LITERAL "(" / ")"
+//     (Grape OData routes, e.g. ".../FindPackagesById()"). They end up as bare "()" and are
+//     NOT treated as an optional group, so a single concrete form with literal parens results.
+//   - Any other "(...)" group is an OPTIONAL segment Grape serves in both forms,
 //     e.g. "(-/)", "(/{settings_context_hash})", "(ref/{ref}/)". Each such group
 //     yields TWO variants — group present (parens stripped, inner content kept) and
 //     group absent (the whole group removed) — multiplied across all groups, so N
@@ -137,6 +147,7 @@ func expandOptionalGroups(rawPath string) []string {
 	// non-printable controls that never appear in an OpenAPI path.
 	const litOpen, litClose = "\x00", "\x01"
 	masked := strings.NewReplacer(`\(`, litOpen, `\)`, litClose).Replace(rawPath)
+	masked = literalGroup.ReplaceAllString(masked, litOpen+"${1}"+litClose)
 	out := []string{}
 	for _, p := range expandFirstGroup(masked) {
 		out = append(out, strings.NewReplacer(litOpen, "(", litClose, ")").Replace(p))
@@ -289,7 +300,7 @@ func (t *Table) lookupTemplate(method, escapedPath string) (Templ, bool) {
 // can only reach it by trying it before the bare one.
 const (
 	paramCost  = 4 // "{param}", which fits any value.
-	inlineCost = 2 // A label with text around it: "binary-{architecture}", "{file_name}.tgz".
+	inlineCost = 2 // Labels with text around them: "binary-{architecture}", "{file_name}.tgz".
 	formatCost = 1 // A last segment that fits without its format suffix, whether or not it has one.
 )
 
@@ -327,19 +338,34 @@ func matchLastSegment(tmpl, seg string) (int, bool) {
 }
 
 // matchSegment reports whether one decoded request segment fits a template segment, and at what cost. A label with
-// text around it takes at least one character, as it does in GitLab's router. A segment with more than one label, or
-// with an unpaired brace, is compared as literal text, so values that would fill its labels do not match.
+// text around it takes at least one character, as it does in GitLab's router. A segment with several labels matches
+// only when it fits quotedLabels. Any other one, or one with an unpaired brace, is compared as literal text, so values
+// that would fill its labels do not match.
 func matchSegment(tmpl, seg string) (int, bool) {
 	if isParam(tmpl) {
 		return paramCost, true
 	}
 	prefix, rest, _ := strings.Cut(tmpl, "{")
 	label, suffix, closed := strings.Cut(rest, "}")
-	if !closed || strings.ContainsAny(prefix+label+suffix, "{}") {
-		return 0, tmpl == seg
+	if closed && !strings.ContainsAny(prefix+label+suffix, "{}") {
+		return inlineCost, len(seg) > len(prefix)+len(suffix) &&
+			strings.HasPrefix(seg, prefix) && strings.HasSuffix(seg, suffix)
 	}
-	return inlineCost, len(seg) > len(prefix)+len(suffix) &&
-		strings.HasPrefix(seg, prefix) && strings.HasSuffix(seg, suffix)
+	if closed && quotedLabels.MatchString(tmpl) {
+		return inlineCost, matchQuoted(tmpl, seg)
+	}
+	return 0, tmpl == seg
+}
+
+// matchQuoted reports whether seg fits tmpl, a segment that fits quotedLabels. Both split at the quotes, and each label
+// takes one whole piece of at least one character. A value holds no quote, so seg fits in one way at most.
+func matchQuoted(tmpl, seg string) bool {
+	return slices.EqualFunc(strings.Split(tmpl, "'"), strings.Split(seg, "'"), func(want, got string) bool {
+		if isParam(want) {
+			return got != ""
+		}
+		return want == got
+	})
 }
 
 // Knows reports whether key names a real category in the table.

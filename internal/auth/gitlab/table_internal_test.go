@@ -630,6 +630,74 @@ func TestLookup_FileRoutes(t *testing.T) {
 	}
 }
 
+// nugetODataOpenAPI has the NuGet v2 paths as GitLab documents them, with the parentheses unescaped.
+const nugetODataOpenAPI = `
+openapi: "3.0.0"
+paths:
+  /api/v4/projects/{project_id}/packages/nuget/v2/FindPackagesById():
+    get: {tags: ["Find"]}
+  /api/v4/projects/{project_id}/packages/nuget/v2/Packages():
+    get: {tags: ["List"]}
+  "/api/v4/projects/{project_id}/packages/nuget/v2/Packages(Id='{package_name}',Version='{package_version}')":
+    get: {tags: ["One"]}
+`
+
+// TestLookup_NuGetODataPaths pins the NuGet v2 paths to what GitLab's router accepts for their declarations. An empty
+// want means no match. GitLab does route the last group and then rejects the values, so the gate can deny them.
+func TestLookup_NuGetODataPaths(t *testing.T) {
+	t.Parallel()
+	tbl, err := DistillOpenAPI([]byte(nugetODataOpenAPI))
+	if err != nil {
+		t.Fatalf("DistillOpenAPI: %v", err)
+	}
+	const base = "/api/v4/projects/1/packages/nuget/v2/"
+	const wantOp = "GET:/api/v4/projects/{project_id}/packages/nuget/v2/" +
+		"Packages(Id='{package_name}',Version='{package_version}')"
+	acc, err := ClassifyRequest(tbl, "GET", base+"Packages(Id='a',Version='1')")
+	if err != nil || acc.Operation != wantOp {
+		t.Errorf("operation = %q, err = %v, want the template %q", acc.Operation, err, wantOp)
+	}
+	cases := []struct{ name, seg, want string }{
+		{"empty call", "FindPackagesById()", "find"},
+		{"empty call, encoded", "FindPackagesById%28%29", "find"},
+		{"empty call with a format suffix", "FindPackagesById().xml", "find"},
+		{"empty call without its parentheses", "FindPackagesById", ""},
+		{"empty call with an argument", "FindPackagesById(x)", ""},
+		{"list", "Packages()", "list"},
+		{"list without its parentheses", "Packages", ""},
+
+		{"key", "Packages(Id='a',Version='1')", "one"},
+		{"key with dotted values", "Packages(Id='My.Pkg',Version='1.2.3-rc.1+b')", "one"},
+		{"key with a format suffix", "Packages(Id='a',Version='1.2.3').xml", "one"},
+		{"key with encoded quotes", "Packages(Id=%27a%27,Version=%271.0%27)", "one"},
+		{"key, fully encoded", "Packages%28Id%3D%27a%27%2CVersion%3D%271.0%27%29", "one"},
+		{"key without its parentheses", "PackagesId='a',Version='1'", ""},
+		{"key without quotes", "Packages(Id=a,Version=1)", ""},
+		{"key with one value", "Packages(Id='a')", ""},
+		{"key in another order", "Packages(Version='1',Id='a')", ""},
+		{"key in another case", "packages(id='a',version='1')", ""},
+		{"key with a space", "Packages(Id='a', Version='1')", ""},
+		{"key left open", "Packages(Id='a',Version='1'", ""},
+		{"key with text after it", "Packages(Id='a',Version='1')x", ""},
+		{"key with a segment after it", "Packages(Id='a',Version='1')/variables", ""},
+
+		{"empty name", "Packages(Id='',Version='1')", ""},
+		{"empty version", "Packages(Id='a',Version='')", ""},
+		{"quote in a value", "Packages(Id='a',Version='1',Version='2')", ""},
+		{"encoded quote in a value", "Packages(Id='a%27b',Version='1')", ""},
+		{"slash in a value", "Packages(Id='a/b',Version='1')", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, ok := tbl.Lookup("GET", base+c.seg)
+			if ok != (c.want != "") || r.Category != c.want {
+				t.Errorf("Lookup(%q) = %+v ok=%v, want category %q", c.seg, r, ok, c.want)
+			}
+		})
+	}
+}
+
 // TestLookup_VariablesRouteAlwaysWins pins that a request which fits a CI/CD variable route is classified as one even
 // when another template is the more literal fit. GitLab could serve either, and the variable read returns secrets.
 func TestLookup_VariablesRouteAlwaysWins(t *testing.T) {
@@ -689,16 +757,35 @@ paths:
 	}
 }
 
-// TestLookup_OnlyOneLabelPerSegment verifies a segment with several labels, or with an unpaired brace, is no wildcard:
-// values that would fill its labels do not match, so such a route stays denied.
-func TestLookup_OnlyOneLabelPerSegment(t *testing.T) {
+// TestLookup_SeveralLabelsNeedQuotes verifies a segment with several labels, or with an unpaired brace, is no wildcard
+// unless each label fills a pair of single quotes: values that would fill its labels do not match, so such a route
+// stays denied.
+func TestLookup_SeveralLabelsNeedQuotes(t *testing.T) {
 	t.Parallel()
-	for _, seg := range []string{"{a}-{b}", "{a}{b}", "v{a}.{b}", "v{a", "v{{a}", "{{a}", "v{a}}", "v}{a}"} {
-		tbl, err := DistillOpenAPI([]byte("paths:\n  '/api/v4/x/" + seg + "/y':\n    get: {tags: [X]}\n"))
+	for seg, values := range map[string][]string{
+		"{a}-{b}":     {"1-2"},
+		"{a}{b}":      {"12"},
+		"v{a}.{b}":    {"v1.2"},
+		"v{a":         {"v1"},
+		"v{{a}":       {"v1", "v{1"},
+		"{{a}":        {"1", "{1"},
+		"v{a}}":       {"v1", "v1}"},
+		"v}{a}":       {"v1", "v}1"},
+		"'{a}-{b}'":   {"'1-2'"},
+		"'{a}'v{b}":   {"'1'v2", "'1'v{b}"},
+		"'{a}'{b}":    {"'1'2"},
+		"{a}'{b}":     {"1'2"},
+		"{a}'-'{b}":   {"1'-'2"},
+		"'{a}','{b}":  {"'1','2"},
+		"}'{a}'":      {"}'1'"},
+		"v{{'{a}'":    {"v{{'1'"},
+		"'{a}''v{b}'": {"'1''v2'"},
+	} {
+		tbl, err := DistillOpenAPI([]byte("paths:\n  \"/api/v4/x/" + seg + "/y\":\n    get: {tags: [X]}\n"))
 		if err != nil {
 			t.Fatalf("DistillOpenAPI(%q): %v", seg, err)
 		}
-		for _, value := range []string{"1-2", "12", "v1.2", "v1", "v1}", "v}1"} {
+		for _, value := range values {
 			if r, ok := tbl.Lookup("GET", "/api/v4/x/"+value+"/y"); ok {
 				t.Errorf("template segment %q matched %q as %+v, want no match", seg, value, r)
 			}
@@ -756,6 +843,33 @@ func TestExpandOptionalGroups(t *testing.T) {
 			"escaped parens are literal OData (nuget Packages)",
 			`/api/v4/projects/{project_id}/packages/nuget/v2/Packages\(\)`,
 			[]string{"/api/v4/projects/{project_id}/packages/nuget/v2/Packages()"},
+		},
+		{
+			"unescaped empty group is literal OData",
+			"/api/v4/projects/{project_id}/packages/nuget/v2/Packages()",
+			[]string{"/api/v4/projects/{project_id}/packages/nuget/v2/Packages()"},
+		},
+		{
+			"unescaped group with no slash is literal OData",
+			"/api/v4/projects/{project_id}/packages/nuget/v2/Packages(Id='{package_name}',Version='{package_version}')",
+			[]string{
+				"/api/v4/projects/{project_id}/packages/nuget/v2/Packages(Id='{package_name}',Version='{package_version}')",
+			},
+		},
+		{
+			"literal group next to an optional one",
+			"/api/v4/groups/{id}/(-/)Packages()",
+			[]string{"/api/v4/groups/{id}/-/Packages()", "/api/v4/groups/{id}/Packages()"},
+		},
+		{
+			"escaped open paren inside a literal group",
+			`/api/v4/x/foo(a\(b)`,
+			[]string{"/api/v4/x/foo(a(b)"},
+		},
+		{
+			"escaped close paren inside an optional group",
+			`/api/v4/x/(a\)/)b`,
+			[]string{"/api/v4/x/a)/b", "/api/v4/x/b"},
 		},
 		{
 			"plain path is returned verbatim",

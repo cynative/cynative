@@ -117,7 +117,10 @@ after decoding. Test the backend-specific behavior when changing path handling.
   Multi-segment parameters can appear anywhere. Download hosts only allow GET and HEAD.
 - **GitLab** splits the escaped path on literal slashes, then decodes each segment. The last
   segment matches with or without its `.format` suffix, so `projects.json` and `trace.jsonl`
-  both classify. A template with a `variables` segment, or one that ends in `variables` plus a
+  both classify. A group with no `/` inside, as in NuGet's `Packages()`, is literal text and not
+  an optional part of the path. A segment with several labels matches only when single quotes set
+  each one apart, as in `Packages(Id='{package_name}',Version='{package_version}')`.
+  A template with a `variables` segment, or one that ends in `variables` plus a
   suffix, is forced to `ci-variables`. A request that fits such a template is always classified
   as `ci-variables`, even when another template is a closer match.
   GitLab and the GitHub API both reject raw and encoded dot segments, including ones with

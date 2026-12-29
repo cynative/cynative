@@ -334,13 +334,40 @@ func TestOperationRecorderLimits(t *testing.T) {
 	}
 
 	boundary := strings.Repeat("a", 256)
-	for _, bad := range []string{"", boundary + "x", "path?private", "multi\nline", "non-ascii-界", "sensitive"} {
+	for _, bad := range []string{"", boundary + "x", "path?private", "a b", "a&b", "a%27b", `a"b`, "multi\nline", "non-ascii-界", "sensitive"} {
 		child, result := audit.WithResult(ctx)
 		add := audit.OperationRecorder(child, scrub)
 		add(boundary)
 		add(bad)
 		if names, truncated := result.Facts().Operations(); !truncated || !slices.Equal(names, []string{boundary}) {
 			t.Fatalf("with invalid %q, operations = %q, truncated = %v", bad, names, truncated)
+		}
+	}
+}
+
+// TestOperationRecorderKeepsCatalogNames runs the catalog names with the rarest characters through the recorder with the
+// MCP redactor. GitLab's come from its OpenAPI document and Azure's from providerOperations.
+func TestOperationRecorderKeepsCatalogNames(t *testing.T) {
+	t.Parallel()
+	const project = "GET:/api/v4/projects/{id}/packages/"
+	const odata = "GET:/api/v4/projects/{project_id}/packages/nuget/v2/"
+	scrub := redact.NewMCP(func(string) bool { return false }).Redact
+	for _, name := range []string{
+		"GET:/api/v4/groups/{id}/-/packages/nuget/v2/$metadata",
+		project + "nuget/v2/$metadata",
+		project + "go/{module_name}/@v/list",
+		project + "go/{module_name}/@v/{module_version}.info",
+		project + "go/{module_name}/@v/{module_version}.mod",
+		project + "go/{module_name}/@v/{module_version}.zip",
+		odata + "FindPackagesById()",
+		odata + "Packages()",
+		odata + "Packages(Id='{package_name}',Version='{package_version}')",
+		"microsoft.devices/iothubs/routing/$testall/action",
+	} {
+		ctx, result := audit.WithResult(audit.WithScope(t.Context(), audit.Scope{Origin: "mcp"}))
+		audit.OperationRecorder(ctx, scrub)(name)
+		if names, truncated := result.Facts().Operations(); truncated || !slices.Equal(names, []string{name}) {
+			t.Errorf("recorded %q as %q, truncated = %v", name, names, truncated)
 		}
 	}
 }

@@ -57,8 +57,10 @@ const (
 	maxOperationBytes = 256
 )
 
-// Only gate-owned identifiers and route templates belong in the projection.
-var operationName = regexp.MustCompile(`^[a-zA-Z0-9_./:{}*+-]+$`)
+// Only gate-owned identifiers and route templates belong in the projection. The set holds the characters the catalogs
+// use: "$", "@", "(", ")", "'", "," and "=" come from GitLab's package routes, and "$" from Azure too. The connector
+// audit parser (test/lib/connector_audit/engine.py) checks the same set.
+var operationName = regexp.MustCompile(`^[a-zA-Z0-9_./:{}*+$@(),='-]+$`)
 
 type operationSet struct {
 	names     []string

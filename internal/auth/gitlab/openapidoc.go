@@ -125,7 +125,7 @@ func CheckGate(res apiref.Result, t *Table) apiref.Result {
 // other forms as hint alternatives, makes every label in the rendered path a required path input, and records a
 // gap when the gate's table does not admit the rendered path.
 func renderOp(op openapidoc.OperationDoc, admitted func(method, path string) bool) openapidoc.OperationDoc {
-	forms := expandOptionalGroups(literalGroups(op.Path))
+	forms := expandOptionalGroups(op.Path)
 	op.Path = forms[0]
 	for _, alt := range forms[1:] {
 		if alt != op.Path && !slices.Contains(op.Alt, alt) {
@@ -137,32 +137,6 @@ func renderOp(op openapidoc.OperationDoc, admitted func(method, path string) boo
 		op.Gaps = append(op.Gaps, docNotAdmitted)
 	}
 	return op
-}
-
-// literalGroups escapes every unescaped "(...)" group with no "/" inside, so expandOptionalGroups keeps it as
-// written. Such a group is a literal OData call, as in NuGet's FindPackagesById() or
-// Packages(Id='{package_name}',Version='{package_version}'), not an optional part of the path: every optional
-// group GitLab documents holds a "/". The gate's table still expands these groups; a rendered path it cannot
-// classify gets the not-admitted gap.
-func literalGroups(path string) string {
-	var b strings.Builder
-	for i := 0; i < len(path); i++ {
-		c := path[i]
-		if c == '\\' && i+1 < len(path) {
-			b.WriteString(path[i : i+2])
-			i++
-			continue
-		}
-		if c == '(' {
-			if end := strings.IndexByte(path[i:], ')'); end > 0 && !strings.ContainsAny(path[i+1:i+end], "/(") {
-				b.WriteString(`\(` + path[i+1:i+end] + `\)`)
-				i += end
-				continue
-			}
-		}
-		b.WriteByte(c)
-	}
-	return b.String()
 }
 
 // labelParams makes every {label} in path a required path input: a declared one is required whatever the
