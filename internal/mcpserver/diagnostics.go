@@ -36,7 +36,7 @@ func NewDiagnostics(peer io.Writer) *Diagnostics {
 	return &Diagnostics{peer: peer, started: time.Now(), queue: make([]string, 0, DiagnosticLines)}
 }
 
-// Ready reports elapsed startup time through SDK connection.
+// Ready reports the elapsed time from startup until calls can run.
 func (d *Diagnostics) Ready() {
 	d.enqueue(fmt.Sprintf("cynative mcp: ready duration_ms=%d\n", time.Since(d.started).Milliseconds()), false)
 }

@@ -59,8 +59,10 @@ returned URLs outside the server.
 The stdio adapter owns the peer's input and output. It pumps input before
 config loading and discovery and queues protocol replies independently of
 writes. Application streams and inherited child output go into a drained
-diagnostic pipe. Runtime crash output goes to the null device. The supervisor
-publishes startup after SDK session binding and drains active calls,
+diagnostic pipe. Runtime crash output goes to the null device. The SDK
+session starts before discovery, so the client gets the tool list at once.
+Calls wait until discovery supplies the tools that run them. The supervisor
+counts discovery as part of startup. It drains startup, active calls,
 downstream work and audit before closing the session and draining its writer.
 
 Egress uses a process work gate for HTTP, credential adapters and detached

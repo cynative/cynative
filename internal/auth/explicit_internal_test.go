@@ -93,6 +93,7 @@ func TestSharedConfigHasCreds(t *testing.T) {
 		{"web identity", awsconfig.SharedConfig{WebIdentityTokenFile: "/t"}, true},
 		{"role arn", awsconfig.SharedConfig{RoleARN: "arn:aws:iam::1:role/x"}, true},
 		{"source profile", awsconfig.SharedConfig{SourceProfileName: "base"}, true},
+		{"login session", awsconfig.SharedConfig{LoginSession: "arn:aws:iam::1:user/x"}, true},
 		{"sso session name", awsconfig.SharedConfig{SSOSessionName: "corp"}, true},
 		{"sso start url", awsconfig.SharedConfig{SSOStartURL: "https://x.awsapps.com/start"}, true},
 		{"sso account+role", awsconfig.SharedConfig{SSOAccountID: "1", SSORoleName: "r"}, true},

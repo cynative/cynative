@@ -6,6 +6,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -299,16 +300,19 @@ func AuditResponse(name string, v authreq.AuditView, header http.Header, provide
 var ErrUnknownProvider = errors.New("unknown or unavailable auth_provider")
 
 // find returns the provider whose Name matches name case-insensitively, or
-// ErrUnknownProvider (wrapped with the name) when none does. It is the single
-// lookup used by every dispatcher in this file.
+// ErrUnknownProvider (wrapped with the name and the available ones) when none
+// does. It is the single lookup used by every dispatcher in this file.
 func find(providers []Provider, name string) (Provider, error) {
+	available := make([]string, 0, len(providers))
 	for _, p := range providers {
 		if strings.EqualFold(p.Name(), name) {
 			return p, nil
 		}
+		available = append(available, p.Name())
 	}
 
-	return nil, fmt.Errorf("%w: %s", ErrUnknownProvider, name)
+	return nil, fmt.Errorf("%w: %s (available: %s)", ErrUnknownProvider, name,
+		cmp.Or(strings.Join(available, ", "), "none"))
 }
 
 // ErrHostNotAuthorized is returned when a provider denies a request's host.

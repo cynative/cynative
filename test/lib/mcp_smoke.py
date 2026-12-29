@@ -190,6 +190,7 @@ class Session:
                         and server_info.get("version") == self.server_version,
                         "serverInfo does not match the binary version")
             self.send("notifications/initialized", {}, notify=True)
+        self.instructions = hello["instructions"]
         tools = self.receive(self.send("tools/list", {}))["tools"]
         require(len(tools) == 3 and {t["name"] for t in tools} == TOOLS, "unexpected tool list")
         props = {t["name"]: t["inputSchema"]["properties"] for t in tools}
@@ -253,7 +254,7 @@ def protocols(exe, metadata):
             rows = audit_rows(audit)
             require(reasons(rows) == ["ok", "ok"], "missing successful call records")
             require("fixture-set" not in audit.read_text() + client.diag.read_text(), "script text in logs")
-            print("MCP %s: three tools, fresh scripts, %.2fs to discovery" % (version, elapsed), flush=True)
+            print("MCP %s: three tools, fresh scripts, %.2fs to tools/list" % (version, elapsed), flush=True)
 
 
 def doctor(exe, home, env, connector=None, status=0):
@@ -445,6 +446,7 @@ def credential_diagnostics(exe, home, metadata):
         bundle.mkdir()
     with Session(exe, home, dict(clean_env(home, metadata), AWS_CA_BUNDLE=str(bundle))) as client:
         client.connect()
+        client.healthy()  # Disconnecting before the first reply can stop discovery.
     require("connector=aws state=unavailable reason=aws_ca_unavailable" in client.diag.read_text(),
             "missing fixed diagnostic for non-regular CA file")
     print("MCP unavailable credential methods and non-regular CA file passed", flush=True)
@@ -645,6 +647,13 @@ def verify_proxy(logfile, authority):
             "missing authenticated read or unexpected dispatch to the fixture")
 
 
+def release_probe(audit, release):
+    """Release the Azure probe once the first call has its audit attempt."""
+    while not audit.exists() or not audit.stat().st_size:
+        time.sleep(0.01)
+    release.touch()
+
+
 def kubernetes(exe, home, metadata, proxy):
     url, logfile, kubeconfig, authority, marker, probe = proxy
     env = clean_env(home, metadata)
@@ -662,12 +671,15 @@ def kubernetes(exe, home, metadata, proxy):
               dict(read, headers=[{"key": "iMpErSoNaTe-User", "value": "fixture-user"}])]
     with Session(exe, home, env) as client:
         elapsed = client.connect()
-        start, end = json.loads(Path(probe).read_text())
-        require(client.started <= start and end - start >= 0.25 and end <= client.started + elapsed,
-                "discovery did not wait for the slow Azure metadata probe")
-        print("MCP launch through tools/list with 250 ms metadata delay %.3fs" % elapsed, flush=True)
+        require("\n- kubernetes: " in client.instructions and "https://" + authority in client.instructions,
+                "instructions did not name the configured cluster")
+        print("MCP launch through tools/list %.3fs" % elapsed, flush=True)
+        # Discovery ends once the probe is released, and the first call can only succeed after that.
+        threading.Thread(target=release_probe, args=(audit, Path(probe).with_suffix(".release")), daemon=True).start()
         exercise(client, lookup, operation, read, marker, denied,
                  ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
+        require(json.loads(Path(probe).read_text()),
+                "the tool list or the first call's audit attempt waited for the slow Azure metadata probe")
         # A barrier inside the target ensures both reads really overlap.
         overlap = dict(read, url=read["url"] + "?limit=2")
         ids = {client.submit("http_request", overlap) for _ in range(2)}
@@ -747,7 +759,7 @@ def live(exe, home, provider, secret_file):
     verify_calls(rows, reads=2, denials=2)
     verify_operations(rows, read)
     require(len(rows) == 7, "unexpected live MCP call count")
-    print("MCP %s: reference, direct and scripted reads and denials, %.2fs to discovery" %
+    print("MCP %s: reference, direct and scripted reads and denials, %.2fs to tools/list" %
           (provider, elapsed))
 
 

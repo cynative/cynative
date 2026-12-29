@@ -20,7 +20,9 @@ type Invocation struct {
 	Name      string
 	Args      string
 	Delegated bool
-	Redact    func(string) string
+	// Run replaces Tool.Run. Tool still supplies the audit decision.
+	Run    func(context.Context, string) (string, error)
+	Redact func(string) string
 	// ReplySuffix supplies host-validated reply-only text after result redaction and logging.
 	ReplySuffix func() string
 	// StopReason reports the delegated work gate's stop, which takes precedence over caller cancellation.
@@ -170,7 +172,11 @@ func (in Invocation) runIO(ctx context.Context) (Outcome, bool, error) {
 	ctx, route := audit.WithRoute(ctx)
 	ctx, facts := audit.WithResult(ctx)
 
-	out, err := in.Tool.Run(ctx, in.Args)
+	run := in.Tool.Run
+	if in.Run != nil {
+		run = in.Run
+	}
+	out, err := run(ctx, in.Args)
 	outcome, unfenced, fatal := in.classifyRun(in.decisionLabel(decision), route.Value(), out, err)
 	outcome.Facts = facts.Facts()
 	if err != nil {

@@ -243,10 +243,11 @@ func newProcessDeps() *deps {
 		loadConfig: func(cfgFile string) (config.Config, error) {
 			return config.NewLoader(os.LookupEnv).Load(cfgFile)
 		},
-		getProviders:        auth.GetProviders,
-		getProvidersContext: auth.GetProvidersContext,
-		newEgress:           func() (*auth.Egress, error) { return auth.NewEgress(os.LookupEnv) },
-		adcAnchored:         auth.ADCAnchored,
+		getProviders:         auth.GetProviders,
+		getProvidersContext:  auth.GetProvidersContext,
+		configuredConnectors: auth.ConfiguredConnectors,
+		newEgress:            func() (*auth.Egress, error) { return auth.NewEgress(os.LookupEnv) },
+		adcAnchored:          auth.ADCAnchored,
 		newChatModel: func(ctx context.Context, cfg config.Config, recordUsage func(schema.Usage)) (chatModel, error) {
 			return llm.NewBifrostChatModel(
 				ctx,

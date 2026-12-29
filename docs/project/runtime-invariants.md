@@ -232,7 +232,7 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   once waiting ends. Never send a call if its audit start failed.
 - Reserve MCP streams before config and discovery. Only the stdio adapter writes protocol
   stdout. Keep stderr events fixed and bounded, drain SDK, Go logger and child output to
-  discard, and route crash output to null. Startup settles at SDK session binding or when
+  discard, and route crash output to null. Startup settles when discovery ends or when
   aborted startup returns. Require valid Unicode for string IDs. Allow two active calls, or
   one when `sandbox_max_concurrency` is 1. See the [MCP operator guide](../mcp.md).
 - Keep JSON-RPC error messages fixed. For an unsupported protocol version, return the
@@ -241,7 +241,14 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
 - Keep actor and origin `mcp` on both phases, guarded calls `delegated`, and attribution at
   process scope. Preserve `mcp/1` projections for arguments and typed results. Hosts and
   bounded redacted paths can contain caller data.
-- In [MCP startup](../../internal/cli/mcp.go), attach the work gate to Egress before discovery.
+- In [MCP startup](../../internal/cli/mcp.go), open the audit and bind the SDK session before
+  discovery, because a client can start a turn without a server that is slow to answer. Hold
+  admitted calls after their audit attempt until `Server.Publish`, so none runs before
+  discovery ends and a cancelled wait keeps both records.
+  A failed or stopped startup must never publish.
+- Name connectors in the server instructions from [local state](../../internal/auth/configured.go)
+  only. Never use the network, start a helper, read a pipe or grant access there.
+- Attach the work gate to Egress before discovery.
   `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
   without starting the stdio pump or reading operator stdin.
   Use the same gate for audit settlement. A pending append blocks new work commits. Expiry

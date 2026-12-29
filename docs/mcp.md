@@ -58,26 +58,27 @@ The entry goes in the Codex MCP configuration. Use `codex mcp list` to view it
 and `/mcp` to check the running connection. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 Codex documents defaults of 10 seconds for startup and 60 seconds per call.
-For slow discovery or longer scripts, edit the existing entry in
-`~/.codex/config.toml`, keeping any client-specific environment settings.
+Startup fits the default. For slow connector checks or longer scripts, edit
+the existing entry in `~/.codex/config.toml`, keeping any client-specific
+environment settings.
 
 ```toml
 [mcp_servers.cynative]
 command = "cynative"
 args = ["mcp"]
-startup_timeout_sec = 45
 tool_timeout_sec = 150
 ```
 
-All connector probes finish before the first tool list. A single policy
-check can take 30 seconds. Measure startup in the client's environment
-and allow extra time for the first read, which may load metadata. In one
-local Linux smoke run, a 250 ms Azure probe delay brought startup to
-346 ms. A Kubernetes reference lookup took 157 ms cold and 52 ms warm.
-These fixture timings illustrate what to measure. Live provider times vary.
+The tool list does not wait for connector checks, but the first call does. A
+single policy check can take 30 seconds, and the first read may also load
+metadata. In one local Linux run with a signed-out Azure CLI, the tool list
+arrived in about 0.1 seconds and the checks took more than 5. Live provider
+times vary. `cynative mcp --verbose` reports the total startup time, checks
+included, in its `ready` event.
 
 The 150-second budget leaves 30 seconds beyond the default 120-second
-script limit for worker startup, cleanup and delivery. Increase it for
+script limit for worker startup, cleanup and delivery. The first call's wait
+for connector checks also counts against it. Increase it for
 longer scripts. A client deadline can expire after dispatch. Check the audit
 and target state before retrying a write, including when the client disconnects.
 
@@ -154,7 +155,8 @@ A worker crash or memory limit failure returns a tool error. You can make a
 new call on the same connection. Work already sent to a connector can still
 finish. Check the audit before retrying any operation with side effects.
 
-Two tool calls can run at once per process. Setting `sandbox_max_concurrency`
+Two tool calls can run at once per process, including calls that wait for
+connector checks. Setting `sandbox_max_concurrency`
 to 1 also limits the process to one active call. A full server or a request
 rate limit returns `cynative mcp: busy, retry shortly` as a tool error.
 For MCP `2026-07-28`, the result includes `"resultType":"complete"`.
@@ -202,8 +204,19 @@ instructions. Configure separate server processes when chats need different
 identities, ceilings, or access to returned data. Use least-privileged
 credentials and see each [connector's guide](connectors/) for its default policy.
 
-Discovery runs before initialization is answered. It can use configured
-credentials to probe identities and access ceilings. Later requests can
+Cynative's first answers do not wait for connector checks. The server
+instructions name the connectors that environment variables and local config
+files point to, with their configured access ceilings. Cynative builds that
+list without contacting a provider, starting a helper or checking a
+credential. A named connector can fail its check later, for example because its
+token expired. An `http_request` to it then returns an error that lists the
+available connectors, and `cynative doctor --mcp` reports the failed check.
+The list can also miss a connector, for example when its identity comes only
+from a cloud VM. Calls to it still work.
+
+Discovery runs in the background and can start before the client sends
+`initialize`. It can use configured credentials to probe identities and access
+ceilings. No call runs until discovery ends. Later requests can
 trigger token refreshes, catalog reads, or cluster bootstrap. Public
 `api_reference` lookups read vendor metadata. Kubernetes lookups can resolve a
 cluster, fetch its configured ClusterRole, and read its OpenAPI and version
@@ -246,9 +259,9 @@ For example, when two calls overlap, copy the slow reply's
 and in `cynative mcp --verbose` stderr. Find its inner reads by searching for
 the same value in `parent_call_id`. These IDs come from the server.
 
-The `ready` event measures startup from diagnostics setup through SDK
-connection. The `call` event measures time from the attempt through result
-logging. Both report `duration_ms`. Call events include the tool, outcome,
+The `ready` event measures startup from diagnostics setup until calls can
+run. The `call` event measures time from the attempt through result
+logging, including any wait for connector checks. Both report `duration_ms`. Call events include the tool, outcome,
 reason and HTTP status when available.
 
 A busy reply has no call ID or audit attempt. When the queue drains, a
@@ -339,9 +352,10 @@ and the per-call bounds listed below.
 ## Audit and shutdown
 
 Audit is on by default. Each admitted tool call has attempt and result
-records with projected arguments marked `"projection":"mcp/1"`. The actor is `mcp`. Session and run IDs
-identify the server process, and Cynative assigns a fresh call ID independent
-of the wire ID. `delegated` means that the client sent a guarded call or the
+records with projected arguments marked `"projection":"mcp/1"`. The attempt is
+written before the call waits for connector checks. The actor is `mcp`.
+Session and run IDs identify the server process, and Cynative assigns a fresh
+call ID independent of the wire ID. `delegated` means that the client sent a guarded call or the
 call was inside a delegated script. It carries neither a person's approval
 nor a chat identity. `api_reference` uses `ungated` for public metadata and
 `unprompted` for targeted metadata. Audited script and targeted lookup

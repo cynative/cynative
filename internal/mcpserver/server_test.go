@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,6 +586,132 @@ func TestMCP_RequestContextAndRoot(t *testing.T) {
 	if id := <-released; id != "active-request" || records.Load() != 2 {
 		t.Fatalf("released %q with %d audit records", id, records.Load())
 	}
+}
+
+func TestMCP_DeferredTools(t *testing.T) {
+	t.Parallel()
+	server, p, records, _ := deferredServer(t)
+	p.send(t, "list", "tools/list", "{"+latestMeta+"}")
+	if res := decodeResult[mcp.ListToolsResult](t, p.response(t, "list")); len(res.Tools) != 1 {
+		t.Fatalf("listed %d tools before Publish, want 1", len(res.Tools))
+	}
+
+	cancelled := p.fillOnlySlot(t)
+	requireRecord(p.ctx, t, records, audit.PhaseAttempt, "")
+	p.send(t, nil, "notifications/cancelled", fmt.Sprintf(`{"requestId":%q}`, cancelled))
+	requireRecord(p.ctx, t, records, audit.PhaseResult, audit.OutcomeCancelled)
+	if err := server.Wait(p.ctx); err != nil {
+		t.Fatalf("cancelled call kept its slot: %v", err)
+	}
+
+	released := p.fillOnlySlot(t)
+	requireRecord(p.ctx, t, records, audit.PhaseAttempt, "")
+	server.Publish([]schema.InvokableTool{
+		fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) { return "published", nil }},
+	})
+	requireReply(t, p.response(t, released), "<tool_output tool=\"http_request\">\npublished\n</tool_output>", false)
+	requireRecord(p.ctx, t, records, audit.PhaseResult, audit.OutcomeOK)
+}
+
+func TestMCP_DeferredShutdown(t *testing.T) {
+	t.Parallel()
+	_, p, records, stop := deferredServer(t)
+	waiting := p.fillOnlySlot(t)
+	requireRecord(p.ctx, t, records, audit.PhaseAttempt, "")
+	stop()
+	requireRPCError(t, p.response(t, waiting), -32002, "cynative mcp: shutting down")
+	requireRecord(p.ctx, t, records, audit.PhaseResult, audit.OutcomeError)
+}
+
+// The stop reason is known before the root context is cancelled.
+func TestMCP_DeferredStopBeforePublish(t *testing.T) {
+	t.Parallel()
+	var stopped atomic.Bool
+	server, p, records, _ := deferredServer(t, func(cfg *mcpserver.ServerConfig) {
+		cfg.StopReason = func() error {
+			if stopped.Load() {
+				return workgate.ErrShutdown
+			}
+			return nil
+		}
+	})
+	waiting := p.fillOnlySlot(t)
+	requireRecord(p.ctx, t, records, audit.PhaseAttempt, "")
+	stopped.Store(true)
+	server.Publish([]schema.InvokableTool{
+		fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) {
+			t.Error("ran a tool after the stop")
+			return "", nil
+		}},
+	})
+	requireRPCError(t, p.response(t, waiting), -32002, "cynative mcp: shutting down")
+	requireRecord(p.ctx, t, records, audit.PhaseResult, audit.OutcomeError)
+}
+
+func TestMCP_DeferredMissingTool(t *testing.T) {
+	t.Parallel()
+	server, p, records, _ := deferredServer(t)
+	server.Publish(nil)
+	p.tool(t, "call", httpToolName, "{}")
+	requireReply(t, p.response(t, "call"), "<tool_output tool=\"http_request\">\n"+
+		"Error executing tool \"http_request\": cynative mcp: tool unavailable\n</tool_output>", true)
+	requireRecord(p.ctx, t, records, audit.PhaseAttempt, "")
+	requireRecord(p.ctx, t, records, audit.PhaseResult, audit.OutcomeError)
+}
+
+// deferredServer connects to a server with one slot and one listed tool, and
+// reports its audit records. Running the listed definition fails the test.
+func deferredServer(t *testing.T, change ...func(*mcpserver.ServerConfig)) (
+	*mcpserver.Server, peer, <-chan audit.Record, context.CancelFunc,
+) {
+	t.Helper()
+	root, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	cfg := configFor(t, fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) {
+		t.Error("ran a listed definition")
+		return "", nil
+	}})
+	const maxRecords = 8
+	records := make(chan audit.Record, maxRecords)
+	cfg.Root, cfg.Deferred = root, true
+	cfg.Sink = auditFunc(func(rec audit.Record) error { records <- rec; return nil })
+	for _, apply := range change {
+		apply(&cfg)
+	}
+	server := mcpserver.New(cfg)
+
+	return server, connect(t, server, nil), records, stop
+}
+
+func requireRecord(ctx context.Context, t *testing.T, records <-chan audit.Record, phase, outcome string) {
+	t.Helper()
+	select {
+	case rec := <-records:
+		if rec.Phase != phase || rec.Outcome != outcome {
+			t.Fatalf("record = %s %q, want %s %q", rec.Phase, rec.Outcome, phase, outcome)
+		}
+	case <-ctx.Done():
+		t.Fatalf("missing %s record", phase)
+	}
+}
+
+// fillOnlySlot sends two calls to a server with one slot. The busy reply to one
+// shows that the other holds the slot. It returns the ID of the call that waits.
+func (p peer) fillOnlySlot(t *testing.T) string {
+	t.Helper()
+	ids := []string{rand.Text(), rand.Text()}
+	for _, id := range ids {
+		p.tool(t, id, httpToolName, "{}")
+	}
+	busy, ok := p.receive(t).(*jsonrpc.Response)
+	if !ok {
+		t.Fatal("expected a busy reply")
+	}
+	requireReply(t, busy, "cynative mcp: busy, retry shortly", true)
+	if busy.ID.Raw() == ids[0] {
+		return ids[1]
+	}
+	return ids[0]
 }
 
 type connectFunc func(context.Context) (mcp.Connection, error)

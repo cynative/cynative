@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -22,8 +23,11 @@ import (
 
 // ServerConfig supplies the tools and process-wide policies for an MCP server.
 type ServerConfig struct {
-	Root         context.Context
-	Tools        []schema.InvokableTool
+	Root context.Context
+	// Tools are listed as soon as a client connects. They also run its calls unless Deferred is set.
+	Tools []schema.InvokableTool
+	// Deferred holds admitted calls until Publish supplies the tools that run them.
+	Deferred     bool
 	Instructions string
 	// Version is the short build version reported as serverInfo.version.
 	// Empty defaults to "dev" for unstamped builds.
@@ -52,6 +56,8 @@ type Server struct {
 	sdk       *mcp.Server
 	newNonce  func() string
 	redirects func(context.Context, string) (context.Context, func() string)
+	tools     []schema.InvokableTool // Published by closing ready.
+	ready     chan struct{}
 
 	mu          sync.Mutex
 	stopping    bool
@@ -64,7 +70,7 @@ type Server struct {
 func New(cfg ServerConfig) *Server {
 	cfg.MaxActive = max(1, cfg.MaxActive)
 	s := &Server{
-		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects,
+		cfg: cfg, newNonce: randomNonce, redirects: transport.WithRedirects, ready: make(chan struct{}),
 		sdk: mcp.NewServer(
 			&mcp.Implementation{Name: "cynative", Version: cmp.Or(cfg.Version, "dev")},
 			&mcp.ServerOptions{
@@ -80,11 +86,21 @@ func New(cfg ServerConfig) *Server {
 			Name: info.Name, Description: info.Desc, InputSchema: info.Params,
 			Annotations: &mcp.ToolAnnotations{OpenWorldHint: new(true)},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return s.call(ctx, tool, info.Name, string(req.Params.Arguments))
+			return s.call(ctx, info.Name, string(req.Params.Arguments))
 		})
+	}
+	if !cfg.Deferred {
+		s.Publish(cfg.Tools)
 	}
 
 	return s
+}
+
+// Publish supplies the tools that run calls and releases the waiting ones. Call
+// it once, and only on a Deferred server.
+func (s *Server) Publish(tools []schema.InvokableTool) {
+	s.tools = tools
+	close(s.ready)
 }
 
 // Connect returns once the SDK has bound the transport to its session.
@@ -161,9 +177,7 @@ func (s *Server) receive(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-func (s *Server) call(
-	ctx context.Context, tool schema.InvokableTool, name, args string,
-) (*mcp.CallToolResult, error) {
+func (s *Server) call(ctx context.Context, name, args string) (*mcp.CallToolResult, error) {
 	err := s.admit(ctx)
 	switch {
 	case errors.Is(err, errBusy):
@@ -181,8 +195,9 @@ func (s *Server) call(
 	ctx, suffix := s.redirects(ctx, s.newNonce())
 	scope := audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"}
 	reply, outcome, err := toolcall.Invoke(ctx, toolcall.Invocation{
-		Sink: s.cfg.Sink, Tool: tool, Name: name, Args: args, Delegated: true, Scope: scope,
+		Sink: s.cfg.Sink, Tool: findTool(s.cfg.Tools, name), Name: name, Args: args, Delegated: true, Scope: scope,
 		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
+		Run: func(ctx context.Context, args string) (string, error) { return s.runPublished(ctx, name, args) },
 	})
 	s.latchAuditFailure(err)
 	// Process shutdown or an audit failure takes precedence over per-call errors.
@@ -193,7 +208,32 @@ func (s *Server) call(
 	return toolResult(name, scope.CallID, reply, outcome), nil
 }
 
-var errBusy = errors.New(BusyText)
+// runPublished waits for Publish, so a call that is cancelled first still has
+// its audit records. A stop during the wait wins over publication.
+func (s *Server) runPublished(ctx context.Context, name, args string) (string, error) {
+	if err := cmp.Or(waitFor(ctx, s.ready), s.stopReason(), ctx.Err()); err != nil {
+		return "", err
+	}
+	tool := findTool(s.tools, name)
+	if tool == nil {
+		return "", errUnpublished
+	}
+
+	return tool.Run(ctx, args)
+}
+
+func findTool(tools []schema.InvokableTool, name string) schema.InvokableTool {
+	i := slices.IndexFunc(tools, func(t schema.InvokableTool) bool { return t.Info().Name == name })
+	if i < 0 {
+		return nil
+	}
+	return tools[i]
+}
+
+var (
+	errBusy        = errors.New(BusyText)
+	errUnpublished = errors.New("cynative mcp: tool unavailable")
+)
 
 func (s *Server) admit(ctx context.Context) error {
 	reason := s.gateReason()
