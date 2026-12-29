@@ -57,7 +57,8 @@ const (
 	mcpList         = `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
 	mcpUnlistedCall = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"http_request",` +
 		`"arguments":{"method":"GET","url":"https://api.example.com/","auth_provider":"kubernetes"}}}`
-	mcpTestTimeout = 10 * time.Second
+	mcpConnectorsCall = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_connectors"}}`
+	mcpTestTimeout    = 10 * time.Second
 )
 
 type firstRead struct {
@@ -96,7 +97,6 @@ func newMCPTestPorts(t *testing.T) *mcpTestPorts {
 	d.getProvidersContext = func(context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus)) []auth.Provider {
 		return nil
 	}
-	d.configuredConnectors = func(auth.HardeningConfig) []auth.Connector { return nil }
 	d.loadConfig = func(string) (config.Config, error) { return config.Config{}, nil }
 	p := &mcpTestPorts{
 		d: d, in: inW, out: outW, read: bufio.NewReader(outR), diag: new(bytes.Buffer),
@@ -160,9 +160,6 @@ func TestMCP_CommandWiring(t *testing.T) {
 		cfg.Audit.Enabled = true
 		return cfg, nil
 	}
-	d.configuredConnectors = func(auth.HardeningConfig) []auth.Connector {
-		return []auth.Connector{{Name: "github", Description: "GitHub fixture", Posture: "read-only"}}
-	}
 	d.getProvidersContext = func(
 		ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
 	) []auth.Provider {
@@ -209,13 +206,17 @@ func TestMCP_CommandWiring(t *testing.T) {
 
 	done := p.execute(t, "--config", "local.yaml", "mcp", "--verbose")
 	writeMCPFrame(t, p.in, mcpInitialize)
-	assertMCPFrame(t, p.read, "github: GitHub fixture [read-only]")
+	assertMCPFrame(t, p.read, "GitHub or GitLab. If a call fails, ask before another route",
+		"- github [access=default(read-only)")
 	writeMCPFrame(t, p.in, mcpInitialized)
 	writeMCPFrame(t, p.in, mcpList)
-	assertMCPFrame(t, p.read, "http_request", "code_execution", "api_reference")
+	assertMCPFrame(t, p.read, "http_request", "code_execution", "api_reference", "list_connectors")
 	writeMCPFrame(t, p.in, mcpUnlistedCall)
 	close(listed)
 	assertMCPFrame(t, p.read, "unavailable auth_provider: kubernetes (available: github)")
+	writeMCPFrame(t, p.in, mcpConnectorsCall)
+	assertMCPFrame(t, p.read, `\"name\":\"github\",\"state\":\"available\",\"reason\":\"ok\",\"identity\":\"@octocat\"`,
+		`\"name\":\"aws\",\"state\":\"skipped\",\"reason\":\"no_usable_credentials\"`)
 	_ = p.in.Close()
 	if err := awaitMCP(t, done); err != nil || awaitMCP(t, p.exits) != 0 {
 		t.Fatalf("clean EOF: %v", err)
@@ -225,14 +226,14 @@ func TestMCP_CommandWiring(t *testing.T) {
 	requireMCPReadyDiagnostics(t, p.diag.String())
 }
 
-// requireMCPReadyDiagnostics accepts the ready and call events in either order.
+// requireMCPReadyDiagnostics accepts the ready and call events in any order.
 func requireMCPReadyDiagnostics(t *testing.T, got string) {
 	t.Helper()
 	want := regexp.MustCompile(`^cynative mcp: connector_warning
 cynative mcp: connector connector=github state=available reason=ok
-(cynative mcp: (ready duration_ms=\d+|call tool=http_request .*)\n){2}$`)
+(cynative mcp: (ready duration_ms=\d+|call tool=(http_request|list_connectors) .*)\n){3}$`)
 	if !want.MatchString(got) || !strings.Contains(got, "cynative mcp: ready ") ||
-		!strings.Contains(got, "cynative mcp: call ") {
+		!strings.Contains(got, " tool=http_request ") || !strings.Contains(got, " tool=list_connectors outcome=ok ") {
 		t.Fatalf("diagnostics = %q", got)
 	}
 }

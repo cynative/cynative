@@ -67,8 +67,8 @@ func (p *gcpProvider) Name() string { return gcpProviderName }
 
 func (p *gcpProvider) Description() string {
 	return "Google Cloud Platform API authentication (hardened). Discovers Application Default " +
-		"Credentials (ADC) and authorizes each request with read-only action authorization and " +
-		"host pinning. Requires gcp_auth field." +
+		"Credentials (ADC), pins the host and checks each action against the configured IAM role " +
+		"(read-only by default). Requires gcp_auth field." +
 		" For an operation's request template and response format, call the api_reference tool."
 }
 

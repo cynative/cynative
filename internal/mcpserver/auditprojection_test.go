@@ -90,6 +90,7 @@ func TestMCP_AuditProjection(t *testing.T) {
 			"lookup bootstrap", "lookup_bootstrap", `{"connector":"eks","call":"DescribeCluster","target":"` + auditMarker + `"}`,
 			`{"projection":"mcp/1","connector":"eks"}`,
 		},
+		{"list connectors", "list_connectors", `{"connector":"` + auditMarker + `"}`, code},
 		{"unparseable arguments", "http_request", "{" + auditMarker, malformed},
 		{"null arguments", "code_execution", "null", malformed},
 		{"unknown tool", auditMarker, `{"operation":"` + auditMarker + `"}`, code},

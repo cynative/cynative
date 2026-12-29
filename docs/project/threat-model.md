@@ -168,9 +168,13 @@ credentials the operator supplies.
   invalid declared document or a cut structured response can withhold the
   whole input. A partial object may omit the key that identifies a secret.
 - **MCP stop and audit.** Discovery can use credentials before any call
-  runs. The server instructions can name a connector before discovery checks
-  it, including its GitLab host or Kubernetes API address. That list grants no
-  access. Per-call audit covers admitted calls and their recorded children
+  runs. The server instructions name every supported connector and list the
+  configured access ceilings that fit before discovery ends. They hold no
+  host or connected account, but the name of a custom policy or role can
+  include an account or project ID. For each active connector,
+  `list_connectors` returns the ceiling, usage notes and any known account,
+  host or cluster address to the client. For the others it returns a fixed
+  code. Per-call audit covers admitted calls and their recorded children
   and attributes them to the server process. Startup probes, credential
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.

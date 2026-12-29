@@ -5,8 +5,9 @@ A single static Go binary runs the research CLI or a local MCP server over stdio
 ## Components
 
 - **CLI** runs interactive research, a single task with `-p`, or the stdio MCP command.
-- **MCP server** publishes only `http_request`, `code_execution`, and
-  `api_reference`. Each process admits two calls, or one if
+- **MCP server** publishes only `http_request`, `code_execution`,
+  `api_reference` and `list_connectors`. The last shows what discovery
+  found and exists only here. Each process admits two calls, or one if
   `sandbox_max_concurrency` is 1. Every admitted script runs in a fresh
   worker process. [MCP operator guide](../mcp.md)
 - **Agent loop** - drives the model, bounded by iteration and token limits.

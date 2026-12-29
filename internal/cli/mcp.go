@@ -184,8 +184,11 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if err != nil {
 		return err
 	}
+	supported := auth.SupportedConnectors(hc)
+	var statuses []auth.ConnectorStatus
 	build := func(providers []auth.Provider) ([]schema.InvokableTool, error) {
-		return p.deps.buildRawToolSet(providers, hc.Egress, cfg, nil, sink, tools.SurfaceMCP, p.redactor)
+		set, buildErr := p.deps.buildRawToolSet(providers, hc.Egress, cfg, nil, sink, tools.SurfaceMCP, p.redactor)
+		return append(set, tools.NewListConnectorsTool(supported, providers, statuses)), buildErr
 	}
 	// Clients can stop waiting for a server after a second. Discovery can take
 	// longer, and no tool definition depends on it. So connect first, and let
@@ -194,7 +197,7 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if err != nil {
 		return err
 	}
-	server := p.newServer(cfg, sink, definitions, p.deps.configuredConnectors(hc))
+	server := p.newServer(cfg, sink, definitions, supported)
 	if !p.supervisor.AttachServer(server) {
 		return workgate.ErrShutdown
 	}
@@ -203,7 +206,10 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 			return err
 		}
 	}
-	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, p.diag.Connector)
+	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, func(s auth.ConnectorStatus) {
+		statuses = append(statuses, s)
+		p.diag.Connector(s)
+	})
 	set, err := build(providers)
 	if err != nil {
 		return err

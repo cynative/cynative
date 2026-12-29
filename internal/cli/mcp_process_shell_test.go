@@ -298,7 +298,6 @@ func TestMCPFixture(_ *testing.T) {
 		fixtureDiag = streams.PeerDiag
 		return streams, err
 	}
-	d.configuredConnectors = func(auth.HardeningConfig) []auth.Connector { return nil }
 	d.getProvidersContext = func(
 		ctx context.Context, cfg auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
 	) []auth.Provider {

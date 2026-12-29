@@ -235,6 +235,10 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   discard, and route crash output to null. Startup settles when discovery ends or when
   aborted startup returns. Require valid Unicode for string IDs. Allow two active calls, or
   one when `sandbox_max_concurrency` is 1. See the [MCP operator guide](../mcp.md).
+- Keep the [server instructions](../../internal/agent/connector_context.go) under 4,096
+  characters. Fit the tool routing rule, every supported connector's name and the short safety
+  rules on the first line, within 250 characters. List access ceilings from the config alone.
+  Never probe the machine or name a host there, because discovery has not checked them yet.
 - Keep JSON-RPC error messages fixed. For an unsupported protocol version, return the
   supported dates and the requested date so the client can retry. Omit malformed client
   values and unrelated SDK error data.
@@ -246,8 +250,9 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   admitted calls after their audit attempt until `Server.Publish`, so none runs before
   discovery ends and a cancelled wait keeps both records.
   A failed or stopped startup must never publish.
-- Name connectors in the server instructions from [local state](../../internal/auth/configured.go)
-  only. Never use the network, start a helper, read a pipe or grant access there.
+- `list_connectors` reports the results of discovery. Serve it over MCP only, outside
+  `code_execution`, with the decision `ungated`. Return `ConnectorStatus.Code`, never the raw
+  `Reason`, which can hold private data. Never send a request or refresh a credential from it.
 - Attach the work gate to Egress before discovery.
   `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
   without starting the stdio pump or reading operator stdin.
