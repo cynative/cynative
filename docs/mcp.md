@@ -370,8 +370,9 @@ format. The `operation` argument to `api_reference` is never copied into this li
 | Kubernetes, EKS, GKE and AKS | Verb and a literal group and resource from the configured ClusterRole, such as `list:core/pods`, or a fixed discovery pattern such as `get:/openapi*`. Unrecognized targets and wildcard-only matches use `resource` or `nonresource` after the verb. An unknown verb becomes `other`. |
 
 Tied matches appear once each in lexical order. The list retains the first 16
-distinct names of up to 256 ASCII bytes each. If a name exceeds these limits,
-contains unsupported characters or triggers redaction, `operations_truncated`
+distinct names of up to 256 bytes each. A name can hold ASCII letters, digits
+and the characters `_ . / : { } * + - $ @ ( ) , = '`. If a name exceeds these limits,
+contains other characters or triggers redaction, `operations_truncated`
 is true. If every name was omitted, only that flag appears alongside the
 usual result fields.
 

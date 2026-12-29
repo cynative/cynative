@@ -726,7 +726,7 @@ def _check_mcp_operations(result):
         return
     names = result["operations"]
     if (not isinstance(names, list) or not 1 <= len(names) <= 16
-            or not all(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_./:{}*+-]{1,256}", name)
+            or not all(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_./:{}*+$@(),='-]{1,256}", name)
                        for name in names)
             or names != sorted(set(names))):
         insecure("MCP audit result has invalid gate operations")
@@ -2252,6 +2252,10 @@ def _mcp_audit_selftest() -> None:
         cases.append(("invalid result %r" % (value,), replacing(script, 2, dict(script[2], result=value)), 4))
     for fields, expected in [
             ({"operations": ["GET:/repos/{owner}/{repo}", "s3:GetObject"]}, 0),
+            ({"operations": ["GET:/api/v4/projects/{id}/packages/go/{module_name}/@v/{module_version}.info"]}, 0),
+            ({"operations": ["GET:/api/v4/projects/{id}/packages/nuget/v2/$metadata"]}, 0),
+            ({"operations": ["GET:/api/v4/projects/{project_id}/packages/nuget/v2/"
+                             "Packages(Id='{package_name}',Version='{package_version}')"]}, 0),
             ({"operations": ["a" * 256], "operations_truncated": True}, 0),
             ({"operations": list("abcdefghijklmnop")}, 0),
             ({"operations_truncated": True}, 0),
@@ -2260,7 +2264,7 @@ def _mcp_audit_selftest() -> None:
         rec = dict(script[2], outcome="denied", result=value)
         cases.append(("operation fields %r" % fields, replacing(script, 2, rec), expected))
     for names in (None, "op", [1], [[]], [], [""], ["b", "a"], ["a", "a"], ["x" * 257],
-                  list("abcdefghijklmnopq"), ["a?private"], ["line\n"], ["é"]):
+                  list("abcdefghijklmnopq"), ["a?private"], ["a b"], ["a&b"], ["a%27b"], ['a"b'], ["line\n"], ["é"]):
         value = json.dumps(dict(reason="ok", operations=names))
         cases.append(("invalid operations %r" % (names,), replacing(script, 2, dict(script[2], result=value)), 4))
     read = json.dumps(dict(json.loads(http_result), operations=["get:/version"]))

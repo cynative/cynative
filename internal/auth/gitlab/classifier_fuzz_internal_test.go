@@ -27,6 +27,9 @@ paths:
   /api/v4/charts/{file_name}.tgz:
     get:
       tags: ["Charts"]
+  "/api/v4/nuget/Packages(Id='{package_name}',Version='{package_version}')":
+    get:
+      tags: ["NuGet"]
 `
 
 //nolint:gochecknoglobals // fuzz table built once; immutable after DistillOpenAPI.
@@ -97,6 +100,8 @@ func FuzzClassifyRequest(f *testing.F) {
 	f.Add(http.MethodGet, "/api/v4/workflows/1/trace.jsonl")
 	f.Add(http.MethodGet, "/api/v4/charts/app-1.0.0.tgz")
 	f.Add(http.MethodGet, "/api/v4/charts/.tgz")
+	f.Add(http.MethodGet, "/api/v4/nuget/Packages(Id='a',Version='1.0')")
+	f.Add(http.MethodGet, "/api/v4/nuget/Packages(Id='a',Version='')")
 
 	f.Fuzz(func(t *testing.T, method, path string) {
 		acc, err := ClassifyRequest(fuzzTable(t), method, path)
@@ -120,6 +125,8 @@ func FuzzLookup(f *testing.F) {
 	f.Add("GET", "/gitlab/api/v4/projects")
 	f.Add("GET", "/api/v4/workflows/1/trace.jsonl.json")
 	f.Add("GET", "/api/v4/charts/.tgz")
+	f.Add("GET", "/api/v4/nuget/Packages(Id=%27a%27,Version=%271.0%27).xml")
+	f.Add("GET", "/api/v4/nuget/Packages(Id='a'")
 
 	f.Fuzz(func(t *testing.T, method, path string) {
 		route, ok := fuzzTable(t).Lookup(method, path)
