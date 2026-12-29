@@ -49,7 +49,7 @@ func awsExplicitlyConfigured(
 }
 
 // sharedConfigHasCreds reports whether a resolved AWS shared-config profile
-// declares any credential-bearing field (SSO, credential_process, role chaining,
+// declares any credential-bearing field (SSO, console login, credential_process, role chaining,
 // web identity, an explicit credential source, or static keys). The shell parses
 // ~/.aws/config with the AWS SDK's own grammar (so [profile default] aliasing,
 // inline comments, ':'/'=' separators and key casing all match the SDK) and
@@ -62,6 +62,7 @@ func sharedConfigHasCreds(sc awsconfig.SharedConfig) bool {
 		sc.WebIdentityTokenFile != "" ||
 		sc.RoleARN != "" ||
 		sc.SourceProfileName != "" ||
+		sc.LoginSession != "" ||
 		sc.SSOSessionName != "" ||
 		sc.SSOStartURL != "" ||
 		sc.SSOAccountID != "" ||

@@ -190,6 +190,7 @@ class Session:
                         and server_info.get("version") == self.server_version,
                         "serverInfo does not match the binary version")
             self.send("notifications/initialized", {}, notify=True)
+        self.instructions = hello["instructions"]
         tools = self.receive(self.send("tools/list", {}))["tools"]
         require(len(tools) == 3 and {t["name"] for t in tools} == TOOLS, "unexpected tool list")
         props = {t["name"]: t["inputSchema"]["properties"] for t in tools}
@@ -253,7 +254,7 @@ def protocols(exe, metadata):
             rows = audit_rows(audit)
             require(reasons(rows) == ["ok", "ok"], "missing successful call records")
             require("fixture-set" not in audit.read_text() + client.diag.read_text(), "script text in logs")
-            print("MCP %s: three tools, fresh scripts, %.2fs to discovery" % (version, elapsed), flush=True)
+            print("MCP %s: three tools, fresh scripts, %.2fs to tools/list" % (version, elapsed), flush=True)
 
 
 def doctor(exe, home, env, connector=None, status=0):
@@ -445,6 +446,7 @@ def credential_diagnostics(exe, home, metadata):
         bundle.mkdir()
     with Session(exe, home, dict(clean_env(home, metadata), AWS_CA_BUNDLE=str(bundle))) as client:
         client.connect()
+        client.healthy()  # Disconnecting before the first reply can stop discovery.
     require("connector=aws state=unavailable reason=aws_ca_unavailable" in client.diag.read_text(),
             "missing fixed diagnostic for non-regular CA file")
     print("MCP unavailable credential methods and non-regular CA file passed", flush=True)
@@ -506,11 +508,14 @@ def fail_closed(exe, home, metadata):
 
 
 def exercise(client, lookup, operation, read, marker, denied, denied_text, repeat=False):
+    """Return the time of the first reply."""
+    first = None
     for stage in (("cold", "warm") if repeat else ("live",)):
         start = time.monotonic()
         reference = client.call("api_reference", lookup)
         require(operation in reference and "found" in reference, "no usable operation reference")
         listed = time.monotonic()
+        first = first or listed
         response = client.call("http_request", read)
         require(marker in response, "missing fixture in direct read")
         if repeat:
@@ -525,6 +530,7 @@ def exercise(client, lookup, operation, read, marker, denied, denied_text, repea
         script = "try { await http_request(%s) } catch(e) { console.log(e.message) }" % json.dumps(request)
         nested = client.result(client.script(script), error=True)
         require(phrase in direct and phrase in nested, "unexpected denial reason")
+    return first
 
 
 def fixture_operations(read):
@@ -662,12 +668,15 @@ def kubernetes(exe, home, metadata, proxy):
               dict(read, headers=[{"key": "iMpErSoNaTe-User", "value": "fixture-user"}])]
     with Session(exe, home, env) as client:
         elapsed = client.connect()
+        require("\n- kubernetes: " in client.instructions and "https://" + authority in client.instructions,
+                "instructions did not name the configured cluster")
+        print("MCP launch through tools/list %.3fs" % elapsed, flush=True)
+        replied = exercise(client, lookup, operation, read, marker, denied,
+                           ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
         start, end = json.loads(Path(probe).read_text())
-        require(client.started <= start and end - start >= 0.25 and end <= client.started + elapsed,
-                "discovery did not wait for the slow Azure metadata probe")
-        print("MCP launch through tools/list with 250 ms metadata delay %.3fs" % elapsed, flush=True)
-        exercise(client, lookup, operation, read, marker, denied,
-                 ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
+        require(client.started <= start and end - start >= 1 and end > client.started + elapsed,
+                "the tool list waited for the slow Azure metadata probe")
+        require(replied > end, "the first call did not wait for the slow Azure metadata probe")
         # A barrier inside the target ensures both reads really overlap.
         overlap = dict(read, url=read["url"] + "?limit=2")
         ids = {client.submit("http_request", overlap) for _ in range(2)}
@@ -747,7 +756,7 @@ def live(exe, home, provider, secret_file):
     verify_calls(rows, reads=2, denials=2)
     verify_operations(rows, read)
     require(len(rows) == 7, "unexpected live MCP call count")
-    print("MCP %s: reference, direct and scripted reads and denials, %.2fs to discovery" %
+    print("MCP %s: reference, direct and scripted reads and denials, %.2fs to tools/list" %
           (provider, elapsed))
 
 

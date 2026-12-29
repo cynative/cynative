@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -452,6 +453,33 @@ func testShutdownDeadline(
 func blockStartup(_ *testing.T, unblock chan struct{}, cfg *mcpserver.SupervisorConfig) func(lifecycleFixture) {
 	cfg.StartupDone = unblock
 	return func(lifecycleFixture) {}
+}
+
+func TestMCP_PublishToolsStopsWithShutdown(t *testing.T) {
+	t.Parallel()
+	for _, stopped := range []bool{false, true} {
+		t.Run(strconv.FormatBool(stopped), func(t *testing.T) {
+			t.Parallel()
+			f := newLifecycle(t, nil)
+			cfg := configFor(t, fixtureTool{name: httpToolName})
+			cfg.Root, cfg.Deferred = f.root, true
+			server := mcpserver.New(cfg)
+			if !f.sup.ConfigureAudit(false) || !f.sup.AttachServer(server) {
+				t.Fatal("could not attach the server")
+			}
+			if stopped {
+				// Publication must fail as soon as Stop returns, before the gate closes.
+				f.sup.Stop(nil)
+			}
+			if f.sup.PublishTools(nil) == stopped {
+				t.Fatalf("published tools after shutdown began = %t", stopped)
+			}
+			f.sup.Stop(nil)
+			if err := f.sup.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func blockDisabledStartup(t *testing.T, unblock chan struct{}, cfg *mcpserver.SupervisorConfig) func(lifecycleFixture) {

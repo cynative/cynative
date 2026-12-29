@@ -126,7 +126,7 @@ func systemPrompt(
 	if len(providers) > 0 {
 		b.WriteString(providerPreamble)
 		for _, p := range providers {
-			b.WriteString(providerLine(p, connectors[p.Name()], nil))
+			b.WriteString(connectorLine(p.Name(), p.Description(), connectors[p.Name()], nil))
 		}
 	}
 

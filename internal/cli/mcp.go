@@ -14,8 +14,8 @@ import (
 	"github.com/cynative/cynative/internal/config"
 	"github.com/cynative/cynative/internal/mcpserver"
 	"github.com/cynative/cynative/internal/redact"
+	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/tools"
-	"github.com/cynative/cynative/internal/ui"
 	"github.com/cynative/cynative/internal/workgate"
 )
 
@@ -179,8 +179,48 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if err != nil {
 		return mcpserver.ErrEgress
 	}
-	egress = egress.WithWorkGate(p.gate)
-	providers, views := p.discover(cfg, egress)
+	hc := connectorHardening(cfg, egress.WithWorkGate(p.gate), p.diag.ConnectorWarnings())
+	sink, err := p.openAudit(cfg)
+	if err != nil {
+		return err
+	}
+	build := func(providers []auth.Provider) ([]schema.InvokableTool, error) {
+		return p.deps.buildRawToolSet(providers, hc.Egress, cfg, nil, sink, tools.SurfaceMCP, p.redactor)
+	}
+	// Clients can stop waiting for a server after a second. Discovery can take
+	// longer, and no tool definition depends on it. So connect first, and let
+	// calls wait.
+	definitions, err := build(nil)
+	if err != nil {
+		return err
+	}
+	server := p.newServer(cfg, sink, definitions, p.deps.configuredConnectors(hc))
+	if !p.supervisor.AttachServer(server) {
+		return workgate.ErrShutdown
+	}
+	if !p.deps.doctorMCP {
+		if p.session, err = p.deps.mcpPorts.connect(p.root, server, p.stdio); err != nil {
+			return err
+		}
+	}
+	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, p.diag.Connector)
+	set, err := build(providers)
+	if err != nil {
+		return err
+	}
+	if !p.supervisor.PublishTools(set) {
+		return workgate.ErrShutdown
+	}
+	if p.deps.doctorMCP {
+		return server.CheckReadiness(p.diag, cfg.Audit.Enabled, providers, expected)
+	}
+	if p.verbose {
+		p.diag.Ready()
+	}
+	return nil
+}
+
+func (p *mcpProcess) openAudit(cfg config.Config) (audit.Sink, error) {
 	sink, err := p.supervisor.OpenAudit(p.root, func() (audit.Sink, func() error, error) {
 		return p.deps.mcpPorts.openAudit(cfg, nil, auditSinkOptions{
 			actor: mcpCommandName, diagnostics: io.Discard,
@@ -193,40 +233,28 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 			},
 		})
 	})
-	if err != nil {
-		return err
-	}
-	if p.verbose {
+	if err == nil && p.verbose {
 		sink = p.diag.ObserveCalls(sink)
 	}
-	set, err := p.deps.buildRawToolSet(providers, egress, cfg, nil, sink, tools.SurfaceMCP, p.redactor)
-	if err != nil {
-		return err
-	}
-	meta := connectorMeta(views, managedClusterRoles(cfg))
+	return sink, err
+}
+
+func (p *mcpProcess) newServer(
+	cfg config.Config, sink audit.Sink, definitions []schema.InvokableTool, connectors []auth.Connector,
+) *mcpserver.Server {
 	newID := p.deps.mcpPorts.newID
 	// Bound total simultaneous script processes and their independent inner
 	// call pools. A single-slot operator configuration remains serial.
 	const processSlots = 2
-	server := mcpserver.New(mcpserver.ServerConfig{
+	return mcpserver.New(mcpserver.ServerConfig{
 		MaxActive: min(processSlots, cfg.SandboxMaxConcurrency),
 		Version:   version,
-		Root:      p.root, Tools: set, Instructions: agent.ConnectorInstructions(providers, meta, p.redactor.Redact),
-		Sink: sink, SessionID: newID(), RunID: newID(), NewID: newID,
+		Root:      p.root, Tools: definitions, Deferred: true,
+		Instructions: agent.ConnectorInstructions(connectors, p.redactor.Redact),
+		Sink:         sink, SessionID: newID(), RunID: newID(), NewID: newID,
 		Redact: p.redactor.Redact, StopReason: p.gate.Reason, RequestContext: p.stdio.RequestContext,
 		OnStop: p.supervisor.Stop, Diagnostics: p.verboseDiagnostics(),
 	})
-	if !p.supervisor.AttachServer(server) {
-		return workgate.ErrShutdown
-	}
-	if p.deps.doctorMCP {
-		return server.CheckReadiness(p.diag, cfg.Audit.Enabled, providers, expected)
-	}
-	p.session, err = p.deps.mcpPorts.connect(p.root, server, p.stdio)
-	if err == nil && p.verbose {
-		p.diag.Ready()
-	}
-	return err
 }
 
 func (p *mcpProcess) verboseDiagnostics() *mcpserver.Diagnostics {
@@ -234,16 +262,6 @@ func (p *mcpProcess) verboseDiagnostics() *mcpserver.Diagnostics {
 		return p.diag
 	}
 	return nil
-}
-
-func (p *mcpProcess) discover(cfg config.Config, egress *auth.Egress) ([]auth.Provider, []ui.ConnectorView) {
-	hc := connectorHardening(cfg, egress, p.diag.ConnectorWarnings())
-	var views []ui.ConnectorView
-	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, func(s auth.ConnectorStatus) {
-		views = append(views, statusToView(s))
-		p.diag.Connector(s)
-	})
-	return providers, views
 }
 
 func (p *mcpProcess) finishStartup(err error) error {

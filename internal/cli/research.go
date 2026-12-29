@@ -162,10 +162,12 @@ type deps struct {
 	run                 func(ctx context.Context, req runRequest, cfg config.Config, flags researchFlags) error
 	getProviders        getProvidersFunc
 	getProvidersContext func(context.Context, auth.HardeningConfig, bool, func(auth.ConnectorStatus)) []auth.Provider
-	mcpPorts            mcpPorts
-	mcp                 *mcpProcess
-	mcpVerbose          bool
-	doctorMCP           bool
+	// configuredConnectors names the connectors in the MCP server instructions before discovery checks them.
+	configuredConnectors func(auth.HardeningConfig) []auth.Connector
+	mcpPorts             mcpPorts
+	mcp                  *mcpProcess
+	mcpVerbose           bool
+	doctorMCP            bool
 	// newEgress builds the operator's outbound routing policy from the
 	// environment. Production reads the real variables in the shell; tests
 	// inject a policy or an error.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -68,15 +69,15 @@ func runGlab(ctx context.Context, glabPath string, args, env []string) ([]byte, 
 // (never parses) so a keyring-only user (whose config.yml has host metadata but no
 // token) still counts, and no credential contents are read.
 func glabConfigExists() bool {
+	return slices.ContainsFunc(localGlabConfigPaths(), fileExists)
+}
+
+func localGlabConfigPaths() []string {
 	glabDir, _ := os.LookupEnv("GLAB_CONFIG_DIR")
 	xdg, _ := os.LookupEnv("XDG_CONFIG_HOME")
 	userCfg, _ := os.UserConfigDir()
-	for _, p := range glabConfigPaths(glabDir, xdg, userCfg, homeDirOrEmpty()) {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
+
+	return glabConfigPaths(glabDir, xdg, userCfg, homeDirOrEmpty())
 }
 
 // glabRedact redacts a string through the response redactor (secret-shaped content ->

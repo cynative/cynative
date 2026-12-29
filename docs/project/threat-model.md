@@ -167,9 +167,12 @@ credentials the operator supplies.
   YAML inputs are capped at 1 MiB before decoding. A failed limit, an
   invalid declared document or a cut structured response can withhold the
   whole input. A partial object may omit the key that identifies a secret.
-- **MCP stop and audit.** Discovery can use credentials before calls are
-  admitted. Per-call audit covers admitted calls and their recorded children
-  and attributes them to the server process. Startup probes, credential
+- **MCP stop and audit.** Discovery can use credentials before any call
+  runs. The server instructions can name a connector before discovery checks
+  it, including its GitLab host or Kubernetes API address. That list grants no
+  access. Per-call audit covers admitted calls and their recorded children
+  and attributes them to the server process. It leaves out a call that is
+  cancelled while it waits for discovery. Startup probes, credential
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.
   This relies on a private directory, one path per file, a local filesystem

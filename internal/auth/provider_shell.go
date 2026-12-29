@@ -4,11 +4,13 @@ import (
 	"context"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	ghConfig "github.com/cli/go-gh/v2/pkg/config"
 	"golang.org/x/oauth2/google"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -140,6 +142,25 @@ func GetProvidersContext(
 		func() connectorOutcome { return deps.registerAzure(ctx, verbose) },
 		func() connectorOutcome { return deps.registerKube(ctx, verbose) },
 	}, scrubStatus(deps.egress, onStatus))
+}
+
+// ConfiguredConnectors names the connectors this machine is set up for, before
+// GetProvidersContext checks them.
+func ConfiguredConnectors(cfg HardeningConfig) []Connector {
+	var glabPaths []string
+	if _, err := lookGlab(); err == nil {
+		glabPaths = localGlabConfigPaths()
+	}
+
+	return localState{
+		lookupEnv: os.LookupEnv, fileExists: fileExists, readFile: readRegularCredentialFile,
+		homeDir: homeDirOrEmpty(), ghConfigDir: ghConfig.ConfigDir(),
+		glabPaths: glabPaths, gcpDefaultFile: defaultADCInputs().wellKnownPath(),
+		awsDefaultProfileCreds: !anyIrregular(
+			awsconfig.DefaultSharedConfigFilename(), awsconfig.DefaultSharedCredentialsFilename(),
+		) && awsDefaultProfileFileHasCreds(),
+		clusterAddress: configuredClusterAddress,
+	}.connectors(cfg)
 }
 
 // buildRegistrationDeps wires the real I/O seams for the registration router and
@@ -352,6 +373,16 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 
 	return err == nil
+}
+
+// anyIrregular reports whether a path is a pipe, device or directory. Naming the
+// connectors must not block on a pipe or take the data that discovery needs.
+func anyIrregular(paths ...string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool {
+		info, err := os.Stat(path)
+
+		return err == nil && !info.Mode().IsRegular()
+	})
 }
 
 // awsDefaultProfileFileHasCreds reports whether the AWS shared-config "default"

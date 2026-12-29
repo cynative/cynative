@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cynative/cynative/internal/audit"
+	"github.com/cynative/cynative/internal/schema"
 	"github.com/cynative/cynative/internal/workgate"
 )
 
@@ -143,6 +144,17 @@ func (s *Supervisor) AttachServer(server *Server) bool {
 		return false
 	}
 	s.server = server
+	return true
+}
+
+// PublishTools releases the attached server's waiting calls, unless shutdown has started.
+func (s *Supervisor) PublishTools(tools []schema.InvokableTool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timer != nil || s.cfg.Gate.Reason() != nil {
+		return false
+	}
+	s.server.Publish(tools)
 	return true
 }
 

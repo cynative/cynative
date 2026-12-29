@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,6 +586,75 @@ func TestMCP_RequestContextAndRoot(t *testing.T) {
 	if id := <-released; id != "active-request" || records.Load() != 2 {
 		t.Fatalf("released %q with %d audit records", id, records.Load())
 	}
+}
+
+func TestMCP_DeferredTools(t *testing.T) {
+	t.Parallel()
+	root, stop := context.WithCancel(t.Context())
+	defer stop()
+	definition := fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) {
+		t.Error("ran a listed definition")
+		return "", nil
+	}}
+	var records atomic.Int64
+	cfg := configFor(t, definition)
+	cfg.Root, cfg.Deferred = root, true
+	cfg.Sink = auditFunc(func(audit.Record) error { records.Add(1); return nil })
+	server := mcpserver.New(cfg)
+	p := connect(t, server, nil)
+	p.send(t, "list", "tools/list", "{"+latestMeta+"}")
+	if res := decodeResult[mcp.ListToolsResult](t, p.response(t, "list")); len(res.Tools) != 1 {
+		t.Fatalf("listed %d tools before Publish, want 1", len(res.Tools))
+	}
+
+	cancelled := p.fillOnlySlot(t)
+	p.send(t, nil, "notifications/cancelled", fmt.Sprintf(`{"requestId":%q}`, cancelled))
+	if err := server.Wait(p.ctx); err != nil {
+		t.Fatalf("cancelled call kept its slot: %v", err)
+	}
+	if n := records.Load(); n != 0 {
+		t.Fatalf("wrote %d records before Publish", n)
+	}
+
+	released := p.fillOnlySlot(t)
+	server.Publish([]schema.InvokableTool{
+		fixtureTool{name: httpToolName, run: func(context.Context, string) (string, error) { return "published", nil }},
+	})
+	requireReply(t, p.response(t, released), "<tool_output tool=\"http_request\">\npublished\n</tool_output>", false)
+	if n := records.Load(); n != 2 {
+		t.Fatalf("published call wrote %d records, want 2", n)
+	}
+}
+
+func TestMCP_DeferredShutdown(t *testing.T) {
+	t.Parallel()
+	root, stop := context.WithCancel(t.Context())
+	cfg := configFor(t, fixtureTool{name: httpToolName})
+	cfg.Root, cfg.Deferred = root, true
+	cfg.Sink = auditFunc(func(audit.Record) error { t.Error("recorded a call that never ran"); return nil })
+	p := connect(t, mcpserver.New(cfg), nil)
+	waiting := p.fillOnlySlot(t)
+	stop()
+	requireRPCError(t, p.response(t, waiting), -32002, "cynative mcp: shutting down")
+}
+
+// fillOnlySlot sends two calls to a server with one slot. The busy reply to one
+// shows that the other holds the slot. It returns the ID of the call that waits.
+func (p peer) fillOnlySlot(t *testing.T) string {
+	t.Helper()
+	ids := []string{rand.Text(), rand.Text()}
+	for _, id := range ids {
+		p.tool(t, id, httpToolName, "{}")
+	}
+	busy, ok := p.receive(t).(*jsonrpc.Response)
+	if !ok {
+		t.Fatal("expected a busy reply")
+	}
+	requireReply(t, busy, "cynative mcp: busy, retry shortly", true)
+	if busy.ID.Raw() == ids[0] {
+		return ids[1]
+	}
+	return ids[0]
 }
 
 type connectFunc func(context.Context) (mcp.Connection, error)

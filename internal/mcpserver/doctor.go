@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/cynative/cynative/internal/auth"
-	"github.com/cynative/cynative/internal/schema"
 )
 
 var (
@@ -24,12 +23,11 @@ func (s *Server) CheckReadiness(d *Diagnostics, auditEnabled bool, providers []a
 		auditState = "open"
 	}
 	d.enqueue(fmt.Sprintf("cynative mcp: readiness audit=%s connectors=%d\n", auditState, len(providers)), false)
-	i := slices.IndexFunc(s.cfg.Tools, func(t schema.InvokableTool) bool { return t.Info().Name == codeExecution })
-	if i < 0 {
+	if findTool(s.cfg.Tools, codeExecution) == nil {
 		return errWorkerProbe
 	}
 	const probe = `{"code":"console.log(6 * 7)","timeout_seconds":10}`
-	result, err := s.call(s.cfg.Root, s.cfg.Tools[i], codeExecution, probe)
+	result, err := s.call(s.cfg.Root, codeExecution, probe)
 	if err != nil {
 		return err
 	}

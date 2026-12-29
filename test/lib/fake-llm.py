@@ -8,7 +8,7 @@ Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
 tool message in the conversation yet) answers with one http_request tool call
 chosen by <script>; the next call answers with a final message that copies the
 tool result the model received, prefixed "RESULT: ". GET /v1/models lists the
-fake model. A /slow-msi probe waits 250 ms. Other paths answer 400 at once,
+fake model. A /slow-msi probe waits 1 second. Other paths answer 400 at once,
 so the listener doubles as a dead end for SDK metadata probes sent through
 GCE_METADATA_HOST and MSI_ENDPOINT (a 400 is outside both SDKs' retry sets).
 Hermetic: loopback-only. Stdlib only.
@@ -101,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.rfile.read(length)
         if self.path.startswith("/slow-msi"):
             started = time.monotonic()
-            time.sleep(0.25)
+            time.sleep(1)
             # Publish the interval before releasing the waiting registrar.
             with open(portfile + ".probe", "w", encoding="utf-8") as probe:
                 json.dump([started, time.monotonic()], probe)

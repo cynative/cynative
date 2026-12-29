@@ -46,14 +46,17 @@ func TestMCP_ProcessStreams(t *testing.T) {
 	p := launchMCPChild(t, mcpFixture(t, "streams"), "")
 	writeMCPFrame(t, p.in, mcpInitialize)
 	assertMCPFrame(t, p.stdout, "cynative")
+	// The child runs during discovery, which EOF would stop.
+	const want = "cynative mcp: connector connector=github state=unavailable reason=error\n"
+	if line, err := p.stderr.ReadString('\n'); err != nil || line != want {
+		t.Fatalf("first stderr line = %q, %v", line, err)
+	}
 	if err := p.in.Close(); err != nil {
 		t.Fatal(err)
 	}
 	p.expectExit(t, 0)
-	diag, err := io.ReadAll(p.stderr)
-	want := "cynative mcp: connector connector=github state=unavailable reason=error\n"
-	if err != nil || string(diag) != want {
-		t.Fatalf("stderr = %q, %v, want only %q", diag, err, want)
+	if diag, err := io.ReadAll(p.stderr); err != nil || len(diag) != 0 {
+		t.Fatalf("extra stderr = %q, %v", diag, err)
 	}
 	assertMCPNoOutput(t, p.stdout)
 }
@@ -164,6 +167,12 @@ func TestMCP_ProcessStartupEOF(t *testing.T) {
 			p := launchMCPChild(t, mcpFixture(t, tc.mode), "")
 			p.diagnostic(t, "fixture probe started")
 			writeMCPFrame(t, p.in, mcpInitialize)
+			assertMCPFrame(t, p.stdout, "cynative")
+			writeMCPFrame(t, p.in, mcpInitialized)
+			// The fixture has one slot, so a busy reply shows that the other call holds it.
+			writeMCPFrame(t, p.in, mcpToolCall)
+			writeMCPFrame(t, p.in, strings.Replace(mcpToolCall, `"id":3`, `"id":4`, 1))
+			assertMCPFrame(t, p.stdout, "busy, retry shortly")
 			if err := p.in.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -289,6 +298,7 @@ func TestMCPFixture(_ *testing.T) {
 		fixtureDiag = streams.PeerDiag
 		return streams, err
 	}
+	d.configuredConnectors = func(auth.HardeningConfig) []auth.Connector { return nil }
 	d.getProvidersContext = func(
 		ctx context.Context, cfg auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
 	) []auth.Provider {
