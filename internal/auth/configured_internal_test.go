@@ -44,6 +44,18 @@ func TestLocalState_Connectors(t *testing.T) {
 			mention: []string{"gitlab: https://gitlab.com"},
 		},
 		{
+			name: "gitlab user info", env: map[string]string{"GITLAB_TOKEN": "x"},
+			cfg: HardeningConfig{GitLab: GitLabHardeningConfig{Host: "secret@git.example.com"}},
+		},
+		{
+			name: "gitlab API host query", env: map[string]string{"GITLAB_TOKEN": "x"},
+			cfg: HardeningConfig{GitLab: GitLabHardeningConfig{APIHost: "git.example.com?private_token=secret"}},
+		},
+		{
+			name: "gitlab API host suffix", env: map[string]string{"GITLAB_TOKEN": "x"},
+			cfg: HardeningConfig{GitLab: GitLabHardeningConfig{APIHost: "git.example.com&private_token=secret"}},
+		},
+		{
 			name: "gitlab glab token", want: "gitlab",
 			files: map[string]string{glab: "hosts:\n  gitlab.com:\n    token: !!null secret\n"},
 		},
@@ -128,6 +140,12 @@ func TestLocalState_Connectors(t *testing.T) {
 			name: "kubernetes", want: "kubernetes", mention: []string{"kubernetes: https://k8s.example.com:6443"},
 			change: func(s *localState) {
 				s.clusterAddress = func() (string, error) { return "k8s.example.com:6443", nil }
+			},
+		},
+		{
+			name: "kubernetes address suffix",
+			change: func(s *localState) {
+				s.clusterAddress = func() (string, error) { return "k8s.example.com&token=secret", nil }
 			},
 		},
 		{

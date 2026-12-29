@@ -508,14 +508,11 @@ def fail_closed(exe, home, metadata):
 
 
 def exercise(client, lookup, operation, read, marker, denied, denied_text, repeat=False):
-    """Return the time of the first reply."""
-    first = None
     for stage in (("cold", "warm") if repeat else ("live",)):
         start = time.monotonic()
         reference = client.call("api_reference", lookup)
         require(operation in reference and "found" in reference, "no usable operation reference")
         listed = time.monotonic()
-        first = first or listed
         response = client.call("http_request", read)
         require(marker in response, "missing fixture in direct read")
         if repeat:
@@ -530,7 +527,6 @@ def exercise(client, lookup, operation, read, marker, denied, denied_text, repea
         script = "try { await http_request(%s) } catch(e) { console.log(e.message) }" % json.dumps(request)
         nested = client.result(client.script(script), error=True)
         require(phrase in direct and phrase in nested, "unexpected denial reason")
-    return first
 
 
 def fixture_operations(read):
@@ -651,6 +647,13 @@ def verify_proxy(logfile, authority):
             "missing authenticated read or unexpected dispatch to the fixture")
 
 
+def release_probe(audit, release):
+    """Release the Azure probe once the first call has its audit attempt."""
+    while not audit.exists() or not audit.stat().st_size:
+        time.sleep(0.01)
+    release.touch()
+
+
 def kubernetes(exe, home, metadata, proxy):
     url, logfile, kubeconfig, authority, marker, probe = proxy
     env = clean_env(home, metadata)
@@ -671,12 +674,12 @@ def kubernetes(exe, home, metadata, proxy):
         require("\n- kubernetes: " in client.instructions and "https://" + authority in client.instructions,
                 "instructions did not name the configured cluster")
         print("MCP launch through tools/list %.3fs" % elapsed, flush=True)
-        replied = exercise(client, lookup, operation, read, marker, denied,
-                           ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
-        start, end = json.loads(Path(probe).read_text())
-        require(client.started <= start and end - start >= 1 and end > client.started + elapsed,
-                "the tool list waited for the slow Azure metadata probe")
-        require(replied > end, "the first call did not wait for the slow Azure metadata probe")
+        # Discovery ends once the probe is released, and the first call can only succeed after that.
+        threading.Thread(target=release_probe, args=(audit, Path(probe).with_suffix(".release")), daemon=True).start()
+        exercise(client, lookup, operation, read, marker, denied,
+                 ["delete namespaces", "impersonation headers are not allowed"], repeat=True)
+        require(json.loads(Path(probe).read_text()),
+                "the tool list or the first call's audit attempt waited for the slow Azure metadata probe")
         # A barrier inside the target ensures both reads really overlap.
         overlap = dict(read, url=read["url"] + "?limit=2")
         ids = {client.submit("http_request", overlap) for _ in range(2)}

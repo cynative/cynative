@@ -6,12 +6,17 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 
 	"go.yaml.in/yaml/v3"
 
 	githubhardening "github.com/cynative/cynative/internal/auth/github"
 	gitlabclass "github.com/cynative/cynative/internal/auth/gitlab"
 )
+
+// plainAuthority matches a host and optional port. A description repeats this
+// setting, and anything else in it could be a credential.
+var plainAuthority = regexp.MustCompile(`^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?$`)
 
 // Connector describes a connector to a model before discovery has checked it.
 type Connector struct {
@@ -45,10 +50,9 @@ func (s localState) connectors(cfg HardeningConfig) []Connector {
 		posture, _ := githubPosture(githubhardening.BuildExposure(cfg.Github.Permissions), cfg.Github.Permissions)
 		add(new(githubProvider), posture)
 	}
-	gitlab := &gitlabProvider{host: resolveGitLabHost(cfg.GitLab.Host), apiHost: cfg.GitLab.APIHost}
-	if s.gitlabConfigured(cfg.GitLab) && validateGitLabHosts(gitlab.host, gitlab.apiHost) == nil {
+	if s.gitlabConfigured(cfg.GitLab) {
 		posture, _ := gitlabPosture(gitlabclass.BuildExposure(cfg.GitLab.Permissions), cfg.GitLab.Permissions)
-		add(gitlab, posture)
+		add(&gitlabProvider{host: resolveGitLabHost(cfg.GitLab.Host), apiHost: cfg.GitLab.APIHost}, posture)
 	}
 	if awsExplicitlyConfigured(s.lookupEnv, s.fileExists, s.homeDir, s.awsDefaultProfileCreds) {
 		policy := cfg.AWS.PolicyARN
@@ -64,7 +68,7 @@ func (s localState) connectors(cfg HardeningConfig) []Connector {
 		add(new(azureProvider), buildPosture(azureAccess(role), enforcedClient, "role definition="+role))
 		add(new(aksProvider), ManagedK8sPosture(cfg.AKS.ClusterRole))
 	}
-	if address, err := s.clusterAddress(); err == nil {
+	if address, err := s.clusterAddress(); err == nil && plainAuthority.MatchString(address) {
 		cluster := &kubernetesProvider{cluster: resolvedCluster{authority: address}}
 		add(cluster, ManagedK8sPosture(cfg.Kubernetes.ClusterRole))
 	}
@@ -94,6 +98,10 @@ func (s localState) githubConfigured() bool {
 }
 
 func (s localState) gitlabConfigured(cfg GitLabHardeningConfig) bool {
+	if !plainAuthority.MatchString(cmp.Or(cfg.APIHost, resolveGitLabHost(cfg.Host))) {
+		return false
+	}
+
 	return gitlabEnvToken(s.lookupEnv) != "" || s.glabSignedIn(glabLoginHost(cfg.Host, cfg.APIHost))
 }
 

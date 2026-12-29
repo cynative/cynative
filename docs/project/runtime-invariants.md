@@ -243,7 +243,8 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   bounded redacted paths can contain caller data.
 - In [MCP startup](../../internal/cli/mcp.go), open the audit and bind the SDK session before
   discovery, because a client can start a turn without a server that is slow to answer. Hold
-  admitted calls until `Server.Publish`, so none is recorded or run before discovery ends.
+  admitted calls after their audit attempt until `Server.Publish`, so none runs before
+  discovery ends and a cancelled wait keeps both records.
   A failed or stopped startup must never publish.
 - Name connectors in the server instructions from [local state](../../internal/auth/configured.go)
   only. Never use the network, start a helper, read a pipe or grant access there.

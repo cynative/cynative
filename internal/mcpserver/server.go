@@ -190,16 +190,14 @@ func (s *Server) call(ctx context.Context, name, args string) (*mcp.CallToolResu
 
 	ctx, cancel := workgate.LinkedContext(ctx, s.cfg.Root, 0)
 	defer cancel()
-	if err = waitFor(ctx, s.ready); err != nil {
-		return nil, s.replyError(cmp.Or(s.stopReason(), err))
-	}
 
 	// Set up the call identity and redirects before the audit attempt.
 	ctx, suffix := s.redirects(ctx, s.newNonce())
 	scope := audit.Scope{SessionID: s.cfg.SessionID, RunID: s.cfg.RunID, CallID: s.cfg.NewID(), Origin: "mcp"}
 	reply, outcome, err := toolcall.Invoke(ctx, toolcall.Invocation{
-		Sink: s.cfg.Sink, Tool: findTool(s.tools, name), Name: name, Args: args, Delegated: true, Scope: scope,
+		Sink: s.cfg.Sink, Tool: findTool(s.cfg.Tools, name), Name: name, Args: args, Delegated: true, Scope: scope,
 		Redact: s.cfg.Redact, ReplySuffix: suffix, StopReason: s.stopReason,
+		Run: func(ctx context.Context, args string) (string, error) { return s.runPublished(ctx, name, args) },
 	})
 	s.latchAuditFailure(err)
 	// Process shutdown or an audit failure takes precedence over per-call errors.
@@ -210,6 +208,20 @@ func (s *Server) call(ctx context.Context, name, args string) (*mcp.CallToolResu
 	return toolResult(name, scope.CallID, reply, outcome), nil
 }
 
+// runPublished waits for Publish, so a call that is cancelled first still has
+// its audit records. A stop during the wait wins over publication.
+func (s *Server) runPublished(ctx context.Context, name, args string) (string, error) {
+	if err := cmp.Or(waitFor(ctx, s.ready), s.stopReason(), ctx.Err()); err != nil {
+		return "", err
+	}
+	tool := findTool(s.tools, name)
+	if tool == nil {
+		return "", errUnpublished
+	}
+
+	return tool.Run(ctx, args)
+}
+
 func findTool(tools []schema.InvokableTool, name string) schema.InvokableTool {
 	i := slices.IndexFunc(tools, func(t schema.InvokableTool) bool { return t.Info().Name == name })
 	if i < 0 {
@@ -218,7 +230,10 @@ func findTool(tools []schema.InvokableTool, name string) schema.InvokableTool {
 	return tools[i]
 }
 
-var errBusy = errors.New(BusyText)
+var (
+	errBusy        = errors.New(BusyText)
+	errUnpublished = errors.New("cynative mcp: tool unavailable")
+)
 
 func (s *Server) admit(ctx context.Context) error {
 	reason := s.gateReason()

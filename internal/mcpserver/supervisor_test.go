@@ -468,7 +468,7 @@ func TestMCP_PublishToolsStopsWithShutdown(t *testing.T) {
 				t.Fatal("could not attach the server")
 			}
 			if stopped {
-				// Publication must fail as soon as Stop returns, before the gate closes.
+				// Publication must fail as soon as Stop returns.
 				f.sup.Stop(nil)
 			}
 			if f.sup.PublishTools(nil) == stopped {

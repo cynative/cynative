@@ -42,6 +42,12 @@ func TestConnectorInstructions_Bounds(t *testing.T) {
 		t.Errorf("instructions = %q, want the inventory %q after the rules", got, want)
 	}
 
+	token := "glpat-" + strings.Repeat("x", 20)
+	if got := agent.ConnectorInstructions([]auth.Connector{{Name: "gitlab", Description: "https://" + token}},
+		r.Redact); strings.Contains(got, token) || !strings.Contains(got, "\n- gitlab: https://") {
+		t.Errorf("instructions did not redact the description in %q", got)
+	}
+
 	bounded := agent.ConnectorInstructions(slices.Repeat(connectors[:1], 100), r.Redact)
 	lines := strings.Split(bounded, "\n- ")
 	if utf8.RuneCountInString(bounded) >= 4096 || len(lines) < 2 || len(lines) >= 101 {

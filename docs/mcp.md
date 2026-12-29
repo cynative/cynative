@@ -216,7 +216,7 @@ from a cloud VM. Calls to it still work.
 
 Discovery runs in the background and can start before the client sends
 `initialize`. It can use configured credentials to probe identities and access
-ceilings. No call is recorded or run until discovery ends. Later requests can
+ceilings. No call runs until discovery ends. Later requests can
 trigger token refreshes, catalog reads, or cluster bootstrap. Public
 `api_reference` lookups read vendor metadata. Kubernetes lookups can resolve a
 cluster, fetch its configured ClusterRole, and read its OpenAPI and version
@@ -261,7 +261,7 @@ the same value in `parent_call_id`. These IDs come from the server.
 
 The `ready` event measures startup from diagnostics setup until calls can
 run. The `call` event measures time from the attempt through result
-logging. Both report `duration_ms`. Call events include the tool, outcome,
+logging, including any wait for connector checks. Both report `duration_ms`. Call events include the tool, outcome,
 reason and HTTP status when available.
 
 A busy reply has no call ID or audit attempt. When the queue drains, a
@@ -352,10 +352,10 @@ and the per-call bounds listed below.
 ## Audit and shutdown
 
 Audit is on by default. Each admitted tool call has attempt and result
-records with projected arguments marked `"projection":"mcp/1"`, unless the
-call ends while it waits for connector checks. The actor is `mcp`. Session and
-run IDs identify the server process, and Cynative assigns a fresh call ID independent
-of the wire ID. `delegated` means that the client sent a guarded call or the
+records with projected arguments marked `"projection":"mcp/1"`. The attempt is
+written before the call waits for connector checks. The actor is `mcp`.
+Session and run IDs identify the server process, and Cynative assigns a fresh
+call ID independent of the wire ID. `delegated` means that the client sent a guarded call or the
 call was inside a delegated script. It carries neither a person's approval
 nor a chat identity. `api_reference` uses `ungated` for public metadata and
 `unprompted` for targeted metadata. Audited script and targeted lookup
@@ -432,9 +432,9 @@ child-process diagnostics, including with `--verbose`.
 
 Discovery, startup probes, credential refresh, and bootstrap outside a
 targeted lookup do not have per-call records. Busy calls, SDK-level errors,
-wire breaches, and calls cancelled before admission or during discovery
-likewise have no call records. A failed append can leave results incomplete
-for work that already committed. If audit cannot open, the server does not start serving.
+wire breaches, and calls cancelled before admission likewise have no call
+records. A failed append can leave results incomplete for work that already
+committed. If audit cannot open, the server does not start serving.
 
 CLI and MCP processes can share the same regular file on a local filesystem.
 The default is `~/.cynative/audit.log`. Before upgrading, verify that each

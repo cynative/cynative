@@ -8,14 +8,16 @@ Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
 tool message in the conversation yet) answers with one http_request tool call
 chosen by <script>; the next call answers with a final message that copies the
 tool result the model received, prefixed "RESULT: ". GET /v1/models lists the
-fake model. A /slow-msi probe waits 1 second. Other paths answer 400 at once,
-so the listener doubles as a dead end for SDK metadata probes sent through
-GCE_METADATA_HOST and MSI_ENDPOINT (a 400 is outside both SDKs' retry sets).
+fake model. A /slow-msi probe waits up to 3 seconds until the test creates
+<portfile>.release. Other paths answer 400 at once, so the listener doubles as
+a dead end for SDK metadata probes sent through GCE_METADATA_HOST and
+MSI_ENDPOINT (a 400 is outside both SDKs' retry sets).
 Hermetic: loopback-only. Stdlib only.
 """
 import http.server
 import ipaddress
 import json
+import os
 import re
 import socketserver
 import sys
@@ -100,11 +102,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if length:
             self.rfile.read(length)
         if self.path.startswith("/slow-msi"):
-            started = time.monotonic()
-            time.sleep(1)
-            # Publish the interval before releasing the waiting registrar.
-            with open(portfile + ".probe", "w", encoding="utf-8") as probe:
-                json.dump([started, time.monotonic()], probe)
+            deadline = time.monotonic() + 3
+            while not (released := os.path.exists(portfile + ".release")) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            # Report whether the test released every probe before it was answered.
+            if not released or not os.path.exists(portfile + ".probe"):
+                with open(portfile + ".probe", "w", encoding="utf-8") as probe:
+                    json.dump(released, probe)
         self._send(400, {"error": "dead end"})
 
     def do_GET(self):

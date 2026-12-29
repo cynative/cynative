@@ -44,7 +44,8 @@ func ConnectorInstructions(connectors []auth.Connector, redact func(string) stri
 	b.WriteString(inventoryHeading)
 	remaining := instructionMaxChars - utf8.RuneCountInString(b.String())
 	for _, c := range connectors {
-		line := connectorLine(c.Name, c.Description, ConnectorMeta{Posture: c.Posture}, redact)
+		description := SanitizeMetadata(c.Description, instructionMaxChars, redact)
+		line := connectorLine(c.Name, description, ConnectorMeta{Posture: c.Posture}, redact)
 		if size := utf8.RuneCountInString(line); size <= remaining {
 			b.WriteString(line)
 			remaining -= size

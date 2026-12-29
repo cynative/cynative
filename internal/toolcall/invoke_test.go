@@ -449,6 +449,22 @@ func TestInvoke_DelegatedLookupDecisions(t *testing.T) {
 	}
 }
 
+func TestInvoke_RunReplacesToolRun(t *testing.T) {
+	t.Parallel()
+
+	reply, outcome, err := toolcall.Invoke(t.Context(), toolcall.Invocation{
+		Tool: ungatedTool{testTool: func(context.Context, string) (string, error) {
+			t.Error("called the tool's own Run")
+			return "", nil
+		}},
+		Run:  func(_ context.Context, args string) (string, error) { return "ran " + args, nil },
+		Name: "api_reference", Args: "{}", Delegated: true,
+	})
+	if err != nil || !strings.Contains(reply, "ran {}") || outcome.Decision != audit.DecisionUngated {
+		t.Fatalf("reply = %q, outcome = %+v, error = %v", reply, outcome, err)
+	}
+}
+
 func TestInvoke_PrepareContextAndCleanup(t *testing.T) {
 	t.Parallel()
 

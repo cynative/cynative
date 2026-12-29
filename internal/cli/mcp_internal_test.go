@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,6 +144,7 @@ func TestMCP_CommandWiring(t *testing.T) {
 	p := newMCPTestPorts(t)
 	d := p.d
 	var gotRedactor *redact.Redactor
+	var gotGate *workgate.Gate
 	listed, report := make(chan struct{}), make(chan struct{})
 	d.adcAnchored = func() bool {
 		t.Error("MCP checked the model's default credentials")
@@ -165,8 +167,8 @@ func TestMCP_CommandWiring(t *testing.T) {
 		ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
 	) []auth.Provider {
 		awaitMCP(t, listed)
-		gate := hc.Egress.WorkGate()
-		if gate == nil || gate.Root() != ctx || !verbose || hc.Diagnostics == nil {
+		if gate := hc.Egress.WorkGate(); gate == nil || gate != gotGate || gate.Root() != ctx || !verbose ||
+			hc.Diagnostics == nil {
 			t.Error("discovery did not receive MCP context, work gate, diagnostics and verbose flag")
 		}
 		fmt.Fprintln(hc.Diagnostics, "diagnostic token", mcpFixtureToken)
@@ -187,7 +189,9 @@ func TestMCP_CommandWiring(t *testing.T) {
 	d.newHTTPRequestTool = func(
 		providers []auth.Provider, egress *auth.Egress, surface tools.Surface, r *redact.Redactor,
 	) schema.InvokableTool {
-		if egress.WorkGate() == nil || surface != tools.SurfaceMCP {
+		// The factory builds the definitions before discovery and the tools after it.
+		gotGate = cmp.Or(gotGate, egress.WorkGate())
+		if gotGate == nil || egress.WorkGate() != gotGate || surface != tools.SurfaceMCP {
 			t.Error("HTTP tool did not receive MCP surface and work gate")
 		}
 		gotRedactor = r
