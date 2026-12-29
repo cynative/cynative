@@ -86,7 +86,8 @@ func New(cfg ServerConfig) *Server {
 			Name: info.Name, Description: info.Desc, InputSchema: info.Params,
 			Annotations: &mcp.ToolAnnotations{OpenWorldHint: new(true)},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return s.call(ctx, info.Name, string(req.Params.Arguments))
+			// A client can omit the arguments of a tool that takes none.
+			return s.call(ctx, info.Name, cmp.Or(string(req.Params.Arguments), "{}"))
 		})
 	}
 	if !cfg.Deferred {

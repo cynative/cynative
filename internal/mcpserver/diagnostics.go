@@ -48,22 +48,7 @@ func (d *Diagnostics) Connector(status auth.ConnectorStatus) {
 	if connector == unrecognized {
 		return
 	}
-	const unavailable = "unavailable"
-	var state, reason string
-	switch {
-	case status.Available && status.Warn:
-		state, reason = "warning", "broadened"
-	case status.Available:
-		state, reason = "available", "ok"
-	case status.Actionable && status.Reason == auth.ErrMCPCredentialHelper.Error():
-		state, reason = unavailable, "executable_credentials_disabled"
-	case status.Actionable && status.Reason == auth.ErrMCPAWSCA.Error():
-		state, reason = unavailable, "aws_ca_unavailable"
-	case status.Actionable:
-		state, reason = unavailable, "error"
-	default:
-		state, reason = "skipped", "refused"
-	}
+	state, reason := status.Code()
 	d.enqueue(fmt.Sprintf("cynative mcp: connector connector=%s state=%s reason=%s\n", connector, state, reason), false)
 }
 

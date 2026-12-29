@@ -20,3 +20,31 @@ type ConnectorStatus struct {
 	// doctor readiness does not change with verbosity.
 	Actionable bool
 }
+
+// Connector states that an MCP client or operator can see.
+const (
+	StateAvailable   = "available"
+	StateWarning     = "warning"
+	StateUnavailable = "unavailable"
+	StateSkipped     = "skipped"
+)
+
+// Code returns the state and a fixed reason. Reason can hold private data, so
+// the MCP server shows these codes in its place. The zero status is a skipped
+// connector.
+func (s ConnectorStatus) Code() (string, string) {
+	switch {
+	case s.Available && s.Warn:
+		return StateWarning, "broadened"
+	case s.Available:
+		return StateAvailable, "ok"
+	case s.Actionable && s.Reason == ErrMCPCredentialHelper.Error():
+		return StateUnavailable, "executable_credentials_disabled"
+	case s.Actionable && s.Reason == ErrMCPAWSCA.Error():
+		return StateUnavailable, "aws_ca_unavailable"
+	case s.Actionable:
+		return StateUnavailable, "error"
+	default:
+		return StateSkipped, "refused"
+	}
+}

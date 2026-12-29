@@ -25,7 +25,10 @@ func defaultReadFile(name string) ([]byte, error) {
 // route them by failure type; the caller (the registration router) decides loud
 // vs verbose-only. Shell I/O.
 func loadSelectedCluster() (resolvedCluster, error, error) {
-	raw, err := kubeconfigRules().Load()
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	anchorKubeconfigRules(rules, os.LookupEnv)
+
+	raw, err := rules.Load()
 	if err != nil {
 		return resolvedCluster{}, err, nil
 	}
@@ -41,31 +44,6 @@ func loadSelectedCluster() (resolvedCluster, error, error) {
 	}
 
 	return rc, nil, nil
-}
-
-// configuredClusterAddress returns the current context's server address. It
-// reads only kubeconfig files that are regular, and no certificate or key. It
-// clears client-go's migration rules, which copy an old file into place.
-func configuredClusterAddress() (string, error) {
-	rules := kubeconfigRules()
-	rules.MigrationRules = nil
-	if anyIrregular(rules.GetLoadingPrecedence()...) {
-		return "", os.ErrInvalid
-	}
-	raw, err := rules.Load()
-	if err != nil {
-		return "", err
-	}
-	sel, err := extractSelected(raw)
-
-	return sel.authority, err
-}
-
-func kubeconfigRules() *clientcmd.ClientConfigLoadingRules {
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	anchorKubeconfigRules(rules, os.LookupEnv)
-
-	return rules
 }
 
 // defaultFetchView fetches the cluster's configured ClusterRole (default `view`) over a CA-pinned

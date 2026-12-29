@@ -629,6 +629,7 @@ LOOKUP_READ = "lookup_read"
 LOOKUP_BOOTSTRAP = "lookup_bootstrap"
 VIA_API_REFERENCE = "api_reference"
 API_REFERENCE = "api_reference"
+LIST_CONNECTORS = "list_connectors"
 DECISION_UNPROMPTED = "unprompted"
 
 
@@ -639,7 +640,7 @@ _MCP_BLOCKS = frozenset(name + "_auth" for name in _MCP_CONNECTORS - {"github", 
 _MCP_REASONS = frozenset(("ok", "gate_denied", "refused", "http_error", "transport_error", "cancelled", "timeout",
                          "script_error", "script_incomplete", "audit_error", "error"))
 _MCP_REQUESTS = ("http_request", LOOKUP_READ)
-_MCP_TOOLS = (*_MCP_REQUESTS, "code_execution", API_REFERENCE, LOOKUP_BOOTSTRAP)
+_MCP_TOOLS = (*_MCP_REQUESTS, "code_execution", API_REFERENCE, LIST_CONNECTORS, LOOKUP_BOOTSTRAP)
 _MCP_NO_WITNESS = "MCP records cannot witness a read or canary"
 
 
@@ -695,7 +696,7 @@ def _check_mcp_arguments(tool, args):
             insecure("MCP malformed audit arguments have extra or invalid fields")
         return
     allowed = {"projection"}
-    if tool != "code_execution":
+    if tool not in ("code_execution", LIST_CONNECTORS):
         allowed.add("connector")
         connector = args.get("connector")
         if not isinstance(connector, str) or connector not in _MCP_CONNECTORS:
@@ -816,7 +817,8 @@ def _check_mcp_parent(pairs, pair):
     tool, via, decision = res.get("tool"), res.get("via"), res.get("decision")
     parent_id = res.get("parent_call_id")
     if via in (None, ""):
-        decisions = ("ungated", "unprompted") if tool == API_REFERENCE else ("delegated",)
+        decisions = {API_REFERENCE: ("ungated", "unprompted"),
+                     LIST_CONNECTORS: ("ungated",)}.get(tool, ("delegated",))
         if tool in (LOOKUP_READ, LOOKUP_BOOTSTRAP) or parent_id not in (None, "") or decision not in decisions:
             insecure("MCP audit outer call has a parent or an invalid decision")
         return
@@ -2192,6 +2194,7 @@ def _mcp_audit_selftest() -> None:
     public_args = {"projection": "mcp/1", "connector": "github"}
     public = mcp(_lk_lookup([], cid="public", args=public_args,
                             result_extra={"decision": "ungated", "result": '{"reason":"ok"}'}))
+    listing = _lk_with(public, tool="list_connectors", arguments=script_args)
     parent_args = {"projection": "mcp/1", "connector": "gke", "auth_blocks": ["gke_auth"]}
     lookup_args = dict(request_args, connector="gke", host="2001:db8::1", port=443, path="/version",
                        header_count=1, header_names=["Accept"], auth_blocks=["gke_auth"])
@@ -2221,6 +2224,8 @@ def _mcp_audit_selftest() -> None:
         ("unpaired outer attempt", script + public[:1], 4),
     ]
     cases.extend([
+        ("connector list", listing, 0),
+        ("connector list with a connector", _lk_with(listing, arguments=public_args), 4),
         ("malformed", malformed_pair, 0),
         ("wrong projection", _lk_with(public, arguments=dict(public_args, projection="mcp/2")), 4),
         ("invalid projection type", _lk_with(public, arguments="mcp/1"), 4),
@@ -2293,6 +2298,8 @@ def _mcp_audit_selftest() -> None:
     for reason in _MCP_REASONS:
         cases.append(("valid reason " + reason, replacing(public, 1, dict(public[1], result=json.dumps(
             {"reason": reason}))), 0))
+    for decision in ("delegated", "unprompted", "approved"):
+        cases.append(("connector list " + decision, replacing(listing, 1, dict(listing[1], decision=decision)), 4))
     for name, records, expected in cases:
         code = _guard(lambda: check_mcp_audit(records))
         assert code == expected, "MCP audit %s: got %s, expected %s" % (name, code, expected)

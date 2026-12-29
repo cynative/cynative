@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -220,8 +221,9 @@ func testRawArguments(t *testing.T) {
 			p := connect(t, mcpserver.New(cfg), nil)
 			p.tool(t, "raw", codeToolName, args)
 			reply := p.response(t, "raw")
-			if got := <-seen; got != args {
-				t.Fatalf("raw arguments = %q, want %q", got, args)
+			// Omitted arguments mean an empty object.
+			if got, want := <-seen, cmp.Or(args, "{}"); got != want {
+				t.Fatalf("raw arguments = %q, want %q", got, want)
 			}
 			result := "rejected by tool"
 			if label == "wire bytes" {

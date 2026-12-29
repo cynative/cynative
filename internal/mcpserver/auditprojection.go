@@ -22,6 +22,7 @@ const (
 	httpRequest       = "http_request"
 	codeExecution     = "code_execution"
 	apiReference      = "api_reference"
+	listConnectors    = "list_connectors"
 )
 
 type projectedArguments struct {
@@ -225,7 +226,7 @@ func hostCode(host string) string {
 
 func auditTool(tool string) string {
 	switch tool {
-	case httpRequest, codeExecution, apiReference, audit.ToolLookupRead, audit.ToolLookupBootstrap:
+	case httpRequest, codeExecution, apiReference, listConnectors, audit.ToolLookupRead, audit.ToolLookupBootstrap:
 		return tool
 	default:
 		return unrecognized
