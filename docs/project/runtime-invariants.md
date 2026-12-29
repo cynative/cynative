@@ -115,7 +115,11 @@ after decoding. Test the backend-specific behavior when changing path handling.
 - **GitHub** matches the escaped path. If it matches and ends in exactly one slash, check the
   trimmed form too. Enforce the ceilings of every top-ranked match across both forms.
   Multi-segment parameters can appear anywhere. Download hosts only allow GET and HEAD.
-- **GitLab** splits the escaped path on literal slashes, then decodes each segment.
+- **GitLab** splits the escaped path on literal slashes, then decodes each segment. The last
+  segment matches with or without its `.format` suffix, so `projects.json` and `trace.jsonl`
+  both classify. A template with a `variables` segment, or one that ends in `variables` plus a
+  suffix, is forced to `ci-variables`. A request that fits such a template is always classified
+  as `ci-variables`, even when another template is a closer match.
   GitLab and the GitHub API both reject raw and encoded dot segments, including ones with
   semicolon parameters, via `authreq.HasDotSegment`.
 

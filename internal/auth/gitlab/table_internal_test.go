@@ -549,6 +549,163 @@ paths:
 	}
 }
 
+// fileRoutesOpenAPI holds one route per shape GitLab names after a file: a literal last segment with a dot, and a
+// label that fills only part of a segment. Each tag differs, so a test can tell which template won.
+const fileRoutesOpenAPI = `
+openapi: "3.0.0"
+paths:
+  /api/v4/workflows/{workflow_id}/trace.jsonl:
+    get: {tags: ["Traces"]}
+  /api/v4/projects/{id}/dists/{distribution}/Release:
+    get: {tags: ["Release"]}
+  /api/v4/projects/{id}/dists/{distribution}/Release.gpg:
+    get: {tags: ["Release signature"]}
+  /api/v4/projects/{id}/dists/{distribution}/binary-{architecture}/Packages:
+    get: {tags: ["Binary"]}
+  /api/v4/projects/{id}/go/{module_name}/@v/list:
+    get: {tags: ["Go list"]}
+  /api/v4/projects/{id}/go/{module_name}/@v/{module_version}.info:
+    get: {tags: ["Go info"]}
+  /api/v4/projects/{id}/go/{module_name}/@v/{module_version}.mod:
+    get: {tags: ["Go mod"]}
+  /api/v4/projects/{id}/packages/helm/{channel}/charts/{file_name}.tgz:
+    get: {tags: ["Helm"]}
+  /api/v4/projects/{id}/packages/{package_id}/package_files/{package_file_id}/download:
+    get: {tags: ["Packages"]}
+  /api/v4/projects/{id}/members:
+    get: {tags: ["Members"]}
+  /api/v4/projects/{id}/{export}.json:
+    get: {tags: ["Exports"]}
+`
+
+// TestLookup_FileRoutes pins which template a request for a file-named route takes, and that a path GitLab does not
+// route stays unmatched. An empty want means no match.
+func TestLookup_FileRoutes(t *testing.T) {
+	t.Parallel()
+	tbl, err := DistillOpenAPI([]byte(fileRoutesOpenAPI))
+	if err != nil {
+		t.Fatalf("DistillOpenAPI: %v", err)
+	}
+	cases := []struct{ name, path, want string }{
+		{"dotted literal", "workflows/7/trace.jsonl", "traces"},
+		{"dotted literal, encoded dot", "workflows/7/trace%2Ejsonl", "traces"},
+		{"dotted literal with a format suffix", "workflows/7/trace.jsonl.json", "traces"},
+		{"dotted literal without its extension", "workflows/7/trace", ""},
+		{"dotted literal with another extension", "workflows/7/trace.json", ""},
+		{"dotted literal beats its bare form", "projects/1/dists/sid/Release.gpg", "release-signature"},
+		{"bare form", "projects/1/dists/sid/Release", "release"},
+		{"bare form with a format suffix", "projects/1/dists/sid/Release.txt", "release"},
+
+		{"label after a prefix", "projects/1/dists/sid/binary-amd64/Packages", "binary"},
+		{"label after a prefix, empty", "projects/1/dists/sid/binary-/Packages", ""},
+		{"label after a prefix, wrong prefix", "projects/1/dists/sid/source-amd64/Packages", ""},
+		{"label after a prefix, format suffix at the end", "projects/1/dists/sid/binary-amd64/Packages.txt", "binary"},
+		{"no format suffix on a middle segment", "projects/1/dists.txt/sid/Release", ""},
+		{"label before a suffix", "projects/1/go/mod/@v/v1.0.0.info", "go-info"},
+		{"label before another suffix", "projects/1/go/mod/@v/v1.0.0.mod", "go-mod"},
+		{"label before a suffix, with a format suffix", "projects/1/go/mod/@v/v1.0.0.info.txt", "go-info"},
+		{"label before a suffix, empty", "projects/1/go/mod/@v/.info", ""},
+		{"label before a suffix, unknown suffix", "projects/1/go/mod/@v/v1.0.0.exe", ""},
+		{"literal sibling of a suffixed label", "projects/1/go/mod/@v/list", "go-list"},
+		{"encoded slash stays in the label", "projects/1/packages/helm/stable/charts/a%2Fb.tgz", "helm"},
+
+		// GitLab types package_id as an integer, so only the helm route serves this path. The bare "download" would
+		// give the request to the package file route.
+		{
+			"suffixed label beats more whole labels",
+			"projects/1/packages/helm/package_files/charts/download.tgz",
+			"helm",
+		},
+		{"bare literal beats a suffixed label", "projects/1/members.json", "members"},
+		{"suffixed label takes other names", "projects/1/labels.json", "exports"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, ok := tbl.Lookup("GET", "/api/v4/"+c.path)
+			if ok != (c.want != "") || r.Category != c.want {
+				t.Errorf("Lookup(%q) = %+v ok=%v, want category %q", c.path, r, ok, c.want)
+			}
+		})
+	}
+}
+
+// TestLookup_VariablesRouteAlwaysWins pins that a request which fits a CI/CD variable route is classified as one even
+// when another template is the more literal fit. GitLab could serve either, and the variable read returns secrets.
+func TestLookup_VariablesRouteAlwaysWins(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, variables, other, path string }{
+		{
+			"exact dotted name",
+			"projects/{id}/variables/{key}",
+			"projects/{id}/{scope}/foo.json",
+			"projects/1/variables/foo.json",
+		},
+		{"suffixed label", "groups/{id}/variables", "groups/foo/{name}.json", "groups/foo/variables.json"},
+		{
+			"label in two segments",
+			"projects/{id}/variables",
+			"projects/p-{x}/{name}.json",
+			"projects/p-1/variables.json",
+		},
+		{"whole label", "projects/{id}/variables", "projects/user/{user_id}", "projects/user/variables"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tbl, err := DistillOpenAPI(
+				[]byte("paths:\n  '/api/v4/" + c.variables + "':\n    get: {tags: [Projects]}\n" +
+					"  '/api/v4/" + c.other + "':\n    get: {tags: [Projects]}\n"),
+			)
+			if err != nil {
+				t.Fatalf("DistillOpenAPI: %v", err)
+			}
+			if r, ok := tbl.Lookup("GET", "/api/v4/"+c.path); !ok || r.Category != ciVariablesKey {
+				t.Errorf("Lookup(%q) = %+v ok=%v, want %s", c.path, r, ok, ciVariablesKey)
+			}
+		})
+	}
+}
+
+// TestLookup_TieKeepsStoredOrder pins that two templates with the same number of whole labels tie, and that a format
+// suffix on the request does not break the tie: the first template in stored order wins either way.
+func TestLookup_TieKeepsStoredOrder(t *testing.T) {
+	t.Parallel()
+	tbl, err := DistillOpenAPI([]byte(`
+openapi: "3.0.0"
+paths:
+  /api/v4/projects/{id}/packages/npm/{package_name}:
+    get: {tags: ["Npm"]}
+  /api/v4/projects/{id}/packages/{package_id}/package_files:
+    get: {tags: ["Packages"]}
+`))
+	if err != nil {
+		t.Fatalf("DistillOpenAPI: %v", err)
+	}
+	for _, name := range []string{"package_files", "package_files.json"} {
+		if r, ok := tbl.Lookup("GET", "/api/v4/projects/1/packages/npm/"+name); !ok || r.Category != "npm" {
+			t.Errorf("Lookup(npm/%s) = %+v ok=%v, want npm", name, r, ok)
+		}
+	}
+}
+
+// TestLookup_OnlyOneLabelPerSegment verifies a segment with several labels, or with an unpaired brace, is no wildcard:
+// values that would fill its labels do not match, so such a route stays denied.
+func TestLookup_OnlyOneLabelPerSegment(t *testing.T) {
+	t.Parallel()
+	for _, seg := range []string{"{a}-{b}", "{a}{b}", "v{a}.{b}", "v{a", "v{{a}", "{{a}", "v{a}}", "v}{a}"} {
+		tbl, err := DistillOpenAPI([]byte("paths:\n  '/api/v4/x/" + seg + "/y':\n    get: {tags: [X]}\n"))
+		if err != nil {
+			t.Fatalf("DistillOpenAPI(%q): %v", seg, err)
+		}
+		for _, value := range []string{"1-2", "12", "v1.2", "v1", "v1}", "v}1"} {
+			if r, ok := tbl.Lookup("GET", "/api/v4/x/"+value+"/y"); ok {
+				t.Errorf("template segment %q matched %q as %+v, want no match", seg, value, r)
+			}
+		}
+	}
+}
+
 // sameSet reports whether got and want hold the same strings, order-insensitive.
 func sameSet(got, want []string) bool {
 	g, w := slices.Clone(got), slices.Clone(want)

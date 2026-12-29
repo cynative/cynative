@@ -21,6 +21,12 @@ paths:
   /api/v4/markdown:
     post:
       tags: ["Markdown"]
+  /api/v4/workflows/{workflow_id}/trace.jsonl:
+    get:
+      tags: ["Traces"]
+  /api/v4/charts/{file_name}.tgz:
+    get:
+      tags: ["Charts"]
 `
 
 //nolint:gochecknoglobals // fuzz table built once; immutable after DistillOpenAPI.
@@ -88,6 +94,9 @@ func FuzzClassifyRequest(f *testing.F) {
 	f.Add("FROBNICATE", "/api/v4/projects")
 	f.Add(http.MethodGet, "/api/v4/projects/./issues")
 	f.Add(http.MethodGet, "/api/v4/projects/%2e%2E/issues")
+	f.Add(http.MethodGet, "/api/v4/workflows/1/trace.jsonl")
+	f.Add(http.MethodGet, "/api/v4/charts/app-1.0.0.tgz")
+	f.Add(http.MethodGet, "/api/v4/charts/.tgz")
 
 	f.Fuzz(func(t *testing.T, method, path string) {
 		acc, err := ClassifyRequest(fuzzTable(t), method, path)
@@ -109,6 +118,8 @@ func FuzzLookup(f *testing.F) {
 	f.Add("GET", "/api/v4/projects")
 	f.Add("GET", "/group/api/v4/projects/42/issues")
 	f.Add("GET", "/gitlab/api/v4/projects")
+	f.Add("GET", "/api/v4/workflows/1/trace.jsonl.json")
+	f.Add("GET", "/api/v4/charts/.tgz")
 
 	f.Fuzz(func(t *testing.T, method, path string) {
 		route, ok := fuzzTable(t).Lookup(method, path)

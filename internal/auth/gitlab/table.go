@@ -210,9 +210,9 @@ func sortTemplates(byMethod map[string][]Templ) {
 	}
 }
 
-// isParam reports whether a template segment is a "{param}" placeholder.
+// isParam reports whether a template segment is a single "{param}" placeholder.
 func isParam(seg string) bool {
-	return strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}")
+	return strings.LastIndexByte(seg, '{') == 0 && strings.IndexByte(seg, '}') == len(seg)-1
 }
 
 // decodeSegs splits the ESCAPED request path on literal "/" and percent-decodes
@@ -250,11 +250,9 @@ func anchorIndex(segs []string) int {
 // no template matches (the caller fails closed). It anchors at the ROOT: the path's
 // first two decoded segments must be "api","v4", so a non-root "api/v4" (e.g.
 // /group/api/v4/... or a subpath install /gitlab/api/v4/...) returns false and is
-// denied — the connector serves the API at the host root only. GitLab routes an
-// optional Rails ".:format" suffix on the last segment to the bare endpoint (e.g.
-// /api/v4/projects.json → projects), so the last segment's format suffix is stripped
-// before matching; this is safe because a "{param}" last segment matches any value
-// while a literal one now matches its format-suffixed form.
+// denied — the connector serves the API at the host root only. A matching ci-variables
+// template wins outright. Otherwise the one with the lowest matchTemplate cost does,
+// and the stored order breaks a tie.
 func (t *Table) Lookup(method, escapedPath string) (Route, bool) {
 	tmpl, ok := t.lookupTemplate(method, escapedPath)
 	return tmpl.Route, ok
@@ -267,19 +265,17 @@ func (t *Table) lookupTemplate(method, escapedPath string) (Templ, bool) {
 		return Templ{}, false
 	}
 	reqSegs := segs[at:]
-	// Strip the optional Rails ".:format" suffix from the last segment so a literal
-	// endpoint matches its format-suffixed form. segs is local to this call, so the
-	// in-place write is safe. A "{param}" last segment matches any value, so this
-	// never changes which template wins.
-	if n := len(reqSegs); n > 0 {
-		reqSegs[n-1] = stripFormatSuffix(reqSegs[n-1])
-	}
 	tmpls := t.byMethod[strings.ToUpper(method)]
-	bestIdx, bestScore := -1, 0
+	bestIdx, bestCost := -1, 0
 	for i := range tmpls {
-		score, ok := matchTemplate(tmpls[i].Segments, reqSegs)
-		if ok && (bestIdx == -1 || score < bestScore) {
-			bestIdx, bestScore = i, score
+		cost, ok := matchTemplate(tmpls[i].Segments, reqSegs)
+		// The document does not say which of two fitting routes GitLab tries first, so a request that can reach a
+		// CI/CD variable route counts as one however literal the other fit is.
+		if ok && tmpls[i].Route.Category == ciVariablesKey {
+			return tmpls[i], true
+		}
+		if ok && (bestIdx == -1 || cost < bestCost) {
+			bestIdx, bestCost = i, cost
 		}
 	}
 	if bestIdx == -1 {
@@ -288,24 +284,62 @@ func (t *Table) lookupTemplate(method, escapedPath string) (Templ, bool) {
 	return tmpls[bestIdx], true
 }
 
-// matchTemplate reports whether tmpl matches req and a score (count of param
-// segments; lower is more literal, hence preferred). A "{param}" matches exactly
-// one segment; GitLab has no x-multi-segment catch-alls, so lengths must match.
+// What each kind of segment fit adds to a template's cost; matching literal text adds nothing. A request for
+// "Release.gpg" fits both that template and "Release" with a format suffix; the exact name costs less, because GitLab
+// can only reach it by trying it before the bare one.
+const (
+	paramCost  = 4 // "{param}", which fits any value.
+	inlineCost = 2 // A label with text around it: "binary-{architecture}", "{file_name}.tgz".
+	formatCost = 1 // A last segment that fits without its format suffix, whether or not it has one.
+)
+
+// matchTemplate reports whether tmpl matches req, and at what cost (lower is more
+// literal, hence preferred). A label matches within exactly one segment; GitLab has
+// no x-multi-segment catch-alls, so lengths must match.
 func matchTemplate(tmpl, req []string) (int, bool) {
 	if len(tmpl) != len(req) {
 		return 0, false
 	}
-	score := 0
+	last := len(tmpl) - 1
+	total := 0
 	for i, seg := range tmpl {
-		if isParam(seg) {
-			score++
-			continue
+		match := matchSegment
+		if i == last {
+			match = matchLastSegment
 		}
-		if req[i] != seg {
+		cost, ok := match(seg, req[i])
+		if !ok {
 			return 0, false
 		}
+		total += cost
 	}
-	return score, true
+	return total, true
+}
+
+// matchLastSegment is matchSegment for a path's last segment, where GitLab accepts an optional ".format" suffix
+// (/api/v4/projects.json is /api/v4/projects). The suffix is stripped first. The segment as sent is the fallback, for a
+// template that ends in a dotted name itself, such as "trace.jsonl" or "{file_name}.tgz".
+func matchLastSegment(tmpl, seg string) (int, bool) {
+	if cost, ok := matchSegment(tmpl, stripFormatSuffix(seg)); ok {
+		return cost + formatCost, true
+	}
+	return matchSegment(tmpl, seg)
+}
+
+// matchSegment reports whether one decoded request segment fits a template segment, and at what cost. A label with
+// text around it takes at least one character, as it does in GitLab's router. A segment with more than one label, or
+// with an unpaired brace, is compared as literal text, so values that would fill its labels do not match.
+func matchSegment(tmpl, seg string) (int, bool) {
+	if isParam(tmpl) {
+		return paramCost, true
+	}
+	prefix, rest, _ := strings.Cut(tmpl, "{")
+	label, suffix, closed := strings.Cut(rest, "}")
+	if !closed || strings.ContainsAny(prefix+label+suffix, "{}") {
+		return 0, tmpl == seg
+	}
+	return inlineCost, len(seg) > len(prefix)+len(suffix) &&
+		strings.HasPrefix(seg, prefix) && strings.HasSuffix(seg, suffix)
 }
 
 // Knows reports whether key names a real category in the table.
