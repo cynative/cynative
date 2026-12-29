@@ -239,6 +239,9 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
   characters. Fit the tool routing rule, every supported connector's name and the short safety
   rules on the first line, within 250 characters. List access ceilings from the config alone.
   Never probe the machine or name a host there, because discovery has not checked them yet.
+  Open the [MCP description](../../internal/mcpserver/server.go) of `http_request` with the
+  same line, and set `antigravity/alwaysLoad` in the `_meta` of that tool only. Antigravity
+  sends a marked tool's whole definition on every model turn.
 - Keep JSON-RPC error messages fixed. For an unsupported protocol version, return the
   supported dates and the requested date so the client can retry. Omit malformed client
   values and unrelated SDK error data.

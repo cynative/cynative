@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -58,7 +59,7 @@ func configFor(t *testing.T, tools ...schema.InvokableTool) mcpserver.ServerConf
 	t.Helper()
 	var ids atomic.Int64
 	return mcpserver.ServerConfig{
-		Root: t.Context(), Tools: tools, Instructions: "Connector inventory fixture",
+		Root: t.Context(), Tools: tools, Instructions: "Routing rule fixture\nConnector inventory fixture",
 		SessionID: "host-session", RunID: "host-run",
 		NewID:  func() string { return fmt.Sprintf("host-call-%d", ids.Add(1)) },
 		Redact: func(s string) string { return s },
@@ -248,7 +249,7 @@ func checkCapabilities(t *testing.T, capabilities *mcp.ServerCapabilities, instr
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(encoded) != `{"tools":{}}` || instructions != "Connector inventory fixture" {
+	if string(encoded) != `{"tools":{}}` || instructions != "Routing rule fixture\nConnector inventory fixture" {
 		t.Fatalf("capabilities = %s, instructions = %q", encoded, instructions)
 	}
 }
@@ -258,7 +259,11 @@ func checkTools(t *testing.T, tools []*mcp.Tool) {
 	var names []string
 	for _, tool := range tools {
 		names = append(names, tool.Name)
-		if tool.Description != "Fixture description for "+tool.Name || tool.Annotations == nil ||
+		desc, meta := "Fixture description for "+tool.Name, mcp.Meta(nil)
+		if tool.Name == httpToolName {
+			desc, meta = "Routing rule fixture\n\n"+desc, mcp.Meta{"antigravity/alwaysLoad": true}
+		}
+		if tool.Description != desc || !reflect.DeepEqual(tool.Meta, meta) || tool.Annotations == nil ||
 			tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Annotations.ReadOnlyHint {
 			t.Fatalf("tool metadata = %#v", tool)
 		}
