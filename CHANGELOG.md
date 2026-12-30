@@ -1,5 +1,87 @@
 # Changelog
 
+## [1.17.0](https://github.com/cynative/cynative/compare/v1.16.0...v1.17.0) (2026-12-30)
+
+
+### Features
+
+* **mcp:** answer clients before connector discovery finishes ([#618](https://github.com/cynative/cynative/issues/618)) ([9eb024e](https://github.com/cynative/cynative/commit/9eb024ec7c7389b7e3fe85c0d4fc5a93f03bea28))
+* **mcp:** keep provider access on Cynative and add list_connectors ([#616](https://github.com/cynative/cynative/issues/616)) ([e186163](https://github.com/cynative/cynative/commit/e186163f3d521e79f9c6b95bc65cc142ef7ba6e3)), refs [#596](https://github.com/cynative/cynative/issues/596)
+* **mcp:** show Antigravity the routing rule from the start ([#619](https://github.com/cynative/cynative/issues/619)) ([c4f4224](https://github.com/cynative/cynative/commit/c4f422418134ae215f22d6ea2f60d33542eb1599))
+
+
+### Bug Fixes
+
+* **agent:** keep provider answers out of the failure streak ([#605](https://github.com/cynative/cynative/issues/605)) ([d1b15d0](https://github.com/cynative/cynative/commit/d1b15d000871d14b712a86b658b5827915ff0a9f))
+* **gitlab:** admit file-named routes and labels inside a segment ([#612](https://github.com/cynative/cynative/issues/612)) ([8dc6396](https://github.com/cynative/cynative/commit/8dc63969ce700c7383d5e1a921027536769a9013)), refs [#371](https://github.com/cynative/cynative/issues/371)
+* **gitlab:** admit NuGet OData reads and record package route names ([#615](https://github.com/cynative/cynative/issues/615)) ([e7f6a7d](https://github.com/cynative/cynative/commit/e7f6a7df03c4e77b219822fe8616c47849580054)), refs [#613](https://github.com/cynative/cynative/issues/613) [#614](https://github.com/cynative/cynative/issues/614)
+
+
+### Performance Improvements
+
+* **gitlab:** make path labels required in linear time ([#608](https://github.com/cynative/cynative/issues/608)) ([dcf0c92](https://github.com/cynative/cynative/commit/dcf0c92a17d16571091c343faa78f7702cf334a1)), refs [#607](https://github.com/cynative/cynative/issues/607)
+* **openapidoc:** merge operation parameters in linear time ([#606](https://github.com/cynative/cynative/issues/606)) ([353e12f](https://github.com/cynative/cynative/commit/353e12f4b7c196a87e190bcc4f668eb896ce1855)), refs [#382](https://github.com/cynative/cynative/issues/382)
+
+
+### Dependencies
+
+* bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump aws-actions/configure-aws-credentials from 6.3.2 to 6.3.3 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/aws/aws-sdk-go-v2 from 1.51.1 to 1.51.2 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream from 1.8.1 to 1.8.2 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/config from 1.34.2 to 1.34.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/credentials from 1.22.2 to 1.22.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/feature/ec2/imds from 1.20.16 to 1.20.17 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/feature/s3/manager from 1.23.41 to 1.23.42 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager from 0.6.9 to 0.6.10 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/internal/configsources from 1.5.19 to 1.5.20 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 from 2.8.19 to 2.8.20 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/internal/v4a from 1.5.19 to 1.5.20 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/ecr from 1.72.2 to 1.72.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/ecrpublic from 1.50.2 to 1.50.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/eks from 1.108.2 to 1.108.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/iam from 1.72.2 to 1.72.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding from 1.13.31 to 1.13.32 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/internal/checksum from 1.11.20 to 1.11.21 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/internal/presigned-url from 1.14.19 to 1.14.20 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/internal/s3shared from 1.21.1 to 1.21.2 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/kms from 1.65.2 to 1.66.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/s3 from 1.119.2 to 1.119.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/signin from 1.16.2 to 1.16.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/sso from 1.41.2 to 1.41.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/ssooidc from 1.46.2 to 1.46.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/aws-sdk-go-v2/service/sts from 1.57.2 to 1.57.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/aws/smithy-go from 1.32.0 to 1.32.1 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/bits-and-blooms/bitset from 1.30.1 to 1.30.3 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/bytedance/gopkg from 0.1.4 to 0.2.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/charmbracelet/x/ansi from 0.12.1 to 0.12.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/dlclark/regexp2/v2 from 2.15.1 to 2.16.2 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/go-openapi/errors from 0.22.9 to 0.23.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/go-openapi/runtime from 0.35.0 to 0.36.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/go-openapi/runtime/server-middleware from 0.35.0 to 0.36.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/go-openapi/strfmt from 0.28.1 to 0.28.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/goreleaser/goreleaser/v2 from 2.20.6 to 2.20.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/goreleaser/nfpm/v2 from 2.49.1 to 2.49.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/huandu/xstrings from 1.6.12 to 1.7.0 ([8315496](https://github.com/cynative/cynative/commit/83154966672c8aeaf71bbcb8e9715c09edb3614b))
+* bump github.com/mattn/go-runewidth from 0.0.33 to 0.0.34 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/modelcontextprotocol/registry from 1.8.41 to 1.8.42 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/modelcontextprotocol/registry from 1.8.42 to 1.8.43 ([8315496](https://github.com/cynative/cynative/commit/83154966672c8aeaf71bbcb8e9715c09edb3614b))
+* bump github.com/pandatix/go-abnf from 0.5.5 to 0.6.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/prometheus/common from 0.74.0 to 0.75.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/sigstore/rekor-tiles/v2 from 2.4.11 to 2.4.12 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/sourcegraph/go-diff from 0.12.0 to 0.13.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/sourcegraph/go-diff from 0.13.0 to 0.14.1 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/theupdateframework/go-tuf from 0.7.1 to 0.7.2 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github.com/tidwall/gjson from 1.22.0 to 1.22.1 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/tidwall/gjson from 1.22.1 to 1.22.2 ([8315496](https://github.com/cynative/cynative/commit/83154966672c8aeaf71bbcb8e9715c09edb3614b))
+* bump github.com/tidwall/match from 1.2.2 to 1.2.3 ([8315496](https://github.com/cynative/cynative/commit/83154966672c8aeaf71bbcb8e9715c09edb3614b))
+* bump github.com/tidwall/pretty from 1.3.2 to 1.4.0 ([0d89aa0](https://github.com/cynative/cynative/commit/0d89aa003cc20de8d3601818e987c1cf4f826e5c))
+* bump github.com/xo/terminfo from 1.3.1 to 1.3.2 ([8315496](https://github.com/cynative/cynative/commit/83154966672c8aeaf71bbcb8e9715c09edb3614b))
+* bump github/codeql-action/analyze from 4.39.5 to 4.39.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump github/codeql-action/init from 4.39.5 to 4.39.7 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump google-github-actions/auth from 3.0.0 to 3.1.0 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+* bump googleapis/release-please-action from 5.0.0 to 5.0.4 ([b13be41](https://github.com/cynative/cynative/commit/b13be41b2141f485119d7bee5d33d303dce23028))
+
 ## [1.16.0](https://github.com/cynative/cynative/compare/v1.15.2...v1.16.0) (2026-12-25)
 
 
