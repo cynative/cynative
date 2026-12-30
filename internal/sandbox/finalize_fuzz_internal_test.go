@@ -25,7 +25,7 @@ func FuzzFinalize(f *testing.F) {
 			maxOut = 1 << 20
 		}
 
-		got := (&Sandbox{maxOutput: maxOut}).finalize(out, "")
+		got := (&Sandbox{maxOutput: maxOut}).finalize(t.Context(), out, "")
 
 		if !utf8.ValidString(got) {
 			t.Fatalf("non-UTF-8 output: %q", got)

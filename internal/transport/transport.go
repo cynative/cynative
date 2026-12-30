@@ -408,6 +408,7 @@ func (c *Client) ExecuteStructured(
 		return nil, c.egress.ScrubError(err)
 	}
 	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
+	audit.MarkHint(ctx, out.hint())
 	c.markAnswer(ctx, resp, arguments)
 	return out, nil
 }
@@ -487,6 +488,20 @@ func (c *Client) readResponse(
 		resp.Header.Set("Content-Length", strconv.Itoa(len(result.Body)))
 	}
 	return result, nil
+}
+
+// hint names the condition a script should check before it parses the body. It
+// uses only fields the script can read. Telling apart a body that outgrew the
+// limit during redaction would reveal the size of the original.
+func (r *Response) hint() audit.Hints {
+	switch {
+	case r.Reason == "parse":
+		return audit.HintWithheld
+	case r.Truncated:
+		return audit.HintCut
+	default:
+		return 0
+	}
 }
 
 func (r *Response) omit(reason string, limit int) {

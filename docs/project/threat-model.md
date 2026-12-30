@@ -71,6 +71,13 @@ credentials the operator supplies.
   slot. The watchdog remains armed through result inspection and is joined
   before its interrupt is cleared. No script value can trigger host conversion
   after the watchdog is removed.
+- **Forged recovery hints** - a failed script's reply can carry `[hint]`
+  lines above the fence. The host picks them from a closed set of fixed
+  messages, based on conditions its own code recorded during that run. It
+  never reads an error's text or properties to choose one. A script can cause
+  a condition, such as a truncated read, but cannot add text to a hint. A
+  compromised MCP worker can select the wrong fixed messages, except the ones
+  for truncated responses and refused arguments. Only the server records those.
 - **Residual sandbox resource risks** - Sobek observes interrupts between
   JavaScript operations. Native Go code inside built-ins such as string repeat,
   sorting and regular expressions can outlast the deadline. Enumeration can

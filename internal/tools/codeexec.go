@@ -159,6 +159,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	}
 
 	ctx, fatal := audit.WithFatal(ctx)
+	ctx, hints := audit.WithHints(ctx)
 
 	out, err := t.sandbox.Run(ctx, args.Code, clampCodeTimeout(args.TimeoutSeconds))
 	// The sandbox waits for all in-flight workers before returning, so a fatal
@@ -172,6 +173,7 @@ func (t *codeExecutionTool) Run(ctx context.Context, argumentsInJSON string) (st
 	}
 	if err != nil {
 		audit.MarkScriptIncomplete(ctx)
+		audit.MarkScriptHints(ctx, hints.Value())
 		// A script failure (syntax/runtime/timeout/rejection) is signaled as
 		// sandbox.ErrScript with the full diagnostic already in out; hand that to the
 		// model. Mark the audit outcome failed — but only when no inner call already
@@ -263,13 +265,18 @@ func innerResultDecision(ctx context.Context) string {
 }
 
 // loggingToolFunc wraps the base sandbox adapter so each inner tool call is
-// audited (attempt before the action, result after). When sink is nil it returns
-// the unwrapped adapter unchanged. A fatal audit-write error is latched on the
+// audited (attempt before the action, result after). When sink is nil it only
+// gives each call its own facts. A fatal audit-write error is latched on the
 // context's Fatal so code_execution.Run can abort the whole run.
 func loggingToolFunc(it schema.InvokableTool, name string, sink audit.Sink, newID func() string) sandbox.ToolFunc {
 	base := invokerToToolFunc(it)
 	if sink == nil {
-		return base
+		return func(ctx context.Context, argsJSON string) (string, error) {
+			// Siblings run concurrently, so each call needs its own facts here too.
+			call, _ := audit.WithResult(ctx)
+
+			return base(call, argsJSON)
+		}
 	}
 
 	return func(ctx context.Context, argsJSON string) (string, error) {
@@ -407,6 +414,7 @@ const codeRuntime = "Runtime: the sobek engine — ECMAScript 5.1 plus most of E
 	"encodeURIComponent and use the tool functions for all I/O.\n" +
 	"- Tool functions are ASYNC — await them. Run independent calls concurrently with mapConcurrent (below) " +
 	"or await Promise.all([...]) for a small fixed set.\n" +
+	"- api_reference is not available inside a script. Call it separately.\n" +
 	"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 	"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
 	"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/grafana/sobek"
+
+	"github.com/cynative/cynative/internal/audit"
 )
 
 // ErrScript signals that a Run failed — a compile/syntax error, an uncatchable
@@ -196,7 +198,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	close(s.done)
 	s.workers.Wait()
 
-	suffix, rebuild := s.inspectResult(value, compileErr, execErr)
+	suffix, hint, rebuild := s.inspectResult(value, compileErr, execErr)
 	s.dirty = rebuild
 	s.rejections = nil
 
@@ -207,10 +209,11 @@ func (s *Sandbox) Run(ctx context.Context, code string, timeout time.Duration) (
 	s.vm.ClearInterrupt()
 
 	if runCtx.Err() != nil {
-		suffix = ctxSuffix(ctx, timeout)
+		suffix, hint = ctxSuffix(ctx, timeout), 0
 	}
+	audit.MarkHint(ctx, hint)
 
-	out := s.finalize(s.redact(s.out.String(), false), s.redact(suffix, false))
+	out := s.finalize(ctx, s.redact(s.out.String(), false), s.redact(suffix, false))
 
 	if s.calls > MaxInnerCalls {
 		return out, ErrInnerCallLimit
@@ -252,31 +255,38 @@ func (s *Sandbox) execute(prog *sobek.Program) (sobek.Value, error) {
 	return value, s.loop()
 }
 
-// inspectResult returns a diagnostic suffix and whether the runtime needs a
-// rebuild. A VM error can leave Sobek's call stack stranded. A result other
-// than a settled wrapper promise can leave a script suspended for a later run.
-func (s *Sandbox) inspectResult(value sobek.Value, compileErr, execErr error) (string, bool) {
+// inspectResult returns a diagnostic suffix, the condition behind it and whether
+// the runtime needs a rebuild. A VM error can leave Sobek's call stack stranded.
+// A result other than a settled wrapper promise can leave a script suspended for
+// a later run.
+func (s *Sandbox) inspectResult(value sobek.Value, compileErr, execErr error) (string, audit.Hints, bool) {
 	if compileErr != nil {
-		return "\n[error] " + compileErr.Error(), false
+		return "\n[error] " + compileErr.Error(), audit.HintSyntax, false
 	}
 
 	if execErr != nil {
 		// Sobek returns the exception directly. Its Unwrap reads script properties.
 		if ex, ok := execErr.(*sobek.Exception); ok { //nolint:errorlint // Avoid exception unwrapping.
-			return s.rejectionSuffix(ex.Value()), true
+			suffix, hint := s.rejectionSuffix(ex.Value())
+
+			return suffix, hint, true
 		}
 
-		return scriptErrorSuffix, true
+		return scriptErrorSuffix, audit.HintUnknown, true
 	}
 
 	p := wrapperPromise(value)
 	switch {
-	case p == nil || p.State() == sobek.PromiseStatePending:
-		return "\n" + incompleteMessage, true
+	case p == nil:
+		return "\n" + incompleteMessage, 0, true
+	case p.State() == sobek.PromiseStatePending:
+		return "\n" + incompleteMessage, audit.HintUnsettled, true
 	case p.State() == sobek.PromiseStateRejected:
-		return s.rejectionSuffix(p.Result()), false
+		suffix, hint := s.rejectionSuffix(p.Result())
+
+		return suffix, hint, false
 	default:
-		return "", false
+		return "", 0, false
 	}
 }
 
@@ -302,11 +312,12 @@ func ctxSuffix(ctx context.Context, timeout time.Duration) string {
 }
 
 // finalize caps the console and diagnostic sections independently.
-func (s *Sandbox) finalize(console, suffix string) string {
+func (s *Sandbox) finalize(ctx context.Context, console, suffix string) string {
 	console, consoleClipped := s.clipOutput(console)
 	suffix, suffixClipped := s.clipOutput(suffix)
 
 	if s.outputTruncated || consoleClipped {
+		audit.MarkHint(ctx, audit.HintOutput)
 		console += s.truncationMarker()
 	}
 	if suffixClipped {
@@ -378,7 +389,7 @@ func (s *Sandbox) captureConsole(args []sobek.Value) {
 		case errConversionFailed:
 			s.out.Truncate(start)
 			s.captured = captured
-			panic(s.hostError(err.Error()))
+			panic(s.conversionError(err))
 		default:
 			panic(err) // A watchdog interrupt must escape through the VM.
 		}

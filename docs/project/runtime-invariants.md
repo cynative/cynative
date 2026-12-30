@@ -51,6 +51,15 @@ other admission check and never refund one. Build tool and parse errors with `ne
 own data properties run no script setters. A run that passed the limit must return
 `ErrInnerCallLimit` and leave its output unchanged. `toolcall.Invoke` puts the fixed note before
 the fence, after redaction and logging, and model-bound redaction must keep it out of the parser.
+Recovery hints follow the same rule. Mark a condition with `audit.MarkHint` only where host code
+detects it, never from a message, a property or a script value, and give it a fixed message in
+[hints.go](../../internal/toolcall/hints.go). `code_execution` installs a new recorder for each
+script and reports it only for a run that returned an error. The MCP worker sends its conditions
+on the last frame. The server refuses undefined ones and those only it can see, and drops them
+all if the worker then fails. State what the host saw and leave the cause of the failure open.
+Use only facts the script can already see. A hint that told a body cut by redaction from one that
+arrived too long would reveal its original size.
+Never put script, provider or request text in a hint.
 Bound console and host diagnostics separately.
 Cancel workers before closing `s.done` and joining them. Recheck cancellation after acquiring
 a slot. Keep the watchdog armed through result inspection, join it before `ClearInterrupt` and

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/grafana/sobek"
+
+	"github.com/cynative/cynative/internal/audit"
 )
 
 // sanitizedError carries a redacted message surfaced to the script (as a thrown
@@ -112,8 +114,13 @@ func (s *Sandbox) reserveTool() error {
 func (s *Sandbox) rejectAdmission(reject func(any) error, err error) {
 	//nolint:errorlint // These are direct sentinels or an interrupt. Unwrapping a VM error can execute script code.
 	switch err {
-	case errConversionFailed, errConversionLimit, errConversionReentry, errPendingTools, errCallLimit:
+	case errConversionFailed, errConversionLimit, errConversionReentry:
 		// The promise is still private and has no continuations to run.
+		_ = reject(s.conversionError(err))
+	case errPendingTools:
+		audit.MarkHint(s.runCtx, audit.HintPending)
+		_ = s.rejectHost(reject, err.Error())
+	case errCallLimit:
 		_ = s.rejectHost(reject, err.Error())
 	default:
 		panic(err) // Preserve an interrupt raised during argument conversion.
@@ -156,12 +163,13 @@ func (s *Sandbox) runWorker(
 		return
 	}
 
-	result, err := fn(ctx, argsJSON)
+	call, seen := audit.WithHints(ctx)
+	result, err := fn(call, argsJSON)
 
 	// Layer 1 (sandbox-ingress): redact at the source — before the verbose log,
 	// before toJSResult/resolve, and before reject — so a raw secret never
 	// reaches model-authored JS, the verbose writer, or (via transform) the model.
-	clean, err := RedactResult(result, err, s.redact)
+	clean, err := RedactResult(ctx, seen.Value(), result, err, s.redact)
 
 	settle := func() error {
 		s.inFlight--
@@ -190,16 +198,27 @@ func (s *Sandbox) runWorker(
 // RedactResult guards a tool result before it crosses either the worker pipe
 // or the JavaScript boundary. A withheld envelope must reject the promise.
 // Resolving a string would silently discard status and truncation fields.
-func RedactResult(result string, err error, redact func(string, bool) string) (string, error) {
+//
+// seen holds what this call recorded. It is passed on with a result the script
+// receives. A withheld result replaces it, because the script cannot see the rest.
+func RedactResult(
+	ctx context.Context, seen audit.Hints, result string, err error, redact func(string, bool) string,
+) (string, error) {
 	if err != nil {
+		audit.MarkHint(ctx, seen)
+
 		return "", sanitizedError{msg: redact(err.Error(), false)}
 	}
 	clean := redact(result, false)
 	if clean != result && !json.Valid([]byte(clean)) && json.Valid([]byte(result)) {
+		audit.MarkHint(ctx, audit.HintWithheld)
+
 		return "", sanitizedError{
 			msg: "tool already ran. Result withheld during redaction. Check the outcome before retrying.",
 		}
 	}
+	audit.MarkHint(ctx, seen)
+
 	return clean, nil
 }
 
@@ -214,6 +233,28 @@ func (s *Sandbox) hostError(message string) *sobek.Object {
 	// The captured WeakMap.set receives its private map and a native object key.
 	_, _ = s.setRejection(s.rejections, obj, s.vm.ToValue(message))
 	return obj
+}
+
+// conversionError builds the host error for a value the host could not convert.
+func (s *Sandbox) conversionError(err error) *sobek.Object {
+	audit.MarkHint(s.runCtx, audit.HintConversion)
+
+	return s.hostError(err.Error())
+}
+
+// helperError builds the error for input xml.parse or jmespath.search rejected.
+// Its message can quote the input, so only the script sees it.
+func (s *Sandbox) helperError(err error) *sobek.Object {
+	audit.MarkHint(s.runCtx, audit.HintHelper)
+
+	return s.newError(err.Error())
+}
+
+// helperTypeError builds the TypeError for a missing or mistyped helper argument.
+func (s *Sandbox) helperTypeError(message string) *sobek.Object {
+	audit.MarkHint(s.runCtx, audit.HintHelper)
+
+	return s.vm.NewTypeError(message)
 }
 
 // newError builds a GoError without running script code. NewGoError assigns the
@@ -232,14 +273,14 @@ func (s *Sandbox) newError(message string) *sobek.Object {
 
 // rejectionSuffix reads only the host-owned association. WeakMap.get compares
 // object identity without reading properties and returns undefined for primitives.
-func (s *Sandbox) rejectionSuffix(value sobek.Value) string {
+func (s *Sandbox) rejectionSuffix(value sobek.Value) (string, audit.Hints) {
 	// The captured WeakMap.get with its private map cannot throw.
 	stored, _ := s.getRejection(s.rejections, value)
 	if message, ok := stored.(sobek.String); ok {
-		return "\n[error] " + message.String()
+		return "\n[error] " + message.String(), 0
 	}
 
-	return scriptErrorSuffix
+	return scriptErrorSuffix, audit.HintUnknown
 }
 
 // toJSResult resolves a tool's string result to a JS value: if it looks like a

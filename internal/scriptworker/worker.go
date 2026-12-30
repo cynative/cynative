@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/sandbox"
 )
 
@@ -57,15 +58,17 @@ func (c *client) run(ctx context.Context, spec setup, redact func(string, bool) 
 	if err != nil {
 		return frame{kind: failed, text: "[error] cannot build sandbox"}
 	}
+	ctx, hints := audit.WithHints(ctx)
 	out, err := vm.Run(ctx, spec.Code, spec.Timeout)
+	last := frame{kind: complete, hints: hints.Value(), text: out}
 	switch {
 	case errors.Is(err, sandbox.ErrInnerCallLimit):
-		return frame{kind: limited, text: out}
+		last.kind = limited
 	case err != nil:
-		return frame{kind: failed, text: out}
-	default:
-		return frame{kind: complete, text: out}
+		last.kind = failed
 	}
+
+	return last
 }
 
 func (c *client) listen(in io.Reader) {

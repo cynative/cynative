@@ -58,11 +58,11 @@ func RedactMessage(text string, redact func(string) string) string {
 const callLimitNote = "[error] script reached its tool call limit. " +
 	"Later calls were refused, so results may be incomplete.\n"
 
-// RedactToolReply is RedactMessage for a tool reply. It keeps the call limit
-// note out of the document parser when a host fence follows it.
+// RedactToolReply is RedactMessage for a tool reply. It keeps the host notes
+// out of the document parser when a host fence follows them.
 func RedactToolReply(text string, redact func(string) string) string {
-	if fence, ok := strings.CutPrefix(text, callLimitNote); ok && toolFence.MatchString(fence) {
-		return callLimitNote + RedactMessage(fence, redact)
+	if notes, fence := cutNotes(text); notes != "" && toolFence.MatchString(fence) {
+		return notes + RedactMessage(fence, redact)
 	}
 
 	return RedactMessage(text, redact)

@@ -19,6 +19,7 @@ const (
 	failureKey
 	routeKey
 	resultKey
+	hintsKey
 )
 
 // Reason is a fixed result classification for a projected audit record.
@@ -49,7 +50,9 @@ type ResultFacts struct {
 	ScriptIncomplete bool
 	// ScriptCallLimit is set when the script went over its tool call limit.
 	ScriptCallLimit bool
-	operations      *operationSet
+	// ScriptHints holds what the host observed while a failed script ran. Only the reply uses it.
+	ScriptHints Hints
+	operations  *operationSet
 }
 
 const (
@@ -165,6 +168,13 @@ func MarkReason(ctx context.Context, reason Reason) {
 		defer r.mu.Unlock()
 		r.facts.Reason = reason
 	}
+}
+
+// Refused reports whether the current call was turned down before it was sent.
+func Refused(ctx context.Context) bool {
+	r, ok := ctx.Value(resultKey).(*Result)
+
+	return ok && r.Facts().Reason == ReasonRefused
 }
 
 // MarkScriptCallLimit records that a script went over its tool call limit.

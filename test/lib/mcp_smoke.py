@@ -486,6 +486,7 @@ def call_limit(exe, home, metadata):
     """Run a real worker past the tool call limit. No call reaches the network."""
     note = ("[error] script reached its tool call limit. "
             "Later calls were refused, so results may be incomplete.\n")
+    hint = "[hint] A tool refused its arguments. Check them against the published schema.\n"
     audit = home / ".cynative" / "audit.log"
     code = """let refused = 0;
 for (let i = 0; i < 300; i++) {
@@ -499,7 +500,7 @@ console.log("refused=" + refused);"""
         summary = result["_meta"]["io.github.cynative/script"]
         before, fence, output = text.partition('<tool_output tool="code_execution">')
         require(result.get("isError") and summary["status"] == "incomplete" and summary["progress"] == 0
-                and before == note and fence and note not in output and "refused=44\n" in output,
+                and before == note + hint and fence and note not in output and "refused=44\n" in output,
                 "incorrect reply above the call limit")
         client.healthy()
     rows = audit_rows(audit)
@@ -642,7 +643,9 @@ def script_batches(client, read, audit):
         progress = statuses.count(200)
         call_id = check_script(result, status, progress, 1)
         text = result["content"][0]["text"]
+        hint = "[hint] api_reference is not available inside a script. Call it separately.\n<tool_output "
         require(text.startswith("Cynative: partial script result") == (status == "partial")
+                and text.startswith(hint) == (status == "incomplete")
                 and '<tool_output tool="code_execution">' in text
                 and all(str(s) in text for s in statuses), "lost fenced script output")
         rows = audit_rows(audit)

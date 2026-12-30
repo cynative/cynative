@@ -48,6 +48,8 @@ const statusFloor = 400
 type httpRequestTool struct {
 	toolContract
 
+	// strict is the schema MCP enforces. The research CLI only consults it.
+	strict    *jsonschema.Schema
 	providers []auth.Provider
 	client    *transport.Client
 }
@@ -63,24 +65,12 @@ func NewHTTPRequestTool(providers []auth.Provider, egress *auth.Egress) schema.I
 func NewHTTPRequestToolFor(
 	providers []auth.Provider, egress *auth.Egress, surface Surface, r *redact.Redactor,
 ) schema.InvokableTool {
-	desc := httpRequestDescription
-	params := schema.ReflectParams[transport.RequestArgs]()
+	desc, strict := httpRequestDescription, strictRequestParams()
+	params := strict
 	if surface == SurfaceMCP {
 		desc = httpRequestLead + mcpLocationRule + " " + mcpCredentialRule + " " + mcpUntrustedRule
-		for block, member := range params.Properties.FromOldest() {
-			name, isBlock := strings.CutSuffix(block, "_auth")
-			if !isBlock {
-				continue
-			}
-			params.Properties.Set(block, &jsonschema.Schema{
-				Description: member.Description,
-				AnyOf:       []*jsonschema.Schema{member, {Type: "null"}},
-			})
-			if name != kubernetesConnector {
-				requireSelected(params, "auth_provider", name, []string{block}, block, member)
-			}
-		}
 	} else {
+		params = schema.ReflectParams[transport.RequestArgs]()
 		urlParam, _ := params.Properties.Get("url")
 		urlParam.Description += " A redirect handle (cynative-location:...) from an earlier response in this run " +
 			"is also accepted."
@@ -95,9 +85,30 @@ func NewHTTPRequestToolFor(
 	}
 	return &httpRequestTool{
 		toolContract: surface.contract("http_request", desc, params),
+		strict:       strict,
 		providers:    providers,
 		client:       newHTTPClientFor(egress, surface, r),
 	}
+}
+
+// strictRequestParams requires the argument block of the selected connector.
+func strictRequestParams() *jsonschema.Schema {
+	params := schema.ReflectParams[transport.RequestArgs]()
+	for block, member := range params.Properties.FromOldest() {
+		name, isBlock := strings.CutSuffix(block, "_auth")
+		if !isBlock {
+			continue
+		}
+		params.Properties.Set(block, &jsonschema.Schema{
+			Description: member.Description,
+			AnyOf:       []*jsonschema.Schema{member, {Type: "null"}},
+		})
+		if name != kubernetesConnector {
+			requireSelected(params, "auth_provider", name, []string{block}, block, member)
+		}
+	}
+
+	return params
 }
 
 func newHTTPClientFor(egress *auth.Egress, surface Surface, r *redact.Redactor) *transport.Client {
@@ -187,6 +198,7 @@ func (t *httpRequestTool) StructuredRun(ctx context.Context, argumentsInJSON str
 		// A transport/auth/argument error is a no-progress outcome too (mirror Run), so a
 		// script catching the rejected promise still trips the consecutive-failure halt.
 		audit.MarkFailed(ctx)
+		t.hintArguments(ctx, argumentsInJSON)
 
 		return "", err
 	}
@@ -206,5 +218,13 @@ func recordHTTPStatus(ctx context.Context, status int) {
 		audit.MarkFailed(ctx)
 	} else {
 		audit.MarkProgress(ctx)
+	}
+}
+
+// hintArguments applies the MCP argument rule to a request the research CLI
+// refused. Its decoder is lenient, so a request that was sent proves nothing.
+func (t *httpRequestTool) hintArguments(ctx context.Context, args string) {
+	if audit.Refused(ctx) && schema.ValidateArguments(args, t.strict) != nil {
+		audit.MarkHint(ctx, audit.HintArguments)
 	}
 }

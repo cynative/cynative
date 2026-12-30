@@ -148,7 +148,11 @@ func TestCodeExec_ErrorAfterDocument(t *testing.T) {
 				Sink: limitSink(func(audit.Record) error { return nil }), Tool: tool, Name: "code_execution",
 				Args: string(args), Delegated: true, Redact: redactor.Redact,
 			})
-			if want := toolcall.WrapUntrusted("code_execution", tt.want); invokeErr != nil || reply != want {
+			if want := referenceHint + toolcall.WrapUntrusted(
+				"code_execution",
+				tt.want,
+			); invokeErr != nil ||
+				reply != want {
 				t.Errorf("reply %q, err=%v, want %q", reply, invokeErr, want)
 			}
 		})
