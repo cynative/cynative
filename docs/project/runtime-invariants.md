@@ -265,9 +265,18 @@ read the [locking and compression protocol](architecture.md#mcp-process-boundary
 - `list_connectors` reports the results of discovery. Serve it over MCP only, outside
   `code_execution`, with the decision `ungated`. Return `ConnectorStatus.Code`, never the raw
   `Reason`, which can hold private data. Never send a request or refresh a credential from it.
+- `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
+  without starting the stdio pump or reading operator stdin. Leave stdout empty.
+  Feed its report from `HardeningConfig.Report`, which gets every status, because the
+  inventory hides some of them. Verbosity must not change a group, count or reason.
+- Classify a startup failure from typed errors in
+  [failure.go](../../internal/auth/failure.go), where the error starts, and use
+  `withFailure` before dropping that error. Read provider text only from a typed error
+  with a matching code, and never print it. Name a permission only if the provider did and
+  it is on the allowlist. Report an unknown cause as a failure, never as missing
+  configuration. Render the report from the supervisor's final outcome, so its verdict
+  matches the exit code.
 - Attach the work gate to Egress before discovery.
-  `doctor --mcp` shares discovery, audit and tool admission. Run its fixed worker probe
-  without starting the stdio pump or reading operator stdin.
   Use the same gate for audit settlement. A pending append blocks new work commits. Expiry
   closes the gate even if the writer is blocked. Cancellation before admission leaves the
   audit latch clear. Drain network and detached work before closing the audit sink.

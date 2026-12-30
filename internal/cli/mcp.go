@@ -57,6 +57,7 @@ type mcpProcess struct {
 	startupDone chan struct{}
 	gate        *workgate.Gate
 	diag        *mcpserver.Diagnostics
+	report      *mcpserver.DoctorReport // Set for doctor --mcp only.
 	redactor    *redact.Redactor
 	stdio       *mcpserver.Stdio
 	supervisor  *mcpserver.Supervisor
@@ -144,6 +145,8 @@ func (d *deps) startMCP(ctx context.Context) (*mcpProcess, error) {
 	if d.doctorMCP {
 		// A stopped check must never look like a readiness pass.
 		interrupted = ErrDoctorNotReady
+		p.report = mcpserver.NewDoctorReport()
+		supervision.Report = p.report
 	} else {
 		supervision.CloseSession = p.closeSession
 		supervision.DrainWriter = func(ctx context.Context) error { return p.stdio.Drain(ctx) }
@@ -184,6 +187,11 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if err != nil {
 		return err
 	}
+	if p.report != nil {
+		p.report.AuditReady(cfg.Audit.Enabled)
+		// The report takes its warnings from the statuses, so drop the raw lines.
+		hc.Report, hc.Diagnostics = p.report.Connector, io.Discard
+	}
 	supported := auth.SupportedConnectors(hc)
 	var statuses []auth.ConnectorStatus
 	build := func(providers []auth.Provider) ([]schema.InvokableTool, error) {
@@ -206,10 +214,15 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 			return err
 		}
 	}
-	providers := p.deps.getProvidersContext(p.root, hc, p.verbose || p.deps.doctorMCP, func(s auth.ConnectorStatus) {
+	providers := p.deps.getProvidersContext(p.root, hc, p.verbose, func(s auth.ConnectorStatus) {
 		statuses = append(statuses, s)
-		p.diag.Connector(s)
+		if p.report == nil {
+			p.diag.Connector(s)
+		}
 	})
+	if p.report != nil {
+		p.report.Discovered(p.root, supported)
+	}
 	set, err := build(providers)
 	if err != nil {
 		return err
@@ -217,8 +230,8 @@ func (p *mcpProcess) start(cfg config.Config, expected []string) error {
 	if !p.supervisor.PublishTools(set) {
 		return workgate.ErrShutdown
 	}
-	if p.deps.doctorMCP {
-		return server.CheckReadiness(p.diag, cfg.Audit.Enabled, providers, expected)
+	if p.report != nil {
+		return server.CheckReadiness(p.report, providers, expected)
 	}
 	if p.verbose {
 		p.diag.Ready()

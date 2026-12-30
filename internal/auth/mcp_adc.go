@@ -112,7 +112,10 @@ func (e *Egress) parseMCPADC(
 	ctx context.Context, raw []byte, readErr error, scopes []string,
 ) (*google.Credentials, error) {
 	if readErr != nil {
-		return nil, &scrubbedError{text: "cynative mcp: could not read Google ADC file", err: readErr}
+		return nil, withFailure(
+			&scrubbedError{text: "cynative mcp: could not read Google ADC file", err: readErr},
+			ConnectorFailure{Step: StepAuthentication, Cause: CauseUnreadable},
+		)
 	}
 	var cfg adcCredentialFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -132,7 +135,10 @@ func (e *Egress) parseMCPADC(
 }
 
 func invalidMCPADC(err error) error {
-	return &scrubbedError{text: "cynative mcp: invalid Google ADC file", err: err}
+	return withFailure(
+		&scrubbedError{text: "cynative mcp: invalid Google ADC file", err: err},
+		ConnectorFailure{Step: StepAuthentication, Cause: CauseUnreadable},
+	)
 }
 
 // adcCredentialFile mirrors the pinned SDK's nested source and executable fields.
@@ -217,7 +223,7 @@ func (p *metadataProbe) roundTrip(req *http.Request, next func(*http.Request) (*
 	resp, err := next(req)
 	if err == nil && resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		err = errMCPMetadataProject
+		err = &probeStatusError{err: errMCPMetadataProject, status: resp.StatusCode}
 	}
 	if err != nil {
 		p.err = err
@@ -263,7 +269,11 @@ func (e *Egress) findMetadataADC(ctx context.Context, scopes []string) (*google.
 	client := e.googleMetadataClient()
 	project, err := probeMetadataProject(ctx, client)
 	if err != nil {
-		return nil, &scrubbedError{text: "cynative mcp: Google metadata project probe failed", err: err}
+		scrubbed := &scrubbedError{text: "cynative mcp: Google metadata project probe failed", err: err}
+		if metadataAbsent(err) {
+			return nil, withFailure(scrubbed, ConnectorFailure{Step: StepAuthentication, Cause: CauseNoCredentials})
+		}
+		return nil, scrubbed
 	}
 	source := mcpMetadataTokenSource{gate: e.WorkGate(), client: client, suffix: metadataTokenSuffix(scopes)}
 
@@ -286,6 +296,13 @@ func probeMetadataProject(ctx context.Context, client *metadata.Client) (string,
 	}
 
 	return project, nil
+}
+
+// metadataAbsent reports whether the project probe showed that this machine has
+// no Google metadata server: something else answered, or nothing listens there.
+func metadataAbsent(err error) bool {
+	return isAny(errMCPMetadataFlavor, errMCPMetadataRedirect)(err) || probeStatus(err) == http.StatusNotFound ||
+		cloudauth.NothingListens(err)
 }
 
 func metadataTokenSuffix(scopes []string) string {

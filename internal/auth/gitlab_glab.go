@@ -417,7 +417,10 @@ func decideGlab(
 	// non-zero exit (a crash, a timeout kill, or an unknown-command from a too-old glab)
 	// means the output is untrustworthy: fail closed before parsing it for success.
 	if execErr != nil {
-		return loudIfConfig(configExists, fmt.Errorf("%w: %s", errGlabExecFailed, redact(string(stderr))))
+		return loudIfConfig(configExists, withFailure(
+			fmt.Errorf("%w: %s", errGlabExecFailed, redact(string(stderr))),
+			classifyFailure(StepAuthentication, execErr),
+		))
 	}
 	res := parseCredentialHelperOutput(stdout, redact)
 	if res.kind == credOK {

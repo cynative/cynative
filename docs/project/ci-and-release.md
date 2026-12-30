@@ -24,6 +24,10 @@ release scripts, dependencies or configuration.
   measures a delayed startup and cold and warm Kubernetes lookups, and tests cancellation,
   disconnect and recovery. It uses loopback fixtures and shortened client waits. Record
   actual client versions and timeout behavior separately when qualifying a release.
+- For an audited deployment, run `cynative doctor --mcp <connector>` in the intended client
+  environment. Exit 0 means that the connector registered. Confirm that the report shows
+  `Audit log open` and `JavaScript worker passed`. Then verify a permitted read, because
+  the report covers startup checks only.
 - For each MCP fixture, specify the expected gate operations in
   [mcp_smoke.py](../../test/lib/mcp_smoke.py) and cover them in
   [the offline tests](../../test/lib/mcp_smoke_test.py). Check each direct, scripted and

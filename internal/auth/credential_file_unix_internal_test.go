@@ -33,7 +33,7 @@ func TestMCP_RefusesBlockingCredentialFiles(t *testing.T) {
 			if _, err := readRegularCredentialFile(name); !errors.Is(err, os.ErrInvalid) {
 				t.Error("accepted a non-regular ADC path")
 			}
-			if githubHostToken(name, "github.com") != "" {
+			if token, err := githubHostToken(name, "github.com"); token != "" || !errors.Is(err, errGithubLogin) {
 				t.Error("accepted a non-regular GitHub path")
 			}
 		}()

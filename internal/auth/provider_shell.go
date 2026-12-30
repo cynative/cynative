@@ -139,7 +139,7 @@ func GetProvidersContext(
 		func() connectorOutcome { return deps.registerGCP(ctx, verbose) },
 		func() connectorOutcome { return deps.registerAzure(ctx, verbose) },
 		func() connectorOutcome { return deps.registerKube(ctx, verbose) },
-	}, scrubStatus(deps.egress, onStatus))
+	}, scrubStatus(deps.egress, onStatus), scrubStatus(deps.egress, cfg.Report))
 }
 
 // buildRegistrationDeps wires the real I/O seams for the registration router and

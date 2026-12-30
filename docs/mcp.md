@@ -26,18 +26,72 @@ cynative doctor --mcp kubernetes
 ```
 
 Both commands run MCP discovery, which can invoke credential helpers and
-contact providers to check identities and policies. They report skipped and
-unavailable connectors on stderr, check the configured audit destination and
-run one fixed, local `code_execution` script in a fresh worker. When auditing
-is enabled, opening the log can create or rotate it and the script writes
-one attempt and one result. The check needs no LLM or protocol client.
+contact providers to check identities and policies. They also check the
+configured audit destination and run one fixed, local `code_execution` script
+in a fresh worker. When auditing is enabled, opening the log can create or
+rotate it and the script writes one attempt and one result. The check needs no
+LLM or protocol client.
 
-Exit 0 means the checks passed and any requested connector registered.
-An empty inventory still supports local scripts. Exit 1 means startup,
-audit or worker checks failed, the check was interrupted, or a required
-connector was missing. Look for `audit=open` or `audit=disabled`,
-`connectors=0` and `worker ok`. Registration alone cannot confirm access
-to a particular resource. Verify that with a permitted read in the client.
+The report goes to stderr. Nothing is written to stdout.
+
+```text
+MCP Doctor
+
+Available (1)
+  ✓ GitHub
+
+Not configured (3)
+  - GitLab
+  - Azure
+  - Kubernetes
+
+Failed (2)
+  ✗ AWS    Policy check failed. Missing permission `iam:SimulateCustomPolicy`.
+  ✗ GCP    Authentication failed. Credentials expired.
+
+System checks
+  ✓ Audit log open
+  ✓ JavaScript worker passed
+
+1 available, 3 not configured, 2 failed
+Doctor passed with optional connector failures
+Available means startup checks passed. Resource access is checked during each request.
+```
+
+Each standalone connector appears in one group. EKS, GKE and AKS use the check
+of their parent cloud, so the report doesn't list them. You can still require
+one by name.
+
+| Group | Meaning |
+|---|---|
+| Available | The connector registered. |
+| Not configured | Cynative found no credentials or configuration for it. |
+| Failed | Something was configured but didn't work, or a check timed out. |
+
+An `Access warnings` section follows if GitHub or GitLab permissions allow more
+than the read-only default, or if AWS could not limit the session of an assumed
+role. It doesn't judge a custom cloud policy, role or ClusterRole.
+
+A failure names a missing permission only if the provider did. `HTTP 403`
+means that the provider gave no usable reason, and `Discovery failed` that the
+cause is unknown. The report never prints the provider's own error text. Run
+`cynative doctor --verbose` for more detail.
+
+AWS and GCP can show `Connection timed out` on a machine with no cloud
+credentials, if its network drops requests to the instance metadata address.
+Set `AWS_EC2_METADATA_DISABLED=true` to skip that check for AWS. Azure is
+listed as not configured if its managed identity fails, unless
+`IDENTITY_ENDPOINT` or `MSI_ENDPOINT` is set. Other clouds answer on Azure's
+default address, so a failure there proves nothing.
+
+Exit 0 means the system checks passed and any required connector is available.
+Failures of other connectors don't change it, and local scripts work without a
+connector. Exit 1 means a system check failed, the check was interrupted, or
+the required connector failed or isn't configured. The verdict line always
+matches the exit code.
+
+The report can't confirm access to a particular resource. Verify that with a
+permitted read in the client.
 
 ### Claude Code
 
@@ -287,7 +341,8 @@ Both active states come with the access ceiling, usage notes such as the
 Kubernetes API address and, if known, the account or cluster in `identity`.
 The tool never returns the text of an error. For the reason `error` or
 `no_usable_credentials`, run `cynative doctor --verbose` for details. GitHub
-and GitLab don't appear there if they have no token. The reasons
+and GitLab don't appear there if they have no token, but
+[`cynative doctor --mcp`](#check-readiness) lists them. The reasons
 `executable_credentials_disabled` and `aws_ca_unavailable` apply to MCP only
 and are described below. Restart the server after a fix, because discovery
 runs once per process. An `http_request` to an inactive connector returns an

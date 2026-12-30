@@ -255,7 +255,7 @@ configuration reference.
 
 Run `cynative mcp` to connect a local MCP client to the guarded connector tools. The client controls approvals and Cynative uses its own connector configuration and credentials. See the [MCP setup guide](docs/mcp.md).
 
-Run `cynative doctor --mcp` to check startup without an LLM. Add a connector name, as in `cynative doctor --mcp github`, to require it. [Readiness checks](docs/mcp.md#check-readiness)
+Run `cynative doctor --mcp` to check startup without an LLM. It groups connectors as available, not configured or failed. Add a connector name, as in `cynative doctor --mcp github`, to require it. [Readiness checks](docs/mcp.md#check-readiness)
 
 ## Sessions and approvals
 

@@ -35,9 +35,10 @@ func newDoctorCmd(d *deps) *cobra.Command {
 		Long: `Validate configuration and connector readiness without starting a research session.
 
 With --mcp, check MCP discovery, audit setup and a fresh local script worker
-without an LLM. Supply a connector name to require its registration. Exit 0
-on success and 1 on failure. Discovery may contact providers. When audit is
-enabled the script writes one attempt and result pair.
+without an LLM. The report on stderr groups connectors as available, not
+configured or failed. Supply a connector name to require it. Exit 0 on success,
+even if an optional connector failed, and 1 on failure. Discovery may contact
+providers. When audit is enabled the script writes one attempt and result pair.
 
 By default, print the same stderr startup inventory as a normal run (banner, connectors,
 LLM structural status). Connector checks may perform live read-only network

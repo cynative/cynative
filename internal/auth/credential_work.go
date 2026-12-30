@@ -3,8 +3,11 @@ package auth
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/cynative/cynative/internal/auth/cloudauth"
 	"github.com/cynative/cynative/internal/workgate"
@@ -52,7 +55,7 @@ type githubCredentialResult struct {
 func githubCredential(
 	ctx context.Context,
 	gate *workgate.Gate,
-	static func(string) string,
+	static func(string) (string, error),
 	lookup func(context.Context, string) (string, error),
 ) (string, bool, error) {
 	result, err := awaitStartupProbe(ctx, gate, func(ctx context.Context) githubCredentialResult {
@@ -68,12 +71,14 @@ func githubCredential(
 func runGitHubCredential(
 	ctx context.Context,
 	gate *workgate.Gate,
-	static func(string) string,
+	static func(string) (string, error),
 	lookup func(context.Context, string) (string, error),
 ) githubCredentialResult {
 	const host = "github.com"
+	var staticErr error
 	if gate != nil {
-		if token := static(host); token != "" {
+		var token string
+		if token, staticErr = static(host); token != "" {
 			return githubCredentialResult{token: token}
 		}
 	}
@@ -85,6 +90,28 @@ func runGitHubCredential(
 	defer release()
 
 	token, err := lookup(ctx, host)
+	if token == "" {
+		err = cmp.Or(err, staticErr)
+	}
 
 	return githubCredentialResult{token: token, err: err}
+}
+
+// errGithubLogin means that gh has a login, or a file for one, without a token
+// that can be read. The inventory treats it like an absent token.
+var errGithubLogin = errors.New("github_hardening: gh login is not readable")
+
+// githubHostsToken returns the token for host in a gh hosts file. gh removes the
+// entry on logout, so a user without a token means that the keyring holds it.
+func githubHostsToken(raw []byte, host string) (string, error) {
+	var hosts map[string]struct {
+		Token string `yaml:"oauth_token"`
+		// A Node takes any value, so an odd user field cannot hide a token.
+		User yaml.Node `yaml:"user"`
+	}
+	if yaml.Unmarshal(raw, &hosts) != nil || (hosts[host].Token == "" && hosts[host].User.Value != "") {
+		return "", errGithubLogin
+	}
+
+	return hosts[host].Token, nil
 }

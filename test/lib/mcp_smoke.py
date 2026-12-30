@@ -29,6 +29,7 @@ VERSIONS = (STATELESS, CURRENT, "2025-06-18", "2025-03-26", "2024-11-05")
 CLIENT = {"name": "cynative-release-check", "version": "1"}
 TOOLS = {"http_request", "code_execution", "api_reference", "list_connectors"}
 CONNECTORS = {"github", "gitlab", "aws", "eks", "gcp", "gke", "azure", "aks", "kubernetes"}
+STANDALONE = ("GitHub", "GitLab", "AWS", "GCP", "Azure", "Kubernetes")
 SPIN = "while (true) {}"
 # A refused allocation on Windows used to intermittently hit the script deadline.
 MEMORY_PROBES = 3 if os.name == "nt" else 1
@@ -296,18 +297,42 @@ def doctor(exe, home, env, connector=None, status=0):
     result = subprocess.run(args, env=env, cwd=home, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=25, check=False)
     require(result.returncode == status and not result.stdout, "unexpected MCP doctor status or stdout")
-    return result.stderr.decode()
+    return result.stderr.decode("utf-8")
+
+
+def doctor_groups(report):
+    """Map each connector to its group. The groups must match the summary line."""
+    require(report.startswith("MCP Doctor\n\n") and report.count("MCP Doctor") == 1, "doctor printed no single report")
+    groups = {}
+    for title in ("Available", "Not configured", "Failed"):
+        sections = re.findall(r"^%s \((\d+)\)\n((?:  .*\n)+)" % title, report, re.MULTILINE)
+        require(len(sections) < 2, "doctor repeated a group")
+        groups[title] = [line.split()[1] for _, lines in sections for line in lines.splitlines()]
+        require(all(int(count) == len(groups[title]) for count, _ in sections),
+                "doctor count does not match its group")
+    summary = "%d available, %d not configured, %d failed\n" % tuple(map(len, groups.values()))
+    require(sorted(sum(groups.values(), [])) == sorted(STANDALONE) and summary in report,
+            "doctor did not list every connector once")
+    require("✓ Audit log open\n" in report and "✓ JavaScript worker passed\n" in report,
+            "doctor system checks failed")
+    return groups
 
 
 def readiness(exe, home, metadata):
     env = clean_env(home, metadata)
-    diag = doctor(exe, home, env)
-    require("audit=open connectors=0" in diag and "worker ok" in diag, "empty MCP readiness failed")
-    require("required connector unavailable" in doctor(exe, home, env, "github", status=1),
+    report = doctor(exe, home, env)
+    groups = doctor_groups(report)
+    require(not groups["Available"] and {"GitHub", "GitLab", "AWS"} <= set(groups["Not configured"]) and
+            {"GCP", "Azure", "Kubernetes"} == set(groups["Failed"]), "unexpected groups without credentials")
+    require("\nDoctor passed with optional connector failures\n" in report, "empty MCP readiness failed")
+    required = doctor(exe, home, env, "github", status=1)
+    require(doctor_groups(required) == groups and
+            "\nDoctor failed because the required connector GitHub is not available\n" in required,
             "missing connector was not diagnosed")
     require(reasons(audit_rows(home / ".cynative" / "audit.log")) == ["ok", "ok"],
             "missing worker checks in audit")
-    require("audit failed" in doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home)), status=1),
+    failed = doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home)), status=1)
+    require("✗ Audit log failed\n" in failed and "Doctor passed" not in failed,
             "unusable audit path was not diagnosed")
     print("MCP doctor without an LLM, missing connector and audit failure passed", flush=True)
 
@@ -691,9 +716,8 @@ def kubernetes(exe, home, metadata, proxy):
     url, logfile, kubeconfig, authority, marker, probe = proxy
     env = clean_env(home, metadata)
     env.update(HTTPS_PROXY=url, KUBECONFIG=kubeconfig)
-    diag = doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home / "doctor.log")), "kubernetes")
-    require("connector=kubernetes state=available" in diag and "worker ok" in diag,
-            "local Kubernetes MCP readiness failed")
+    report = doctor(exe, home, dict(env, CYNATIVE_AUDIT_PATH=str(home / "doctor.log")), "kubernetes")
+    require(doctor_groups(report)["Available"] == ["Kubernetes"], "local Kubernetes MCP readiness failed")
     env["MSI_ENDPOINT"] = "http://127.0.0.1:%s/slow-msi" % metadata
     audit = home / ".cynative" / "audit.log"
     operation = "listCoreV1NamespacedPod"

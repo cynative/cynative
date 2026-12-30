@@ -238,8 +238,87 @@ cynative mcp: connector connector=github state=available reason=ok
 	}
 }
 
+// discoverFixture sends one status of each kind to the report. As in real
+// discovery, verbose affects only the inventory callback.
+func discoverFixture(
+	ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
+) []auth.Provider {
+	if hc.Egress.WorkGate().Root() != ctx {
+		return nil // The report then lists no available connector.
+	}
+	fmt.Fprintln(hc.Diagnostics, "warning with", mcpFixtureToken)
+	for _, s := range []auth.ConnectorStatus{
+		{Name: "github", Result: auth.ResultNotConfigured},
+		{Name: "gitlab", Result: auth.ResultNotConfigured},
+		{Name: "aws", Reason: mcpFixtureToken, Actionable: true, Failure: auth.ConnectorFailure{
+			Step: auth.StepAuthentication, Cause: auth.CauseHelper,
+		}},
+		{Name: "gcp", Result: auth.ResultNotConfigured},
+		{Name: "azure", Result: auth.ResultNotConfigured},
+		{Name: "kubernetes", Available: true, Identity: mcpFixtureToken, Result: auth.ResultAvailable},
+	} {
+		hc.Report(s)
+		if verbose || s.Available || s.Actionable {
+			status(s)
+		}
+	}
+	return []auth.Provider{&authtest.LoopbackProvider{ProviderName: "kubernetes"}}
+}
+
+const doctorFixtureReport = `MCP Doctor
+
+Available (1)
+  ✓ Kubernetes
+
+Not configured (4)
+  - GitHub
+  - GitLab
+  - GCP
+  - Azure
+
+Failed (1)
+  ✗ AWS    Executable credential helpers are not supported.
+
+System checks
+  ✓ Audit log open
+  ✓ JavaScript worker passed
+
+1 available, 4 not configured, 1 failed
+%s
+Available means startup checks passed. Resource access is checked during each request.
+`
+
 func TestDoctor_MCP(t *testing.T) {
 	t.Parallel()
+	const passed = "Doctor passed with optional connector failures"
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		verdict string
+		code    int
+	}{
+		{name: "optional failure", verdict: passed},
+		{name: "verbose flag", args: []string{"--verbose"}, verdict: passed},
+		{name: "required and available", args: []string{"kubernetes"}, verdict: passed},
+		{
+			name: "required and failed", args: []string{"aws"}, code: 1,
+			verdict: "Doctor failed because the required connector AWS is not available",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, code := runDoctorFixture(t, tc.args...)
+			if want := fmt.Sprintf(doctorFixtureReport, tc.verdict); got != want || code != tc.code {
+				t.Errorf("exit %d, want %d, with report:\n%s\nwant:\n%s", code, tc.code, got, want)
+			}
+		})
+	}
+}
+
+// runDoctorFixture returns the report and the exit code. It also checks that the
+// command leaves stdin and stdout alone and audits its worker check.
+func runDoctorFixture(t *testing.T, args ...string) (string, int) {
+	t.Helper()
 	p := newMCPTestPorts(t)
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	p.d.adcAnchored = func() bool {
@@ -252,32 +331,81 @@ func TestDoctor_MCP(t *testing.T) {
 		cfg.Audit.Enabled, cfg.Audit.Path = true, path
 		return cfg, nil
 	}
-	p.d.getProvidersContext = func(
-		ctx context.Context, hc auth.HardeningConfig, verbose bool, status func(auth.ConnectorStatus),
-	) []auth.Provider {
-		if !verbose || hc.Egress.WorkGate().Root() != ctx {
-			t.Error("doctor did not use MCP discovery")
-		}
-		status(auth.ConnectorStatus{Name: "aws", Reason: auth.ErrMCPCredentialHelper.Error(), Actionable: true})
-		return []auth.Provider{&authtest.LoopbackProvider{ProviderName: "kubernetes"}}
-	}
+	p.d.getProvidersContext = discoverFixture
+	stdout := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(p.read)
+		stdout <- string(data)
+	}()
 	_ = p.in.Close() // A setup check has no protocol peer.
-	if err := awaitMCP(t, p.execute(t, "doctor", "--mcp", "kubernetes")); err != nil || awaitMCP(t, p.exits) != 0 {
-		t.Fatalf("MCP readiness failed: %v", err)
+	err := awaitMCP(t, p.execute(t, append([]string{"doctor", "--mcp"}, args...)...))
+	code := awaitMCP(t, p.exits)
+	if (err != nil) != (code != 0) {
+		t.Errorf("exit %d does not match error %v", code, err)
 	}
 	select {
 	case <-p.input.started:
-		t.Fatal("doctor read stdin")
+		t.Error("doctor read stdin")
 	default:
 	}
-	for _, want := range []string{"executable_credentials_disabled", "audit=open connectors=1", "worker ok"} {
-		if !strings.Contains(p.diag.String(), want) {
-			t.Errorf("missing %q in readiness diagnostics", want)
-		}
+	if got := awaitMCP(t, stdout); got != "" {
+		t.Errorf("doctor wrote %q to stdout", got)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || bytes.Count(data, []byte{'\n'}) != 2 || bytes.Contains(data, []byte("console.log")) {
-		t.Fatalf("expected a projected attempt and result, read error = %v", err)
+		t.Errorf("expected a projected attempt and result, read error = %v", err)
+	}
+	return p.diag.String(), code
+}
+
+// Setup can fail before discovery. The report still explains the exit code and
+// never repeats the underlying error.
+func TestDoctor_MCPSetupFailure(t *testing.T) {
+	t.Parallel()
+	private := errors.New(mcpFixtureToken)
+	for _, tc := range []struct {
+		name  string
+		setup func(*deps)
+		want  string
+	}{
+		{
+			name: "config", want: "✗ Configuration failed to load",
+			setup: func(d *deps) { d.loadConfig = func(string) (config.Config, error) { return config.Config{}, private } },
+		},
+		{
+			name: "proxy", want: "✗ Proxy settings failed to load",
+			setup: func(d *deps) { d.newEgress = func() (*auth.Egress, error) { return nil, private } },
+		},
+		{
+			name: "audit", want: "✗ Audit log failed",
+			setup: func(d *deps) {
+				d.loadConfig = func(string) (config.Config, error) {
+					var cfg config.Config
+					cfg.Audit.Enabled = true
+					return cfg, nil
+				}
+				d.mcpPorts.openAudit = func(
+					config.Config, *audit.AgentProvenance, auditSinkOptions,
+				) (audit.Sink, func() error, error) {
+					return nil, nil, private
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newMCPTestPorts(t)
+			tc.setup(p.d)
+			if err := awaitMCP(t, p.execute(t, "doctor", "--mcp")); err == nil || awaitMCP(t, p.exits) != 1 {
+				t.Fatalf("failed setup reported readiness: %v", err)
+			}
+			got := p.diag.String()
+			if !strings.Contains(got, tc.want) ||
+				!strings.Contains(got, "\nDoctor failed because a system check failed\n") ||
+				strings.Contains(got, mcpFixtureToken) {
+				t.Errorf("report:\n%s", got)
+			}
+		})
 	}
 }
 
@@ -290,6 +418,9 @@ func TestDoctor_MCPInterrupted(t *testing.T) {
 	}
 	if err := awaitMCP(t, p.execute(t, "doctor", "--mcp")); err == nil || awaitMCP(t, p.exits) != 1 {
 		t.Fatal("interrupted check reported readiness")
+	}
+	if got := p.diag.String(); !strings.Contains(got, "\nDoctor failed because the checks did not finish\n") {
+		t.Errorf("report:\n%s", got)
 	}
 }
 

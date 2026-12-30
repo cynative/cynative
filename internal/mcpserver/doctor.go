@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -17,13 +16,9 @@ var (
 // CheckReadiness runs one fixed, local script through normal admission and
 // auditing. Check actual providers because managed clusters can share their
 // parent cloud's discovery status.
-func (s *Server) CheckReadiness(d *Diagnostics, auditEnabled bool, providers []auth.Provider, expected []string) error {
-	auditState := "disabled"
-	if auditEnabled {
-		auditState = "open"
-	}
-	d.enqueue(fmt.Sprintf("cynative mcp: readiness audit=%s connectors=%d\n", auditState, len(providers)), false)
+func (s *Server) CheckReadiness(report *DoctorReport, providers []auth.Provider, expected []string) error {
 	if findTool(s.cfg.Tools, codeExecution) == nil {
+		report.workerChecked(checkFailed)
 		return errWorkerProbe
 	}
 	const probe = `{"code":"console.log(6 * 7)","timeout_seconds":10}`
@@ -32,11 +27,13 @@ func (s *Server) CheckReadiness(d *Diagnostics, auditEnabled bool, providers []a
 		return err
 	}
 	if result.IsError {
+		report.workerChecked(checkFailed)
 		return errWorkerProbe
 	}
-	d.enqueue("cynative mcp: worker ok\n", false)
+	report.workerChecked(checkPassed)
 	for _, name := range expected {
 		if !slices.ContainsFunc(providers, func(p auth.Provider) bool { return strings.EqualFold(p.Name(), name) }) {
+			report.requiredMissing(name)
 			return errConnectorMissing
 		}
 	}

@@ -633,17 +633,23 @@ func TestBoundedIdentity(t *testing.T) {
 	})
 }
 
+// wantHiddenStatus requires a status that even a verbose inventory leaves out.
+func wantHiddenStatus(t *testing.T, got connectorOutcome) {
+	t.Helper()
+	if len(got.providers) != 0 || len(got.statuses) != 1 || len(got.visible) != 1 || got.visible[0] ||
+		got.statuses[0].Result != ResultNotConfigured {
+		t.Fatalf("want one hidden status, got %+v", got)
+	}
+}
+
 func TestGithubOutcome(t *testing.T) {
 	t.Parallel()
 
-	t.Run("absent token → empty outcome (quiet)", func(t *testing.T) {
+	t.Run("absent token → hidden status", func(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
 		d.tokenForHost = func(context.Context) (string, bool, error) { return "", false, nil }
-		got := d.githubOutcome(context.Background(), GithubHardeningConfig{}, false)
-		if len(got.providers) != 0 || len(got.statuses) != 0 {
-			t.Fatalf("want empty outcome, got %+v", got)
-		}
+		wantHiddenStatus(t, d.githubOutcome(context.Background(), GithubHardeningConfig{}, true))
 	})
 
 	t.Run("resolution error → loud skip", func(t *testing.T) {
@@ -764,16 +770,16 @@ func TestGitlabOutcome(t *testing.T) {
 func TestGitlabOutcome_Skips(t *testing.T) {
 	t.Parallel()
 
-	t.Run("absent token → empty outcome (quiet)", func(t *testing.T) {
+	t.Run("absent token → hidden status", func(t *testing.T) {
 		t.Parallel()
 		d := stubDeps()
 		d.discoverGitLab = func(context.Context, string, string, *workgate.Gate) (glabCredential, error) {
 			return glabCredential{}, nil //nolint:exhaustruct // absent.
 		}
-		got := d.gitlabOutcome(context.Background(), GitLabHardeningConfig{}, false) //nolint:exhaustruct // zero cfg.
-		if len(got.providers) != 0 || len(got.statuses) != 0 {
-			t.Fatalf("want empty outcome, got %+v", got)
-		}
+		wantHiddenStatus(
+			t,
+			d.gitlabOutcome(context.Background(), GitLabHardeningConfig{}, true),
+		) //nolint:exhaustruct // zero cfg.
 	})
 
 	// Discovery error (malformed glab config), build error (ca_cert), and invalid
