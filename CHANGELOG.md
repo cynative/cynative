@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.18.0](https://github.com/cynative/cynative/compare/v1.17.0...v1.18.0) (2026-12-30)
+
+
+### Features
+
+* **mcp:** group doctor results by connector status ([#623](https://github.com/cynative/cynative/issues/623)) ([a21ea6b](https://github.com/cynative/cynative/commit/a21ea6b63c0c3fb2b1bd805e2b6826b467d50002)), refs [#594](https://github.com/cynative/cynative/issues/594)
+* **tools:** add safe recovery hints to failed scripts ([#620](https://github.com/cynative/cynative/issues/620)) ([9150594](https://github.com/cynative/cynative/commit/9150594500b2c619576347785a582e150765893f)), refs [#611](https://github.com/cynative/cynative/issues/611)
+
+
+### Dependencies
+
+* bump amannn/action-semantic-pull-request from 6.1.4 to 6.1.5 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump dario.cat/mergo from 1.0.2 to 1.1.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/buger/jsonparser from 1.7.0 to 1.8.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/dlclark/regexp2/v2 from 2.16.2 to 2.18.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/go-openapi/analysis from 1.0.5 to 1.1.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/go-openapi/jsonpointer from 1.0.4 to 1.0.5 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/modelcontextprotocol/registry from 1.8.43 to 1.8.45 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/raeperd/recvcheck from 0.3.2 to 0.4.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+* bump github.com/valyala/fasthttp from 1.84.0 to 1.85.0 ([883f278](https://github.com/cynative/cynative/commit/883f278bb07c687a04c31f08ce8dcbc975930afe))
+
 ## [1.17.0](https://github.com/cynative/cynative/compare/v1.16.0...v1.17.0) (2026-12-30)
 
 
