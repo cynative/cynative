@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -538,6 +539,36 @@ console.log("refused=" + refused);"""
     print("MCP script call limit passed", flush=True)
 
 
+def program_change(exe, home, metadata):
+    """Update the program under a running server. Each worker starts from the file on disk."""
+    changed = ('<tool_output tool="code_execution">\n[error] script worker failed. The cynative program file changed '
+               "or was removed after this server started. Restart the MCP server, or the client that runs it.\n"
+               "</tool_output>")
+    program = home / ("program" + exe.suffix)
+    update = home / "update"
+    shutil.copy2(exe, program)
+    update.write_text("another version", encoding="utf-8")
+    update.chmod(0o755)
+    with Session(program, home, clean_env(home, metadata)) as client:
+        def fails():
+            result = client.receive(client.script('console.log("must-not-run")'))
+            check_script(result, "incomplete", 0, 1)
+            require(result["content"][0]["text"] == changed, "the changed program was not named")
+
+        client.connect()
+        client.healthy()
+        if os.name == "nt":
+            # Windows refuses to overwrite a running program, but it can be moved aside.
+            program.rename(home / "previous.exe")
+        update.replace(program)
+        fails()
+        program.unlink()
+        fails()
+    require(reasons(audit_rows(home / ".cynative" / "audit.log")) == ["ok", "script_error", "script_error"],
+            "a failed worker was not recorded")
+    print("MCP program change under a running server passed", flush=True)
+
+
 def fail_closed(exe, home, metadata):
     """A refused audit append must end the actual session, even without stdin EOF."""
     audit = home / ".cynative" / "audit.log"
@@ -849,6 +880,8 @@ def main():
         fail_closed(exe, Path(directory), args.metadata)
     with TemporaryDirectory() as directory:
         call_limit(exe, Path(directory), args.metadata)
+    with TemporaryDirectory() as directory:
+        program_change(exe, Path(directory), args.metadata)
     if args.proxy:
         with TemporaryDirectory() as directory:
             kubernetes(exe, Path(directory), args.metadata, args.proxy)

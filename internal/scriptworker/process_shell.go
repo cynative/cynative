@@ -2,6 +2,7 @@ package scriptworker
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,16 @@ func Main(redact func(string, bool) string) error {
 		return errProtocol
 	}
 	return Serve(os.Stdin, os.Stdout, redact)
+}
+
+// programFile describes the file that launch starts.
+func programFile() (fs.FileInfo, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+
+	return os.Stat(exe)
 }
 
 func launch(ctx context.Context) (*process, error) {

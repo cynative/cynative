@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +18,13 @@ import (
 	"github.com/cynative/cynative/internal/sandbox"
 )
 
-const workerFailure = "[error] script worker failed or reached its memory limit"
+const (
+	workerFailure = "[error] script worker failed or reached its memory limit"
+	// programChanged states what the server saw. The worker may have failed for
+	// another reason, so it doesn't call the change the cause.
+	programChanged = "[error] script worker failed. The cynative program file changed or was removed " +
+		"after this server started. Restart the MCP server, or the client that runs it."
+)
 
 type process struct {
 	in   io.WriteCloser
@@ -30,6 +38,10 @@ type Runner struct {
 	concurrency int
 	redact      func(string, bool) string
 	launch      func(context.Context) (*process, error)
+	// program describes the file that the next worker starts from. started is
+	// that file when the server built its tools, or nil if it was unreadable.
+	program func() (fs.FileInfo, error)
+	started fs.FileInfo
 }
 
 // New exposes only the supplied tools through the worker protocol.
@@ -37,7 +49,13 @@ func New(tools map[string]sandbox.ToolFunc, concurrency int, redact func(string,
 	if concurrency < 1 {
 		concurrency = sandbox.DefaultMaxConcurrency
 	}
-	return &Runner{tools: tools, concurrency: min(concurrency, maxCalls), redact: redact, launch: launch}
+	// Without this file the runner can't detect an update, but scripts still run.
+	started, _ := programFile()
+
+	return &Runner{
+		tools: tools, concurrency: min(concurrency, maxCalls), redact: redact, launch: launch,
+		program: programFile, started: started,
+	}
 }
 
 // Run enforces the deadline from outside the VM, including compilation and
@@ -58,7 +76,7 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	case ctx.Err() != nil:
 		return "[execution cancelled]", cause
 	case err != nil:
-		return workerFailure, cause
+		return r.failure(), cause
 	case reply.kind == limited || reply.kind == failed:
 		// A stopped or crashed worker never gets here, so its hints are dropped.
 		audit.MarkHint(ctx, reply.hints)
@@ -67,6 +85,26 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	default:
 		return reply.text, nil
 	}
+}
+
+// failure picks the message for a worker that gave no usable reply. Each worker
+// starts from the program file on disk, so after an update a running server
+// starts another version, which may not understand this one's frames.
+func (r *Runner) failure() string {
+	if r.started == nil {
+		return workerFailure
+	}
+	now, err := r.program()
+	if errors.Is(err, fs.ErrNotExist) {
+		return programChanged
+	}
+	// Windows looks up a file's ID when it is first compared, so a replaced file
+	// matches itself there. The modification times still differ.
+	if err == nil && (!os.SameFile(r.started, now) || !r.started.ModTime().Equal(now.ModTime())) {
+		return programChanged
+	}
+
+	return workerFailure
 }
 
 func (r *Runner) runWorker(ctx context.Context, code string, timeout time.Duration) (frame, error) {

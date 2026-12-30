@@ -244,6 +244,12 @@ A worker crash or memory limit failure returns a tool error. You can make a
 new call on the same connection. Work already sent to a connector can still
 finish. Check the audit before retrying any operation with side effects.
 
+Restart the MCP server, or the client that runs it, after you update Cynative.
+Each worker starts from the program file on disk, so a running server can start
+a worker from another version that it can't talk to. If a worker fails and that
+file has changed or is gone, the error says so. The worker may still have failed
+for another reason.
+
 Two tool calls can run at once per process, including calls that wait for
 connector checks. Setting `sandbox_max_concurrency`
 to 1 also limits the process to one active call. A full server or a request
