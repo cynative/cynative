@@ -72,6 +72,9 @@ pass a restricted [private job handle](../../internal/scriptworker/limit_windows
 The worker verifies the limits, joins the job and closes its handle before reading the
 first frame. The parent handles memory notifications independently of the worker.
 Cancel and drain outstanding calls and reap the worker before releasing the slot.
+The worker starts from the program file on disk, which an update can replace under a running
+server. When a worker fails, compare that file with the one recorded at startup and report a
+change. Never refuse to start a worker over it, because a compatible update still works.
 See [worker limits](../mcp.md#limits).
 
 ## Authorization

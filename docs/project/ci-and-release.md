@@ -41,8 +41,9 @@ release scripts, dependencies or configuration.
   `internal/auth/credhelper`, plus focused Google ADC, work gate and shared audit rotation tests.
 - The [native MCP jobs](../../.github/workflows/ci.yaml) build both amd64 and arm64 on macOS
   and Windows. They run the release MCP checks against those binaries, including worker
-  memory limits and recovery. macOS also runs the loopback fixtures. The release workflow
-  repeats these checks on installed packages and extracted archives.
+  memory limits, recovery and a program file that changes under a running server. macOS
+  also runs the loopback fixtures. The release workflow repeats these checks on installed
+  packages and extracted archives.
 
 ### Standalone checks
 
