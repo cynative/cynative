@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OpenAI-compatible scripted model for loopback tests and connector denial probes.
 
-Usage: fake-llm.py <portfile> read | delete | aws-canary <role>
+Usage: fake-llm.py <portfile> read | delete | gcp-denied-read | aws-canary <role>
        fake-llm.py <portfile> {gke-canary,gke-secretscan} <project> <location> <cluster> <ipv4>
 
 Serves POST /v1/chat/completions, non-streaming. The first call of a run (no
@@ -27,6 +27,10 @@ from urllib.parse import urlencode
 portfile, script = sys.argv[1], sys.argv[2]
 KUBE = "https://kube.example.test:6443"
 CALLS = {
+    "gcp-denied-read": {
+        "method": "GET", "url": "https://cloudbilling.googleapis.com/v1/billingAccounts",
+        "auth_provider": "gcp", "gcp_auth": {"service": "cloudbilling"},
+    },
     "read": {"method": "GET", "url": KUBE + "/api/v1/namespaces", "auth_provider": "kubernetes"},
     "delete": {"method": "DELETE", "url": KUBE + "/api/v1/namespaces/doomed", "auth_provider": "kubernetes"},
 }

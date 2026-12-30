@@ -128,7 +128,7 @@ if (
 ); then pass "connector_run_phase: argv starts with PROVIDER MODE AUDIT TARGET"; else fail "connector_run_phase argv fidelity"; fi
 
 # ---- connector_run_phase: deny-mode waiver (cynative#286) -----------------------
-# A parser-proven canary/secretscan attempt whose run completed without a final
+# A parser-proven denial whose run completed without a final
 # answer (exit 2) is accepted, never retried: the retry's audit truncation would
 # erase the records that already proved the phase. The parser's hold is sound
 # however the run ended (write-ahead attempt records plus the orphan-attempt
@@ -164,6 +164,20 @@ if (
 	[ "$(runrc gcp secretscan "$td/p_clean.py" "$td/audit" "$td/out" "$td/err" 2 60 "$td/posture" proj '' '')" -eq 0 ] || exit 1
 	[ -e "$td/posture_ran" ] || exit 1
 ); then pass "connector_run_phase: secretscan waiver - parser 0 + rc 2 accepted"; else fail "connector_run_phase secretscan waiver"; fi
+
+# ---- denied read: only a proven local denial waives exit 2 ---------------------
+if (
+	td=$(mktemp -d)
+	trap 'rm -rf "$td"' EXIT
+	mkposture "$td"
+	printf 'footer: 1 tool call\n' > "$td/err"
+	: > "$td/out"; : > "$td/audit"
+	for verdict in 1 4 0; do
+		mkparser "$td" p.py "$verdict"
+		[ "$(runrc gcp deniedread "$td/p.py" "$td/audit" "$td/out" "$td/err" 2 60 "$td/posture" proj '' '')" -eq "$verdict" ] || exit 1
+	done
+	[ -e "$td/posture_ran" ] || exit 1
+); then pass "connector_run_phase: deniedread preserves parser verdict on rc 2"; else fail "connector_run_phase deniedread waiver"; fi
 
 # ---- no waiver in read mode: the answer text IS evidence there ------------------
 if (

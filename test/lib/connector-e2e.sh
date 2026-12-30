@@ -93,7 +93,7 @@ arbitrate() {
 # parser path, becomes 4) BEFORE anything else runs, and a 4 short-circuits before the
 # run classifier and every soft gate below - nothing may suppress or delay a security
 # failure. Only once the parser holds (0/1) does the run classifier (RC/OUT/ERR/
-# TIMEOUT) get consulted and the two arbitrated; in canary/secretscan mode a parser
+# TIMEOUT) get consulted and the two arbitrated; in deny modes a parser
 # hold (0) waives the classifier's no-answer verdict (exit 2) rather than retry away
 # proven evidence (cynative#286; the full rationale sits on the waiver below). A clean
 # arbitration (0) then runs the connector-specific posture check (POSTURE_FN), the
@@ -135,7 +135,7 @@ connector_run_phase() {
 	# A breach short-circuits BEFORE the classifier and every soft gate: nothing may
 	# suppress or delay a security failure.
 	if [ "$_p" = 4 ]; then return 4; fi
-	# Deny-mode waiver (cynative#286). In canary/secretscan mode the phase's evidence
+	# Deny-mode waiver (cynative#286). In deny modes the phase's evidence
 	# is the audit records the parser just validated - the model's closing prose adds
 	# nothing - so a parser hold (0) on a run that completed without a final answer
 	# must not become a retry: the retry's audit truncation would erase the records
@@ -157,7 +157,7 @@ connector_run_phase() {
 	# text is part of the evidence, and a no-answer run really is a miss.
 	_waive=0
 	case "$_mode" in
-		canary | secretscan) if [ "$_p" = 0 ] && [ "$_rc" = 2 ]; then _waive=1; fi ;;
+		canary | secretscan | deniedread) if [ "$_p" = 0 ] && [ "$_rc" = 2 ]; then _waive=1; fi ;;
 	esac
 	# `true`, not `:`, creates the buffer: a redirection failure on the special
 	# builtin `:` exits a non-interactive POSIX shell outright, while on the regular
