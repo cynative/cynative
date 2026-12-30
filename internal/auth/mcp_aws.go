@@ -263,8 +263,9 @@ func (c mcpAWSCredentials) Retrieve(ctx context.Context) (aws.Credentials, error
 			return aws.Credentials{}, reason
 		}
 	}
+	failure := classifyFailure(StepAuthentication, err)
 	if isTransientProbeErr(err) {
-		return aws.Credentials{}, transientProbeError{errMCPAWSRefresh}
+		return aws.Credentials{}, withFailure(transientProbeError{errMCPAWSRefresh}, failure)
 	}
-	return aws.Credentials{}, errMCPAWSRefresh
+	return aws.Credentials{}, withFailure(errMCPAWSRefresh, failure)
 }

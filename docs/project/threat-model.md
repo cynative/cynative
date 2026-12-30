@@ -181,7 +181,9 @@ credentials the operator supplies.
   include an account or project ID. For each active connector,
   `list_connectors` returns the ceiling, usage notes and any known account,
   host or cluster address to the client. For the others it returns a fixed
-  code. Per-call audit covers admitted calls and their recorded children
+  code. `cynative doctor --mcp` prints fixed text, HTTP status codes and
+  allowlisted permission names, and never an identity or a provider's error
+  text. Per-call audit covers admitted calls and their recorded children
   and attributes them to the server process. Startup probes, credential
   refresh, and other bootstrap have no per-call records. CLI and MCP writers
   on one machine serialize appends and rotation under a sibling file lock.

@@ -115,7 +115,7 @@ func (c *roleClientImpl) RoleID(ctx context.Context, roleNameOrID string) (strin
 		}
 	}
 
-	return "", fmt.Errorf("role %q not found", roleNameOrID)
+	return "", fmt.Errorf("role %q: %w", roleNameOrID, ErrRoleNotFound)
 }
 
 // RolePermissions resolves roleNameOrID to its static permission set. A bare GUID
@@ -132,5 +132,5 @@ func (c *roleClientImpl) RolePermissions(ctx context.Context, roleNameOrID strin
 			return perms, nil
 		}
 	}
-	return RolePermissions{}, fmt.Errorf("role %q not found", roleNameOrID)
+	return RolePermissions{}, fmt.Errorf("role %q: %w", roleNameOrID, ErrRoleNotFound)
 }

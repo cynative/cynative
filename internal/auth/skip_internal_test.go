@@ -198,7 +198,7 @@ func TestSkipOutcome_ActionableIndependentOfVerbose(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			out := skipOutcome("aws", tc.explicit, tc.verbose, tc.policy, "reason")
+			out := skipOutcome("aws", tc.explicit, tc.verbose, tc.policy, "reason", ConnectorFailure{})
 			if len(out.statuses) != 1 || len(out.visible) != 1 {
 				t.Fatalf("statuses/visible len = %d/%d", len(out.statuses), len(out.visible))
 			}

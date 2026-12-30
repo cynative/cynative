@@ -141,7 +141,9 @@ func gitlabProbeBody(
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("%w: status %d", errGitLabProbe, resp.StatusCode)
+		return nil, &probeStatusError{
+			err: fmt.Errorf("%w: status %d", errGitLabProbe, resp.StatusCode), status: resp.StatusCode,
+		}
 	}
 
 	return body, nil

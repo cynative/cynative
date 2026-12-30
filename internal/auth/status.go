@@ -19,6 +19,14 @@ type ConnectorStatus struct {
 	// "no credentials" skips that are only shown under --verbose are false so
 	// doctor readiness does not change with verbosity.
 	Actionable bool
+	// Result groups the connector for the readiness report. Unlike Code, it
+	// ignores whether the inventory shows the connector.
+	Result DiscoveryResult
+	// Failure explains a failed Result.
+	Failure ConnectorFailure
+	// Unscoped is set when AWS could not limit the credentials of an assumed
+	// role, so requests carry the full base credentials.
+	Unscoped bool
 }
 
 // Connector states that an MCP client or operator can see.

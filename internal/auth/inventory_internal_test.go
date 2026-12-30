@@ -167,7 +167,7 @@ func TestEmitOutcome(t *testing.T) {
 		visible:   []bool{true, false},                             // eks status suppressed.
 	}
 	var seen []string
-	got := emitOutcome(out, func(s ConnectorStatus) { seen = append(seen, s.Name) })
+	got := emitOutcome(out, func(s ConnectorStatus) { seen = append(seen, s.Name) }, nil)
 	if len(got) != 2 {
 		t.Errorf("providers = %d, want 2", len(got))
 	}
@@ -175,7 +175,7 @@ func TestEmitOutcome(t *testing.T) {
 		t.Errorf("emitted %v, want [aws]", seen)
 	}
 	// nil onStatus must not panic.
-	if ps := emitOutcome(out, nil); len(ps) != 2 {
+	if ps := emitOutcome(out, nil, nil); len(ps) != 2 {
 		t.Errorf("nil onStatus: providers = %d, want 2", len(ps))
 	}
 }
@@ -218,7 +218,7 @@ func TestDriveConcurrent(t *testing.T) {
 		if s.Name == "fast" {
 			close(fastSeen)
 		}
-	})
+	}, nil)
 
 	want := []string{"slow", "fast", "quiet"}
 	if len(providers) != len(want) {
@@ -245,7 +245,7 @@ func TestDriveConcurrent_NilOnStatus(t *testing.T) {
 				visible:   []bool{true},
 			}
 		},
-	}, nil)
+	}, nil, nil)
 	if len(got) != 1 {
 		t.Errorf("accumulated %d providers, want 1 (nil onStatus must not panic)", len(got))
 	}

@@ -22,11 +22,14 @@ type connectorOutcome struct {
 	visible   []bool
 }
 
-// emitOutcome streams one registrar's visible statuses to onStatus (nil-safe) and
-// returns its providers. It is the per-outcome core shared by the sequential and
-// concurrent GetProviders drivers.
-func emitOutcome(out connectorOutcome, onStatus func(ConnectorStatus)) []Provider {
+// emitOutcome streams one registrar's visible statuses to onStatus and all of
+// them to report, and returns its providers. Both callbacks can be nil. It is the
+// per-outcome core shared by the sequential and concurrent GetProviders drivers.
+func emitOutcome(out connectorOutcome, onStatus, report func(ConnectorStatus)) []Provider {
 	for i, st := range out.statuses {
+		if report != nil {
+			report(st)
+		}
 		if out.visible[i] && onStatus != nil {
 			onStatus(st)
 		}
@@ -37,15 +40,15 @@ func emitOutcome(out connectorOutcome, onStatus func(ConnectorStatus)) []Provide
 
 // driveConcurrent runs each registrar thunk in its own goroutine and drains the
 // outcomes through a single consumer (the caller's goroutine). It emits each
-// outcome's visible statuses to onStatus inline as it ARRIVES (completion order —
-// so the inventory streams as connectors resolve), but RETURNS providers in
+// outcome's visible statuses to onStatus, and every status to report, inline as
+// it ARRIVES, so the inventory streams as connectors resolve. It RETURNS providers in
 // registrar (argument) ORDER, not completion order — so the provider slice is
 // deterministic run-to-run (it feeds the agent's system-prompt provider list;
 // nondeterministic order would bust prompt caching and reproducibility). Because
-// only the caller calls emitOutcome/onStatus, those are never invoked
+// only the caller calls emitOutcome/onStatus/report, those are never invoked
 // concurrently; the registrar thunks must be independent (no shared mutable
 // state). Covered core (no I/O — GetProviders injects the real thunks).
-func driveConcurrent(registrars []func() connectorOutcome, onStatus func(ConnectorStatus)) []Provider {
+func driveConcurrent(registrars []func() connectorOutcome, onStatus, report func(ConnectorStatus)) []Provider {
 	type indexedOutcome struct {
 		index   int
 		outcome connectorOutcome
@@ -59,7 +62,7 @@ func driveConcurrent(registrars []func() connectorOutcome, onStatus func(Connect
 	byIndex := make([][]Provider, len(registrars))
 	for range registrars {
 		res := <-outcomes
-		byIndex[res.index] = emitOutcome(res.outcome, onStatus) // emit in completion order.
+		byIndex[res.index] = emitOutcome(res.outcome, onStatus, report) // emit in completion order.
 	}
 
 	var providers []Provider

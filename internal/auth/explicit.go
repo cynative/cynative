@@ -96,6 +96,19 @@ func gcpExplicitlyConfigured(
 	return false
 }
 
+// endpointFailure turns an absence into an unknown failure if the environment
+// names a metadata endpoint, because that endpoint should have had credentials.
+func endpointFailure(
+	failure ConnectorFailure, lookupEnv func(string) (string, bool), names ...string,
+) ConnectorFailure {
+	declared := slices.ContainsFunc(names, func(name string) bool { return envSet(lookupEnv, name) })
+	if failure.absent() && declared {
+		return ConnectorFailure{Step: failure.Step}
+	}
+
+	return failure
+}
+
 // azureExplicitlyConfigured reports whether the host carries an explicit Azure
 // env credential signal. Interactive CLI credentials (az login / azd /
 // PowerShell) are deliberately NOT treated as explicit (spec exception 2).

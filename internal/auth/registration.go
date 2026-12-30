@@ -85,20 +85,41 @@ const identityProbeHTTPTimeout = 30 * time.Second
 // visibility from the (already-escalated) policy via the same shouldEmit primitive
 // the prior emit path used — preserving ambient-quiet. Actionable mirrors
 // visibility at verbose=false so health checks ignore ambient absences even when
-// --verbose surfaces them in the inventory.
-func skipOutcome(name string, explicit, verbose bool, policy emitPolicy, reason string) connectorOutcome {
+// --verbose surfaces them in the inventory. Result comes from failure alone: only
+// confirmed absence without an explicit setting counts as not configured. A
+// ceiling failure passes explicit as true, because it follows a working credential.
+func skipOutcome(
+	name string, explicit, verbose bool, policy emitPolicy, reason string, failure ConnectorFailure,
+) connectorOutcome {
+	result := ResultFailed
+	if !explicit && failure.absent() {
+		result = ResultNotConfigured
+	}
+
 	return connectorOutcome{
 		providers: nil,
 		statuses: []ConnectorStatus{{ //nolint:exhaustruct // skip: Available=false.
 			Name: name, Reason: reason, Actionable: shouldEmit(policy, explicit, false),
+			Result: result, Failure: failure,
 		}},
 		visible: []bool{shouldEmit(policy, explicit, verbose)},
 	}
 }
 
+// noTokenOutcome reports a source-control connector without a token. Only the
+// readiness report shows it. The inventory leaves it out, even with --verbose.
+func noTokenOutcome(name string, failure ConnectorFailure) connectorOutcome {
+	out := skipOutcome(name, false, false, emitWhenExplicitOrVerbose, "", failure)
+	out.visible[0] = false
+
+	return out
+}
+
 // availStatus builds an available, always-visible ConnectorStatus.
 func availStatus(name, posture, identity string, warn bool) ConnectorStatus {
-	return ConnectorStatus{Name: name, Available: true, Warn: warn, Posture: posture, Identity: identity, Reason: ""}
+	return ConnectorStatus{
+		Name: name, Available: true, Warn: warn, Posture: posture, Identity: identity, Result: ResultAvailable,
+	}
 }
 
 // boundedIdentity caps the wait for display-only identity, even if the probe
@@ -148,9 +169,11 @@ func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connec
 	cfg, loadErr := d.loadAWS(ctx)
 	switch {
 	case errors.Is(loadErr, ErrMCPCredentialHelper):
-		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error(),
+			classifyFailure(StepAuthentication, loadErr))
 	case errors.Is(loadErr, ErrMCPAWSCA):
-		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPAWSCA.Error())
+		return skipOutcome(awsProviderName, true, verbose, emitAlways, ErrMCPAWSCA.Error(),
+			classifyFailure(StepAuthentication, loadErr))
 	}
 
 	var (
@@ -186,27 +209,27 @@ func (d *registrationDeps) registerAWS(ctx context.Context, verbose bool) connec
 		explicit := awsExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir, d.awsDefaultProfileCreds)
 
 		return skipOutcome(awsProviderName, explicit, verbose,
-			escalateForTransient(policy, cmp.Or(loadErr, credErr)), msg)
+			escalateForTransient(policy, cmp.Or(loadErr, credErr)), msg,
+			classifyFailure(StepAuthentication, cmp.Or(loadErr, credErr)))
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
 	defer vcancel()
 	if verr := retryProbe(func() error { return d.validateAWSPolicy(vctx, cfg, d.awsPolicyARN) }); verr != nil {
-		explicit := awsExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir, d.awsDefaultProfileCreds)
-
-		return skipOutcome(awsProviderName, explicit, verbose,
+		return skipOutcome(awsProviderName, true, verbose,
 			emitAlways,
-			"aws_hardening: skipped (policy validation failed)")
+			"aws_hardening: skipped (policy validation failed)", classifyFailure(StepPolicyCheck, verr))
 	}
 
-	if msg, emit := awsScopeDegraded(awshardening.DetectCredScope(rawARN), scopeResult); emit {
+	msg, unscoped := awsScopeDegraded(awshardening.DetectCredScope(rawARN), scopeResult)
+	if unscoped {
 		fmt.Fprint(d.diagnostics, msg)
 	}
 
 	awsProv, eks := d.buildAWS(cfg, scoped)
 	posture := buildPosture(awsAccess(d.awsPolicyARN), awsEnforced(scopeResult), awsPostureLabel(d.awsPolicyARN))
 	status := availStatus(awsProviderName, posture, identity, false)
-	status.Managed = eksProviderName
+	status.Managed, status.Unscoped = eksProviderName, unscoped
 
 	return connectorOutcome{
 		providers: []Provider{awsProv, eks},
@@ -251,28 +274,30 @@ func (d *registrationDeps) registerGCP(ctx context.Context, verbose bool) connec
 
 		probeErr = retryProbe(func() error { return d.probeGCP(pctx) })
 	}
+	failure := endpointFailure(classifyFailure(StepAuthentication, cmp.Or(findErr, probeErr)),
+		d.lookupEnv, "GCE_METADATA_HOST")
 	if errors.Is(cmp.Or(findErr, probeErr), ErrMCPCredentialHelper) {
-		return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+		return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error(), failure)
 	}
 
 	if skipped, msg := gcpSkipResult(findErr, probeErr); skipped {
 		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
 
 		return skipOutcome(gcpProviderName, explicit, verbose,
-			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(findErr, probeErr)), msg)
+			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(findErr, probeErr)), msg, failure)
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
 	defer vcancel()
 	if verr := retryProbe(func() error { return d.validateGCPRole(vctx, d.gcpRole) }); verr != nil {
+		failure = classifyFailure(StepRoleLookup, verr)
 		if errors.Is(verr, ErrMCPCredentialHelper) {
-			return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error())
+			return skipOutcome(gcpProviderName, true, verbose, emitAlways, ErrMCPCredentialHelper.Error(), failure)
 		}
-		explicit := gcpExplicitlyConfigured(d.lookupEnv, d.fileExists, d.homeDir)
 
-		return skipOutcome(gcpProviderName, explicit, verbose,
+		return skipOutcome(gcpProviderName, true, verbose,
 			emitAlways,
-			fmt.Sprintf("gcp_hardening: skipped (role validation failed): %v", verr))
+			fmt.Sprintf("gcp_hardening: skipped (role validation failed): %v", verr), failure)
 	}
 
 	identity := boundedIdentity(ctx, d.egress.WorkGate(), identityProbeTimeout, func(ictx context.Context) string {
@@ -308,14 +333,16 @@ func (d *registrationDeps) registerAzure(ctx context.Context, verbose bool) conn
 		pctx, cancel := context.WithTimeout(ctx, credentialProbeTimeout)
 		defer cancel()
 
-		probeErr = retryProbe(func() error { return d.probeAzure(pctx, cred) })
+		probeErr = retryProbe(func() error { return chainFailure(pctx, d.probeAzure(pctx, cred)) })
 	}
 
 	if skipped, msg := azureSkipResult(chainErr, probeErr); skipped {
 		explicit := azureExplicitlyConfigured(d.lookupEnv)
+		failure := endpointFailure(classifyFailure(StepAuthentication, cmp.Or(chainErr, probeErr)),
+			d.lookupEnv, "IDENTITY_ENDPOINT", "MSI_ENDPOINT")
 
 		return skipOutcome(azureProviderName, explicit, verbose,
-			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(chainErr, probeErr)), msg)
+			escalateForTransient(emitWhenExplicitOrVerbose, cmp.Or(chainErr, probeErr)), msg, failure)
 	}
 
 	vctx, vcancel := context.WithTimeout(ctx, ceilingValidationTimeout)
@@ -326,11 +353,10 @@ func (d *registrationDeps) registerAzure(ctx context.Context, verbose bool) conn
 		guid = g
 		return e
 	}); verr != nil {
-		explicit := azureExplicitlyConfigured(d.lookupEnv)
-
-		return skipOutcome(azureProviderName, explicit, verbose,
+		return skipOutcome(azureProviderName, true, verbose,
 			emitAlways,
-			fmt.Sprintf("azure_hardening: skipped (role definition validation failed): %v", verr))
+			fmt.Sprintf("azure_hardening: skipped (role definition validation failed): %v", verr),
+			classifyFailure(StepRoleLookup, chainFailure(vctx, verr)))
 	}
 
 	identity := boundedIdentity(ctx, d.egress.WorkGate(), identityProbeTimeout, func(ictx context.Context) string {
@@ -367,7 +393,8 @@ func (d *registrationDeps) registerKube(ctx context.Context, verbose bool) conne
 	if skipped, policy, msg := kubeSkipResult(loadErr, postErr); skipped {
 		explicit := kubeExplicitlyConfigured(d.lookupEnv)
 
-		return skipOutcome(kubernetesProviderName, explicit, verbose, policy, msg)
+		return skipOutcome(kubernetesProviderName, explicit, verbose, policy, msg,
+			configFailure(cmp.Or(loadErr, postErr)))
 	}
 
 	p := d.buildKube(rc)
@@ -380,7 +407,8 @@ func (d *registrationDeps) registerKube(ctx context.Context, verbose bool) conne
 		policy := escalateForTransient(emitWhenExplicitOrVerbose, err)
 
 		return skipOutcome(kubernetesProviderName, explicit, verbose, policy,
-			fmt.Sprintf("kubernetes_hardening: skipped (cluster validation failed): %v", err))
+			fmt.Sprintf("kubernetes_hardening: skipped (cluster validation failed): %v", err),
+			classifyFailure(StepRoleLookup, err))
 	}
 
 	posture := buildPosture(k8sAccess(d.k8sClusterRole), enforcedClient, k8sPostureLabel(d.k8sClusterRole))
@@ -405,15 +433,19 @@ func (d *registrationDeps) githubOutcome(
 	defer cancel()
 
 	token, present, err := d.tokenForHost(pctx)
+	if errors.Is(err, errGithubLogin) {
+		return noTokenOutcome(githubProviderName, ConnectorFailure{Step: StepAuthentication, Cause: CauseUnreadable})
+	}
 	if err != nil {
 		policy := escalateForTransient(emitWhenExplicitOrVerbose, err)
 
 		return skipOutcome(githubProviderName, true, verbose, policy,
-			fmt.Sprintf("github_hardening: skipped (token resolution failed): %v", err))
+			fmt.Sprintf("github_hardening: skipped (token resolution failed): %v", err),
+			classifyFailure(StepAuthentication, err))
 	}
 
 	if !present {
-		return connectorOutcome{} //nolint:exhaustruct // nothing registered, nothing visible.
+		return noTokenOutcome(githubProviderName, ConnectorFailure{Cause: CauseNoCredentials})
 	}
 
 	var login string
@@ -427,7 +459,8 @@ func (d *registrationDeps) githubOutcome(
 		policy := escalateForTransient(emitWhenExplicitOrVerbose, perr)
 
 		return skipOutcome(githubProviderName, true, verbose, policy,
-			fmt.Sprintf("github_hardening: skipped (token validation failed): %v", perr))
+			fmt.Sprintf("github_hardening: skipped (token validation failed): %v", perr),
+			classifyFailure(StepAuthentication, perr))
 	}
 
 	exposure := githubhardening.BuildExposure(ghCfg.Permissions)
@@ -473,7 +506,7 @@ func (d *registrationDeps) gitlabOutcome(
 	// alone.
 	if err := validateGitLabHosts(host, glCfg.APIHost); err != nil {
 		return skipOutcome(gitlabProviderName, true, verbose, emitAlways,
-			fmt.Sprintf("gitlab_hardening: skipped (host admission failed): %v", err))
+			fmt.Sprintf("gitlab_hardening: skipped (host admission failed): %v", err), configFailure(err))
 	}
 
 	loginHost := glabLoginHost(glCfg.Host, glCfg.APIHost)
@@ -482,16 +515,17 @@ func (d *registrationDeps) gitlabOutcome(
 	cred, err := d.discoverGitLab(ctx, loginHost, served, d.egress.WorkGate())
 	if err != nil {
 		return skipOutcome(gitlabProviderName, true, verbose, emitAlways,
-			fmt.Sprintf("gitlab_hardening: skipped (token resolution failed): %v", err))
+			fmt.Sprintf("gitlab_hardening: skipped (token resolution failed): %v", err),
+			classifyFailure(StepAuthentication, err))
 	}
 	if cred.AccessToken == "" {
-		return connectorOutcome{} //nolint:exhaustruct // no token: quiet ambient skip.
+		return noTokenOutcome(gitlabProviderName, ConnectorFailure{Cause: CauseNoCredentials})
 	}
 
 	gl, err := d.buildGitLab(glCfg, host, cred)
 	if err != nil {
 		return skipOutcome(gitlabProviderName, true, verbose, emitAlways,
-			fmt.Sprintf("gitlab_hardening: skipped (provider build failed): %v", err))
+			fmt.Sprintf("gitlab_hardening: skipped (provider build failed): %v", err), configFailure(err))
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, credentialProbeTimeout)
@@ -508,7 +542,8 @@ func (d *registrationDeps) gitlabOutcome(
 		policy := escalateForTransient(emitWhenExplicitOrVerbose, perr)
 
 		return skipOutcome(gitlabProviderName, true, verbose, policy,
-			fmt.Sprintf("gitlab_hardening: skipped (token validation failed): %v", perr))
+			fmt.Sprintf("gitlab_hardening: skipped (token validation failed): %v", perr),
+			classifyFailure(StepAuthentication, perr))
 	}
 
 	// Fetch metadata after /user succeeds, outside its retry loop, bounded by its own deadline.
@@ -530,6 +565,7 @@ func (d *registrationDeps) gitlabOutcome(
 			verbose,
 			emitAlways,
 			fmt.Sprintf("gitlab_hardening: skipped: %s", choice.unavailable),
+			ConnectorFailure{Step: StepDiscovery, Cause: CauseVersion},
 		)
 	}
 	gl.useDocs(choice)

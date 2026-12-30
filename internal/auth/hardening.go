@@ -20,4 +20,7 @@ type HardeningConfig struct {
 	Egress *Egress
 	// Diagnostics receives connector diagnostics. Nil uses standard error.
 	Diagnostics io.Writer
+	// Report receives every connector's status once, including the ones that the
+	// inventory hides. Nil skips it. It never runs concurrently with itself.
+	Report func(ConnectorStatus)
 }

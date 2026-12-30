@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,7 +13,6 @@ import (
 
 	ghAuth "github.com/cli/go-gh/v2/pkg/auth"
 	ghConfig "github.com/cli/go-gh/v2/pkg/config"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/cynative/cynative/internal/auth/credhelper"
 
@@ -36,29 +36,26 @@ func resolveGithubToken(ctx context.Context, gate *workgate.Gate) (string, bool,
 	return githubCredential(ctx, gate, staticGithubToken, lookup)
 }
 
-func staticGithubToken(host string) string {
+func staticGithubToken(host string) (string, error) {
 	if token, _ := firstNonEmpty(os.LookupEnv, "GH_TOKEN", "GITHUB_TOKEN"); token != "" {
-		return token
+		return token, nil
 	}
 	dir := ghConfig.ConfigDir()
 	if !filepath.IsAbs(dir) {
-		return ""
+		return "", nil
 	}
 	return githubHostToken(filepath.Join(dir, "hosts.yml"), host)
 }
 
-func githubHostToken(path, host string) string {
+func githubHostToken(path, host string) (string, error) {
 	raw, err := readRegularCredentialFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", errGithubLogin
 	}
-	var hosts map[string]struct {
-		Token string `yaml:"oauth_token"`
-	}
-	if yaml.Unmarshal(raw, &hosts) != nil {
-		return ""
-	}
-	return hosts[host].Token
+	return githubHostsToken(raw, host)
 }
 
 func githubKeyring(ctx context.Context, host string) (string, error) {

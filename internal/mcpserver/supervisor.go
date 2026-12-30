@@ -37,13 +37,15 @@ var (
 // SupervisorConfig supplies the process lifecycle ports. Construct the supervisor
 // before using Gate, starting the stdio pump or launching discovery. A nil Clock
 // uses the real clock. StartupDone, CloseSession, DrainWriter and Diagnostics
-// may be nil when there is no corresponding work to settle.
+// may be nil when there is no corresponding work to settle. A Report replaces the
+// final lifecycle line on Diagnostics.
 type SupervisorConfig struct {
 	CancelRoot   context.CancelFunc
 	Gate         *workgate.Gate
 	Clock        workgate.Clock
 	Exit         func(int)
 	Diagnostics  *Diagnostics
+	Report       *DoctorReport
 	StartupDone  <-chan struct{}
 	CloseSession func(context.Context) error
 	DrainWriter  func(context.Context) error
@@ -342,6 +344,8 @@ func (s *Supervisor) flushDiagnostics(expired, incomplete bool, reason error) {
 		return
 	}
 	switch {
+	case s.cfg.Report != nil:
+		d.enqueue(s.cfg.Report.render(expired, incomplete, reason), true)
 	case incomplete:
 		d.enqueue(AuditIncomplete+"\n", true)
 	case errors.Is(reason, audit.ErrLog):
