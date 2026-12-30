@@ -655,7 +655,7 @@ func TestFindMCPADC_Cause(t *testing.T) {
 		want FailureCause
 	}{
 		{name: "unreadable", read: fs.ErrPermission, want: CauseUnreadable},
-		{name: "malformed", raw: "not json", want: CauseUnreadable},
+		{name: "malformed", raw: "not json", want: CauseConfig},
 		{
 			name: "no metadata server", read: fs.ErrNotExist, want: CauseNoCredentials,
 			wire: func(*http.Request) (*http.Response, error) {

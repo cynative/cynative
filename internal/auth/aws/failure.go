@@ -61,8 +61,8 @@ func Throttled(err error) bool {
 // CredentialsAbsent reports whether the instance metadata service has no role
 // to offer. The SDK asks that service only after it finds no other source. A
 // 404 means that the instance has no role. Otherwise the service has to be
-// disabled or refuse the connection, because a reply that breaks off can come
-// from an instance with a role.
+// disabled or missing, because a reply that breaks off can come from an instance
+// with a role.
 func CredentialsAbsent(err error) bool {
 	op, ok := errors.AsType[*smithy.OperationError](err)
 	if !ok || op.Service() != imds.ServiceID {

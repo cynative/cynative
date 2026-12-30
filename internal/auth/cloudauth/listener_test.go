@@ -19,6 +19,7 @@ func TestNothingListens(t *testing.T) {
 		want bool
 	}{
 		{"refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, true},
+		{"no route", &net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH}, true},
 		{"timeout", &net.OpError{Op: "dial", Err: context.DeadlineExceeded}, false},
 		{"blocked by a firewall", &net.OpError{Op: "dial", Err: syscall.EACCES}, false},
 		{"reset", &net.OpError{Op: "read", Err: syscall.ECONNRESET}, false},

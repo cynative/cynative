@@ -137,7 +137,7 @@ func (e *Egress) parseMCPADC(
 func invalidMCPADC(err error) error {
 	return withFailure(
 		&scrubbedError{text: "cynative mcp: invalid Google ADC file", err: err},
-		ConnectorFailure{Step: StepAuthentication, Cause: CauseUnreadable},
+		ConnectorFailure{Step: StepAuthentication, Cause: CauseConfig},
 	)
 }
 
