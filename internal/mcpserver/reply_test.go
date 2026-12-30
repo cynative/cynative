@@ -101,7 +101,7 @@ func testToolOutcomes(t *testing.T) {
 		want    string
 		isError bool
 		status  string
-		note    bool
+		note    string
 	}{
 		"success": {tool: httpToolName, text: "ok", mark: audit.MarkProgress, want: "ok"},
 		"ordinary Go error": {
@@ -121,7 +121,13 @@ func testToolOutcomes(t *testing.T) {
 		},
 		"call limit": {
 			tool: codeToolName, text: partial + "password=fixture-plain", mark: markCallLimit,
-			want: partial + "password=[REDACTED:credential-field]", isError: true, status: "incomplete", note: true,
+			want: partial + "password=[REDACTED:credential-field]", isError: true, status: "incomplete",
+			note: "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n",
+		},
+		"recovery hint": {
+			tool: codeToolName, text: partial + "password=fixture-plain", mark: markHint,
+			want: partial + "password=[REDACTED:credential-field]", isError: true, status: "incomplete",
+			note: "[hint] api_reference is not available inside a script. Call it separately.\n",
 		},
 		"timeout partial": {
 			tool: codeToolName, text: partial + "timed out", mark: markIncomplete,
@@ -152,10 +158,7 @@ func testToolOutcomes(t *testing.T) {
 			if fixture.status == "partial" {
 				want = "Cynative: partial script result (progress=1, failures=1).\n\n" + want
 			}
-			if fixture.note {
-				want = "[error] script reached its tool call limit. Later calls were refused, so results may be incomplete.\n" + want
-			}
-			result := requireReply(t, reply, want, fixture.isError)
+			result := requireReply(t, reply, fixture.note+want, fixture.isError)
 			if result.Meta["io.github.cynative/callId"] != "host-call-1" {
 				t.Fatal("reply did not identify the recorded call")
 			}
@@ -180,6 +183,11 @@ func markIncomplete(ctx context.Context) {
 func markCallLimit(ctx context.Context) {
 	markIncomplete(ctx)
 	audit.MarkScriptCallLimit(ctx)
+}
+
+func markHint(ctx context.Context) {
+	markIncomplete(ctx)
+	audit.MarkScriptHints(ctx, audit.HintUnknown)
 }
 
 func assertAuditPair(t *testing.T, recorder chan audit.Record, name string) {

@@ -46,12 +46,12 @@ func jmesSearch(data, expr string) (any, error) {
 func (s *Sandbox) xmlParse(call sobek.FunctionCall) sobek.Value {
 	arg := call.Argument(0)
 	if sobek.IsUndefined(arg) || sobek.IsNull(arg) {
-		panic(s.vm.NewTypeError("xml.parse: expected an XML string argument"))
+		panic(s.helperTypeError("xml.parse: expected an XML string argument"))
 	}
 
 	obj, err := parseXMLString(arg.String())
 	if err != nil {
-		panic(s.newError(err.Error()))
+		panic(s.helperError(err))
 	}
 
 	return s.vm.ToValue(obj)
@@ -64,16 +64,16 @@ func (s *Sandbox) xmlParse(call sobek.FunctionCall) sobek.Value {
 func (s *Sandbox) jmespathSearch(call sobek.FunctionCall) sobek.Value {
 	expr, ok := call.Argument(1).(sobek.String)
 	if !ok {
-		panic(s.vm.NewTypeError("jmespath.search: expected (data, expression) arguments"))
+		panic(s.helperTypeError("jmespath.search: expected (data, expression) arguments"))
 	}
 
 	if s.converting {
-		panic(s.hostError(errConversionReentry.Error()))
+		panic(s.conversionError(errConversionReentry))
 	}
 
 	query := conversionSink{maxBytes: MaxArgumentBytes}
 	if !query.writeString(expr, true) {
-		panic(s.hostError(errConversionLimit.Error()))
+		panic(s.conversionError(errConversionLimit))
 	}
 
 	data, err := s.convert(call.Argument(0), dataConversion, maxSearchBytes)
@@ -81,14 +81,14 @@ func (s *Sandbox) jmespathSearch(call sobek.FunctionCall) sobek.Value {
 	switch err {
 	case nil:
 	case errConversionLimit, errConversionFailed:
-		panic(s.hostError(err.Error()))
+		panic(s.conversionError(err))
 	default:
 		panic(err)
 	}
 
 	result, err := jmesSearch(data, query.out.String())
 	if err != nil {
-		panic(s.newError(err.Error()))
+		panic(s.helperError(err))
 	}
 
 	return s.vm.ToValue(result)

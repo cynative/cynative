@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"github.com/cynative/cynative/internal/audit"
 )
 
 const (
@@ -55,15 +57,31 @@ const (
 	limited
 )
 
+// frame is one protocol message. id numbers a call and its reply. hints holds
+// what the worker observed and is set only on the last frame.
 type frame struct {
-	kind kind
-	id   uint32
-	text string
+	kind  kind
+	id    uint32
+	hints audit.Hints
+	text  string
+}
+
+// serverHints are conditions only the server can observe. It checks each tool's
+// arguments and reads each response before the worker sees a result.
+const serverHints = audit.HintCut | audit.HintArguments
+
+// final reports whether f ends the script. A last frame has no call ID and
+// holds only hints a worker can observe.
+func (f frame) final() bool {
+	ends := f.kind == complete || f.kind == failed || f.kind == limited
+
+	return ends && f.id == 0 && f.hints.Valid() && f.hints&serverHints == 0
 }
 
 const (
 	idOffset     = 1
-	lengthOffset = idOffset + 4
+	hintsOffset  = idOffset + 4
+	lengthOffset = hintsOffset + 4
 	headerBytes  = lengthOffset + 4
 )
 
@@ -82,7 +100,12 @@ func readFrame(r io.Reader, limit uint32) (frame, error) {
 	if _, err := io.ReadFull(r, data); err != nil {
 		return frame{}, errProtocol
 	}
-	return frame{kind: kind(header[0]), id: binary.BigEndian.Uint32(header[idOffset:]), text: string(data)}, nil
+	return frame{
+		kind:  kind(header[0]),
+		id:    binary.BigEndian.Uint32(header[idOffset:]),
+		hints: audit.Hints(binary.BigEndian.Uint32(header[hintsOffset:])),
+		text:  string(data),
+	}, nil
 }
 
 func (f frame) limit() int {
@@ -104,6 +127,7 @@ func writeFrame(w io.Writer, f frame) error {
 	var header [headerBytes]byte
 	header[0] = byte(f.kind)
 	binary.BigEndian.PutUint32(header[idOffset:], f.id)
+	binary.BigEndian.PutUint32(header[hintsOffset:], uint32(f.hints))
 	binary.BigEndian.PutUint32(header[lengthOffset:], uint32(len(f.text))) //nolint:gosec // Bounded above.
 	if n, err := w.Write(header[:]); err != nil || n != len(header) {
 		return errProtocol

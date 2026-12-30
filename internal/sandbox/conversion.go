@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/grafana/sobek"
+
+	"github.com/cynative/cynative/internal/audit"
 )
 
 const (
@@ -249,9 +251,11 @@ func (s *Sandbox) convert(value sobek.Value, mode conversionMode, maxBytes int) 
 		}
 		sink.out.Reset()
 
-		fallback := emptyObject
-		if mode == consoleConversion {
-			fallback = objectFallback
+		fallback := objectFallback
+		if mode == argumentConversion {
+			// The tool gets an empty object in place of what the script passed.
+			audit.MarkHint(s.runCtx, audit.HintConversion)
+			fallback = emptyObject
 		}
 
 		if !sink.write(fallback) {

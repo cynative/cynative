@@ -261,10 +261,6 @@ func (in Invocation) reply(outcome Outcome, unfenced bool) string {
 	if in.ReplySuffix != nil {
 		result += in.ReplySuffix()
 	}
-	reply := WrapUntrusted(in.Name, result)
-	if outcome.Facts.ScriptCallLimit {
-		return callLimitNote + reply
-	}
 
-	return reply
+	return scriptNotes(outcome.Facts) + WrapUntrusted(in.Name, result)
 }

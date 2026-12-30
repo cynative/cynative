@@ -60,6 +60,9 @@ func (r *Runner) Run(ctx context.Context, code string, timeout time.Duration) (s
 	case err != nil:
 		return workerFailure, cause
 	case reply.kind == limited || reply.kind == failed:
+		// A stopped or crashed worker never gets here, so its hints are dropped.
+		audit.MarkHint(ctx, reply.hints)
+
 		return reply.text, cause
 	default:
 		return reply.text, nil
@@ -113,10 +116,10 @@ func (s *session) exchange(code string, timeout time.Duration) (frame, error) {
 		if err != nil {
 			return frame{}, err
 		}
-		if f.id == 0 && (f.kind == complete || f.kind == failed || f.kind == limited) {
+		if f.final() {
 			return f, nil
 		}
-		if f.kind != call || f.id != id {
+		if f.kind != call || f.id != id || f.hints != 0 {
 			return frame{}, errProtocol
 		}
 		if id > sandbox.MaxInnerCalls {
@@ -157,13 +160,14 @@ func (s *session) invoke(id uint32, fn sandbox.ToolFunc, args string) frame {
 	if s.ctx.Err() != nil {
 		return frame{}
 	}
-	out, err := fn(s.ctx, args)
+	call, seen := audit.WithHints(s.ctx)
+	out, err := fn(call, args)
 	fatal, _ := audit.FatalFrom(s.ctx)
 	if errors.Is(err, audit.ErrLog) || fatal.Err() != nil {
 		s.kill()
 		return frame{}
 	}
-	clean, err := sandbox.RedactResult(out, err, s.runner.redact)
+	clean, err := sandbox.RedactResult(s.ctx, seen.Value(), out, err, s.runner.redact)
 	if err != nil {
 		return frame{kind: reject, id: id, text: err.Error()}
 	}

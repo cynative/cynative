@@ -229,6 +229,36 @@ For example, a script that prints a 200 and a 403 and finishes returns
 Check the failed request and its policy before retrying just that operation.
 For writes, check the audit and current resource state first.
 
+#### Recovery hints
+
+When a script fails or passes its call limit, `[hint]` lines above the fence
+say what the server saw while it ran. For example, a script that parses a
+truncated response can return this reply.
+
+```text
+[hint] A response was truncated. Check response.truncated before parsing. For a read, request a smaller page or adjust max_response_body_size within the allowed limit.
+[hint] api_reference is not available inside a script. Call it separately.
+<tool_output tool="code_execution">
+
+[error] script execution failed
+</tool_output>
+```
+
+A hint reports a condition, which may not be why the script failed. The
+`api_reference` line is a reminder that comes with every unclassified error.
+Each hint is fixed text and appears at most once per call. If a result was
+withheld, that hint comes first because the operation may have completed.
+Hints also cover refused arguments, syntax errors, values that could not be
+converted, too many pending calls, input rejected by `xml.parse` or
+`jmespath.search`, clipped console output and promises that never settle.
+
+A finished script gets no hints unless it passed the call limit. A timeout or a
+worker failure keeps its own message, and a cancelled call gets no reply. If
+the worker is stopped or crashes, its own hints are dropped and only those for
+conditions the server saw are listed. Hints are part of the reply and are not
+written to the audit log. A script can print the same text, but only inside the
+fence.
+
 ## Credentials and returned data
 
 The server process is the credential boundary. Every chat that uses the same

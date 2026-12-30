@@ -30,6 +30,7 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"encodeURIComponent and use the tool functions for all I/O.\n" +
 		"- Tool functions are ASYNC \u2014 await them. Run independent calls concurrently with mapConcurrent " +
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
+		"- api_reference is not available inside a script. Call it separately.\n" +
 		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
 		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +
@@ -70,6 +71,7 @@ func TestCodeExecution_Descriptions(t *testing.T) {
 		"encodeURIComponent and use the tool functions for all I/O.\n" +
 		"- Tool functions are ASYNC \u2014 await them. Run independent calls concurrently with mapConcurrent " +
 		"(below) or await Promise.all([...]) for a small fixed set.\n" +
+		"- api_reference is not available inside a script. Call it separately.\n" +
 		"- http_request resolves to {status, statusText, headers, body, truncated, reason?}. " +
 		"Check truncated before parsing. A reason of 'parse' means the response could not be safely read. " +
 		"For a large read, request fewer items or raise max_response_body_size (default 32768, max 10485760 bytes). " +

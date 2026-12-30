@@ -36,6 +36,7 @@ func (c *toolContract) validate(ctx context.Context, args string) error {
 	}
 	if err := schema.ValidateArguments(args, c.info.Params); err != nil {
 		markRefused(ctx)
+		audit.MarkHint(ctx, audit.HintArguments)
 		return err
 	}
 	return nil
