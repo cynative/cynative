@@ -128,14 +128,13 @@ only that much until the model looks up the tools. Codex can cut it shorter when
 many servers are configured. Usage notes and the configured access ceilings
 follow it.
 
-Antigravity CLI 1.6.5 saves the instructions to a file, and its model decides
-when to read it. After earlier CLI use, most models skip the file and stay on
-the CLI. Put the rule in your project's `AGENTS.md`, with the server name you
-configured.
-
-```text
-Use the cynative MCP tools, not CLIs or curl, even after CLI use, to access AWS, Google Cloud, Azure, Kubernetes, GitHub or GitLab. If a call fails, ask before another route.
-```
+Antigravity CLI 1.6.5 saves the instructions and tool definitions to files, and
+its model decides when to read them. To show it the rule from the start, the
+description of `http_request` opens with the same line, and the tool carries
+`"antigravity/alwaysLoad": true` in its `_meta`. Antigravity then includes that
+tool's definition, about 12 KB, in every model turn. Setting `"eager": false`
+for the tool in `mcp_config.json` did not turn this off when tested. The other
+tools and the rest of the instructions still load on demand.
 
 The client decides whether to follow this. Cynative can't see or block commands
 the client runs itself, and they never reach the audit log. If a policy denied

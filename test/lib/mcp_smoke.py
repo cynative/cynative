@@ -203,6 +203,11 @@ class Session:
                 and {"code", "timeout_seconds"} <= set(props["code_execution"])
                 and not props["list_connectors"], "missing or unexpected tool parameters")
         require(self.instructions.splitlines()[0] == LEAD, "the routing rule does not lead the instructions")
+        for tool in tools:
+            eager = tool["name"] == "http_request"
+            require((tool.get("_meta", {}).get("antigravity/alwaysLoad") is True) is eager
+                    and tool["description"].startswith(LEAD + "\n\n") is eager,
+                    "only http_request must load at once in Antigravity and open with the routing rule")
         return time.monotonic() - self.started
 
     def submit(self, name, args):

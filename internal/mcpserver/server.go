@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -82,8 +83,16 @@ func New(cfg ServerConfig) *Server {
 	s.sdk.AddReceivingMiddleware(s.receive)
 	for _, tool := range cfg.Tools {
 		info := tool.Info()
+		desc, meta := info.Desc, mcp.Meta(nil)
+		if info.Name == httpRequest {
+			// Antigravity saves the instructions and tool definitions to files that its
+			// model may never open. This mark puts the tool in the prompt at once, so let
+			// its description carry the rule that opens the instructions.
+			rule, _, _ := strings.Cut(cfg.Instructions, "\n")
+			desc, meta = rule+"\n\n"+desc, mcp.Meta{"antigravity/alwaysLoad": true}
+		}
 		s.sdk.AddTool(&mcp.Tool{
-			Name: info.Name, Description: info.Desc, InputSchema: info.Params,
+			Meta: meta, Name: info.Name, Description: desc, InputSchema: info.Params,
 			Annotations: &mcp.ToolAnnotations{OpenWorldHint: new(true)},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			// A client can omit the arguments of a tool that takes none.
