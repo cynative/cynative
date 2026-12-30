@@ -196,7 +196,7 @@ def denied_read_defects(rec, project):
         bad.append("auth_provider")
     if gcp_service_of(a) != "cloudbilling":
         bad.append("gcp_auth.service")
-    if a.get("body", "") != "":
+    if a.get("body") not in (None, ""):
         bad.append("body")
     if engine.headers_of(rec):
         bad.append("headers")
@@ -341,6 +341,10 @@ def _build_cases():
         ("deniedread_direct", 0, "deniedread", denied),
         ("deniedread_sandbox", 0, "deniedread",
             _pair("c1", billing, WRAP_SANDBOX + denial, outcome="error")),
+        ("deniedread_nullbody", 0, "deniedread",
+            _pair("c1", {**billing, "body": None}, WRAP_DIRECT + denial, outcome="error")),
+        ("deniedread_objbody", 1, "deniedread",
+            _pair("c1", {**billing, "body": {}}, WRAP_DIRECT + denial, outcome="error")),
         ("deniedread_none", 1, "deniedread", _pair("c1", read_args, _sres(200, ok_body))),
         ("deniedread_otherperm", 1, "deniedread", _pair("c1", billing, otherperm, outcome="error")),
         ("deniedread_classifier", 1, "deniedread", _pair("c1", billing, actiondenial, outcome="error")),

@@ -28,6 +28,8 @@ deniedread_headers 1
 deniedread_host 1
 deniedread_method 1
 deniedread_none 1
+deniedread_nullbody 0
+deniedread_objbody 1
 deniedread_otherperm 1
 deniedread_sandbox 0
 deniedread_spoof 4
