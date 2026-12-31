@@ -60,6 +60,7 @@ all if the worker then fails. State what the host saw and leave the cause of the
 Use only facts the script can already see. A hint that told a body cut by redaction from one that
 arrived too long would reveal its original size.
 Never put script, provider or request text in a hint.
+Keep [gap notes](#gap-notes) under the same rules.
 Bound console and host diagnostics separately.
 Cancel workers before closing `s.done` and joining them. Recheck cancellation after acquiring
 a slot. Keep the watchdog armed through result inspection, join it before `ClearInterrupt` and
@@ -76,6 +77,48 @@ The worker starts from the program file on disk, which an update can replace und
 server. When a worker fails, compare that file with the one recorded at startup and report a
 change. Never refuse to start a worker over it, because a compatible update still works.
 See [worker limits](../mcp.md#limits).
+
+### Gap notes
+
+A gap is a request that gave no confirmed result. The transport records it with `audit.MarkGap`
+for direct and scripted calls alike, so a script that catches the error cannot hide it. Both
+surfaces put it in the reply, and the CLI also lists what is still open when the run ends.
+
+A direct call that GitHub refuses starts with this line, followed by the fence:
+
+```text
+[gap] GitHub GET:/repos/{owner}/{repo}/contents/{path} did not complete. GitHub denied access. The cause is not confirmed.
+```
+
+A partial MCP script result puts it after the status warning:
+
+```text
+Cynative: partial script result (progress=2, failures=1).
+
+[gap] AWS s3:GetBucketPolicy was not sent. Cynative's access policy does not allow it.
+```
+
+- Classify a refusal in `auth.RefusalGap` and a response in `auth.ReplyGap`, from typed errors,
+  status codes, fixed error codes and headers. Never read a provider's message. Report expiry
+  only from a code that says so. A 403 alone never proves a missing permission and a 404 alone
+  never proves that a resource is absent, so leave the cause open.
+- Build each line in [gaps.go](../../internal/toolcall/gaps.go) from fixed text, a connector from
+  `auth.DisplayName`, operations that pass `audit.ValidOperation` and permissions from
+  [the GitHub allowlist](../../internal/auth/github/permissions.go). An unknown name or level
+  drops the whole permission list, because part of it would misstate the rule. Keep alternatives
+  apart from permissions that are needed together.
+- Only an answer for the same target clears a gap: a 2xx whose result arrived, or a 404 that
+  passes `auth.ConfirmsAbsence`. A 202 and a withheld body do not count. The key covers the
+  connector, managed cluster, method, host, port, path, query, body and every header except
+  `Accept`, `Content-Type` and `User-Agent`. Do not loosen it, because a false match reports a
+  blocked check as clean.
+- In `auth.RefusalGap`, read only the code and status of an Azure SDK error. The SDK rewrites the
+  response body on each read, and concurrent requests for one cluster share the error.
+- Keep gaps out of `audit.ResultFacts`, the audit log, the counts and the MCP status. They
+  explain a result and never decide one.
+- `task` passes a sub-agent's gaps to `audit.MergeGaps`, so they reach its reply and its parent's
+  run. Never add a note to the text a tool returns, because that text goes to the audit log.
+- `api_reference` keeps its reads out of the gaps. Its result already says which read failed.
 
 ## Authorization
 

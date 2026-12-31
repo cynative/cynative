@@ -44,6 +44,7 @@ type Outcome struct {
 	Answers          []string // Request keys of the failures that were provider answers, such as a 404.
 	Progress         int
 	ScriptIncomplete bool
+	Gaps             audit.Gaps // Requests without a confirmed result. Only the reply and the run summary use them.
 	Facts            audit.ResultFacts
 }
 
@@ -151,9 +152,12 @@ func (in Invocation) run(ctx context.Context) (Outcome, bool, error) {
 
 	switch {
 	case in.ScopedRun != nil:
-		out, err := in.ScopedRun(ctx, in.Args)
+		recorded, failure := audit.WithFailure(ctx)
+		out, err := in.ScopedRun(recorded, in.Args)
+		outcome, unfenced, fatal := in.classifyRun(audit.DecisionUngated, "", out, err)
+		outcome.Gaps = failure.Gaps()
 
-		return in.classifyRun(audit.DecisionUngated, "", out, err)
+		return outcome, unfenced, fatal
 	case in.Tool == nil:
 		return Outcome{
 			Decision: audit.DecisionUngated, Outcome: audit.OutcomeError,
@@ -178,7 +182,7 @@ func (in Invocation) runIO(ctx context.Context) (Outcome, bool, error) {
 	}
 	out, err := run(ctx, in.Args)
 	outcome, unfenced, fatal := in.classifyRun(in.decisionLabel(decision), route.Value(), out, err)
-	outcome.Facts = facts.Facts()
+	outcome.Facts, outcome.Gaps = facts.Facts(), failure.Gaps()
 	if err != nil {
 		outcome.Facts.Reason = outcome.Facts.ReasonCode(outcome.Outcome, err)
 		return outcome, unfenced, fatal
@@ -254,13 +258,13 @@ func (in Invocation) log(rec audit.Record) error {
 }
 
 func (in Invocation) reply(outcome Outcome, unfenced bool) string {
-	result := outcome.Result
+	result, gaps := outcome.Result, GapNotes(outcome.Gaps)
 	if unfenced {
-		return result
+		return gaps + result
 	}
 	if in.ReplySuffix != nil {
 		result += in.ReplySuffix()
 	}
 
-	return scriptNotes(outcome.Facts) + WrapUntrusted(in.Name, result)
+	return scriptNotes(outcome.Facts) + gaps + WrapUntrusted(in.Name, result)
 }

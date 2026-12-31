@@ -207,6 +207,8 @@ func (a *Agent) Run(ctx context.Context, task string, w io.Writer) error {
 	defer a.endTurn()
 
 	rs := &runState{depth: 0, out: w, runID: a.newID()}
+	// Deferred so that the gaps close the output however the run ends.
+	defer rs.reportGaps()
 
 	seed := make([]*schema.Message, 0, len(a.history)+seedExtra)
 	seed = append(seed, schema.SystemMessage(a.systemPrompt))

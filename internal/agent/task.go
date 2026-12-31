@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/cynative/cynative/internal/audit"
 	"github.com/cynative/cynative/internal/schema"
 )
 
@@ -147,6 +148,9 @@ func (t *taskTool) runScoped(ctx context.Context, rs *runState, argumentsInJSON 
 
 	t.agent.renderTaskStart(rs.out)
 	answer, err := t.agent.run(ctx, sub, seed, t.agent.maxSubagentIter)
+	// The sub-agent can leave a failed request out of its summary. The host notes it in the reply and adds it to the
+	// parent run, apart from the result that the audit log records.
+	audit.MergeGaps(ctx, sub.gaps)
 	// A sub-agent that ran out of iterations or could not produce an answer still
 	// completed as far as the parent is concerned: it reports the outcome as a tool
 	// result so the parent model can adapt, exactly as it did when both arrived as

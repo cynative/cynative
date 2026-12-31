@@ -78,6 +78,12 @@ credentials the operator supplies.
   a condition, such as a truncated read, but cannot add text to a hint. A
   compromised MCP worker can select the wrong fixed messages, except the ones
   for truncated responses and refused arguments. Only the server records those.
+  `[gap]` lines follow the same rule. The server records them for requests it
+  handled itself, so a script or a worker can cause one but cannot write one or
+  remove it, except by repeating the request successfully. Besides fixed text they
+  hold only catalog operation names and allowlisted permission names. The
+  permission comes from GitHub's response header, so an intercepting proxy can
+  choose which allowlisted name appears.
 - **Residual sandbox resource risks** - Sobek observes interrupts between
   JavaScript operations. Native Go code inside built-ins such as string repeat,
   sorting and regular expressions can outlast the deadline. Enumeration can

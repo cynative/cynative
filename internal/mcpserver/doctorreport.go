@@ -83,7 +83,7 @@ func (r *DoctorReport) workerChecked(state checkState) {
 func (r *DoctorReport) requiredMissing(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.missing = displayName(name)
+	r.missing = auth.DisplayName(name)
 }
 
 // render returns the whole report. The arguments are the supervisor's final
@@ -95,7 +95,7 @@ func (r *DoctorReport) render(expired, incomplete bool, reason error) string {
 	var available, absent, failed, warnings []reportLine
 	for _, connector := range r.connectors {
 		status := r.statuses[connector.Name] // A missing status renders as a failure.
-		name := displayName(connector.Name)
+		name := auth.DisplayName(connector.Name)
 		switch status.Result {
 		case auth.ResultAvailable:
 			available = append(available, reportLine{passMark, name, ""})
@@ -222,31 +222,4 @@ func writeSection(out *strings.Builder, title string, lines []reportLine) {
 		out.WriteByte('\n')
 	}
 	out.WriteByte('\n')
-}
-
-// displayName returns "" for a name outside the closed set, so a mistyped
-// argument is never repeated.
-func displayName(name string) string {
-	switch connectorCode(name) {
-	case "github":
-		return "GitHub"
-	case "gitlab":
-		return "GitLab"
-	case "aws":
-		return "AWS"
-	case "eks":
-		return "EKS"
-	case "gcp":
-		return "GCP"
-	case "gke":
-		return "GKE"
-	case "azure":
-		return "Azure"
-	case "aks":
-		return "AKS"
-	case "kubernetes":
-		return "Kubernetes"
-	default:
-		return ""
-	}
 }

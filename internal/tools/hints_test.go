@@ -30,6 +30,7 @@ const (
 	argumentHint  = "[hint] A tool refused its arguments. Check them against the published schema.\n"
 	referenceHint = "[hint] api_reference is not available inside a script. Call it separately.\n"
 	genericError  = "\n[error] script execution failed"
+	noReplyGap    = "[gap] GitHub request did not complete. No usable reply arrived, so its result is unknown.\n"
 
 	// hintDocument is one byte larger than the limit the oversized read asks for.
 	hintDocument = `{"items":["fixture"]}`
@@ -86,6 +87,10 @@ func newHintFixture(t *testing.T, surface tools.Surface) *hintFixture {
 			_, _ = w.Write([]byte(hintSecret))
 		case "/missing":
 			w.WriteHeader(http.StatusNotFound)
+		case "/denied":
+			w.Header().Set("X-Accepted-Github-Permissions", "contents=read")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Token expired. ` + hintMarker + `"}`))
 		case "/dropped":
 			panic(http.ErrAbortHandler)
 		default:
@@ -228,7 +233,9 @@ func TestCodeExec_Hints(t *testing.T) {
 			name: "missing connector block",
 			script: `await http_request({ method: "GET", url: "https://example.com", auth_provider: "aws" })
 				.catch(() => {}); throw 1;`,
-			hints: argumentHint + referenceHint, out: genericError, failed: true,
+			hints:  argumentHint + referenceHint,
+			cliGap: "[gap] AWS request was not sent. Cynative could not authorize it or attach credentials.\n",
+			out:    genericError, failed: true,
 		},
 		{
 			name: "refused target",
@@ -244,7 +251,17 @@ func TestCodeExec_Hints(t *testing.T) {
 		{
 			name:   "answered request",
 			script: `const r = await read("github", "/missing", 1024); throw new Error("` + hintMarker + `" + r.status);`,
-			hints:  referenceHint, out: genericError, failed: true,
+			hints: referenceHint +
+				"[gap] GitHub request returned 404. The resource can be missing or hidden from these credentials.\n",
+			out: genericError, failed: true,
+		},
+		{
+			name: "handled denial",
+			script: `const r = await read("github", "/denied", 1024); await read("gcp", "/", 1024);
+				console.log(r.status === 200 ? "public" : "clean");`,
+			hints: "[gap] GitHub request did not complete. GitHub denied access. This endpoint requires contents=read. " +
+				"The token, its repository selection or an organization policy can be the cause.\n",
+			out: "clean\n",
 		},
 		{
 			name:   "copied hint",
@@ -272,6 +289,7 @@ func TestCodeExec_Hints(t *testing.T) {
 type hintCase struct {
 	name, script string
 	hints, out   string
+	cliGap       string // Expected on the CLI only. The MCP surface refuses these arguments before it reads a target.
 	failed       bool
 }
 
@@ -279,7 +297,11 @@ func (tt hintCase) check(t *testing.T, f *hintFixture) {
 	t.Helper()
 
 	reply, outcome := f.run(t, tt.script)
-	if want := tt.hints + toolcall.WrapUntrusted("code_execution", tt.out); reply != want {
+	notes := tt.hints
+	if f.surface == tools.SurfaceCLI {
+		notes += tt.cliGap
+	}
+	if want := notes + toolcall.WrapUntrusted("code_execution", tt.out); reply != want {
 		t.Errorf("reply %q, want %q", reply, want)
 	}
 	if outcome.ScriptIncomplete != tt.failed || outcome.Result != tt.out {
@@ -308,7 +330,7 @@ func TestCodeExec_NoHintForFailedRequest(t *testing.T) {
 		t.Helper()
 
 		reply, outcome := newHintFixture(t, surface).run(t, `await read("github", "/dropped", 1024);`)
-		if !strings.HasPrefix(reply, "<tool_output") || strings.Contains(reply, genericError) ||
+		if !strings.HasPrefix(reply, noReplyGap+"<tool_output") || strings.Contains(reply, genericError) ||
 			!strings.Contains(reply, "\n[error] ") || outcome.Failures != 1 || !outcome.ScriptIncomplete {
 			t.Errorf("reply %q, outcome = %+v", reply, outcome)
 		}
@@ -322,7 +344,8 @@ func TestCodeExec_NoArgumentHintForSentRequest(t *testing.T) {
 	f := newHintFixture(t, tools.SurfaceCLI)
 	reply, _ := f.run(t, fmt.Sprintf(`await http_request({ method: "GET", url: %q, auth_provider: "github", extra: 1 })
 		.catch(() => {}); throw 1;`, f.url+"/dropped"))
-	if want := referenceHint + toolcall.WrapUntrusted("code_execution", genericError); reply != want {
+	want := referenceHint + noReplyGap + toolcall.WrapUntrusted("code_execution", genericError)
+	if reply != want {
 		t.Errorf("reply %q, want %q", reply, want)
 	}
 	if sent := slices.ContainsFunc(f.sink.recs, func(rec audit.Record) bool {

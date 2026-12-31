@@ -63,6 +63,7 @@ func cutNotes(text string) (string, string) {
 	for _, hint := range scriptHints() {
 		rest = strings.TrimPrefix(rest, hint.line())
 	}
+	rest = rest[len(gapNotes.FindString(rest)):]
 
 	return text[:len(text)-len(rest)], rest
 }

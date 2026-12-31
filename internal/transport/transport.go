@@ -236,6 +236,7 @@ func (c *Client) do(
 	ctx context.Context,
 	arguments string,
 	providers []auth.Provider,
+	p *probe,
 ) (*http.Response, int, bool, func(), error) {
 	noop := func() {}
 	audit.MarkReason(ctx, audit.ReasonRefused)
@@ -252,10 +253,7 @@ func (c *Client) do(
 	}
 
 	// The action gate and the redirect proof must see the same request context.
-	if c.mcpResponses {
-		ctx = authreq.WithOperationRecorder(ctx, audit.OperationRecorder(ctx, c.redactor.Redact))
-	}
-	ctx = c.redirectCheck(ctx)
+	ctx = c.redirectCheck(c.withOperations(ctx, p))
 	target, resolved, err := c.resolveRequestURL(ctx, args.URL, args.AuthProvider)
 	if err != nil {
 		return nil, 0, false, noop, err
@@ -293,14 +291,15 @@ func (c *Client) do(
 	// rawArgs is needed by AuthorizeHost, auth.Inject, and configureTransport,
 	// so it is computed once here.
 	rawArgs, v := json.RawMessage(arguments), authreq.NewView(req, viewBody)
+	p.start(args.AuthProvider, rawArgs, v)
 
 	if hostErr := auth.AuthorizeHost(ctx, args.AuthProvider, v.Hostname, providers, rawArgs); hostErr != nil {
-		markRequestError(ctx, audit.ReasonRefused, hostErr)
+		p.refused(ctx, audit.ReasonRefused, hostErr)
 		return nil, 0, resolved, noop, followError(resolved, hostErr)
 	}
 
 	if actionErr := auth.AuthorizeAction(ctx, args.AuthProvider, v, providers, rawArgs); actionErr != nil {
-		markRequestError(ctx, audit.ReasonGateDenied, actionErr)
+		p.refused(ctx, audit.ReasonGateDenied, actionErr)
 		if !resolved {
 			actionErr = auth.ExplainUnmatched(ctx, args.AuthProvider, v, providers, actionErr)
 		}
@@ -308,18 +307,18 @@ func (c *Client) do(
 	}
 
 	if authErr := auth.Inject(req, args.AuthProvider, providers, rawArgs); authErr != nil {
-		markRequestError(ctx, audit.ReasonRefused, authErr)
+		p.refused(ctx, audit.ReasonRefused, authErr)
 		return nil, 0, resolved, noop, followError(resolved, authErr)
 	}
 
 	httpClient := noRedirectClient(args.TimeoutSeconds)
 	cleanup, err := c.configureTransport(ctx, httpClient, req.URL, args.AuthProvider, providers, rawArgs)
 	if err != nil {
-		markRequestError(ctx, audit.ReasonRefused, err)
+		p.refused(ctx, audit.ReasonRefused, err)
 		return nil, 0, resolved, noop, followError(resolved, err)
 	}
 
-	resp, err := c.send(httpClient, req, args.AuthProvider, providers, v, resolved)
+	resp, err := c.send(httpClient, req, args.AuthProvider, providers, v, resolved, p)
 	if err != nil {
 		return nil, 0, resolved, cleanup, err
 	}
@@ -331,6 +330,16 @@ func (c *Client) do(
 	auth.AuditResponse(args.AuthProvider, authreq.NewAuditView(req), resp.Header, providers)
 
 	return resp, args.MaxResponseBodySize, resolved, cleanup, nil
+}
+
+// withOperations reports the names the gate matches to p. The audit log records them for MCP only.
+func (c *Client) withOperations(ctx context.Context, p *probe) context.Context {
+	var record func(string)
+	if c.mcpResponses {
+		record = audit.OperationRecorder(ctx, c.redactor.Redact)
+	}
+
+	return authreq.WithOperationRecorder(ctx, p.observe(record, c.redactor.Redact))
 }
 
 func (args *RequestArgs) clampLimits() {
@@ -370,22 +379,31 @@ func noRedirectClient(timeoutSeconds int) *http.Client {
 // Execute performs the request and returns the dumped, truncated response text
 // and the HTTP status code (0 on a transport-level error).
 func (c *Client) Execute(ctx context.Context, arguments string, providers []auth.Provider) (string, int, error) {
-	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
+	p := new(probe)
+	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers, p)
 	// cleanup is always non-nil; defer it unconditionally and before resp.Body.Close
 	// so LIFO closes the body — idling the connection — before cleanup releases it.
 	defer cleanup()
 	if err != nil {
+		p.failed(ctx)
+
 		return "", 0, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
-	status := resp.StatusCode
-	body, ferr := c.formatResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
-	if ferr == nil {
-		c.markAnswer(ctx, resp, arguments)
-	}
+	out, err := c.readResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
+	if err != nil {
+		p.brokeOff(ctx, resp)
 
-	return body, status, c.egress.ScrubError(ferr)
+		return "", resp.StatusCode, c.egress.ScrubError(err)
+	}
+	c.markAnswer(ctx, resp, arguments)
+	// Formatting can withhold a body that fit on its own.
+	body, clipped := out.Body, out.Truncated
+	text := formatResponse(ctx, resp, out, maxBytes)
+	p.answered(ctx, resp, body, clipped, out.withheld())
+
+	return text, resp.StatusCode, nil
 }
 
 // ExecuteStructured performs the request and returns a structured Response. The
@@ -396,17 +414,23 @@ func (c *Client) ExecuteStructured(
 	arguments string,
 	providers []auth.Provider,
 ) (*Response, error) {
-	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers)
+	p := new(probe)
+	resp, maxBytes, resolved, cleanup, err := c.do(ctx, arguments, providers, p)
 	defer cleanup() // always non-nil; see Execute for the defer-ordering rationale.
 	if err != nil {
+		p.failed(ctx)
+
 		return nil, c.requestError(err)
 	}
 	defer resp.Body.Close()
 
 	out, err := c.readResponse(ctx, resp, maxBytes, c.mcpResponses || resolved)
 	if err != nil {
+		p.brokeOff(ctx, resp)
+
 		return nil, c.egress.ScrubError(err)
 	}
+	p.answered(ctx, resp, out.Body, out.Truncated, out.withheld())
 	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
 	audit.MarkHint(ctx, out.hint())
 	c.markAnswer(ctx, resp, arguments)
@@ -432,14 +456,14 @@ func (c *Client) markAnswer(ctx context.Context, resp *http.Response, arguments 
 // resource: it is absent or gone, its state rules out the read (GitHub sends 409 for an
 // empty repository), or the credential cannot reach it. Other errors describe the
 // request or the service. That includes 400, although some AWS protocols send it for a
-// missing resource too. GitHub can send its rate limit as a 403, recognized here by its
-// headers. A throttled 403 that says so only in the body passes for an answer.
+// missing resource too. GitHub can send its rate limit as a 403. A throttled 403 that
+// says so only in the body passes for an answer.
 func isAnswer(resp *http.Response) bool {
 	switch resp.StatusCode {
 	case http.StatusNotFound, http.StatusConflict, http.StatusGone:
 		return true
 	case http.StatusForbidden:
-		return resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-Ratelimit-Remaining") != "0"
+		return !auth.RateLimited(resp.StatusCode, resp.Header)
 	default:
 		return false
 	}
@@ -503,6 +527,9 @@ func (r *Response) hint() audit.Hints {
 		return 0
 	}
 }
+
+// withheld reports whether omit replaced the whole body.
+func (r *Response) withheld() bool { return r.Reason != "" }
 
 func (r *Response) omit(reason string, limit int) {
 	r.Truncated = true
@@ -640,19 +667,16 @@ func (c *Client) tlsTransport(
 func FormatResponse(resp *http.Response, maxBytes int, r redactor) (string, error) {
 	r.RedactHeader(resp.Header)
 	c := Client{readAll: io.ReadAll, redactor: r}
-	return c.formatResponse(context.Background(), resp, maxBytes, false)
-}
-
-func (c *Client) formatResponse(
-	ctx context.Context,
-	resp *http.Response,
-	maxBytes int,
-	fixedErrors bool,
-) (string, error) {
-	result, err := c.readResponse(ctx, resp, maxBytes, fixedErrors)
+	result, err := c.readResponse(context.Background(), resp, maxBytes, false)
 	if err != nil {
 		return "", err
 	}
+
+	return formatResponse(context.Background(), resp, result, maxBytes), nil
+}
+
+// formatResponse renders a response that readResponse has already redacted.
+func formatResponse(ctx context.Context, resp *http.Response, result *Response, maxBytes int) string {
 	dump := dumpResponse(resp, result.Body)
 	if len(dump) > maxBytes && result.structured && !result.Truncated {
 		result.omit("cut", maxBytes)
@@ -667,7 +691,7 @@ func (c *Client) formatResponse(
 		}
 		dump += fmt.Sprintf("\n\n... [Response truncated at %d bytes]", maxBytes)
 	}
-	return dump, nil
+	return dump
 }
 
 func dumpResponse(resp *http.Response, body string) string {
