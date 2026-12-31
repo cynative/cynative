@@ -150,6 +150,12 @@ func runMCPLocationScenario(t *testing.T, mode, origin string, p *mcpLocationPro
 		code := newMCPLocationCode(t, mode, httpTool, &verbose, sink, r)
 		reply, scriptMarker := invoke(code, mcpLocationScript(t, origin, mode))
 		wire.assertURIs(t, "/issue", "/archive"+locationFixtureQuery, "/issue-denied")
+		// Only the denied follow-up leaves a gap. The refused placeholder never named a target.
+		reply, noted := strings.CutPrefix(reply,
+			"[gap] GitHub request was not sent. Cynative could not authorize it or attach credentials.\n")
+		if !noted {
+			t.Errorf("reply does not start with the gap for the denied follow-up: %q", reply)
+		}
 		assertMCPLocationReply(t, reply, scriptMarker, p.issued)
 		assertMCPScriptLocation(t, reply, log.String(), scriptMarker, p.denied)
 		marker = scriptMarker

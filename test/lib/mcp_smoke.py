@@ -614,6 +614,8 @@ def exercise(client, lookup, operation, read, marker, denied, denied_text, repea
         script = "try { await http_request(%s) } catch(e) { console.log(e.message) }" % json.dumps(request)
         nested = client.result(client.script(script), error=True)
         require(phrase in direct and phrase in nested, "unexpected denial reason")
+        require(all(re.match(r"\[gap\] .+ was not sent\. ", text) for text in (direct, nested)),
+                "a denied request is not reported as a gap")
 
 
 def fixture_operations(read):
@@ -700,8 +702,11 @@ def script_batches(client, read, audit):
         call_id = check_script(result, status, progress, 1)
         text = result["content"][0]["text"]
         hint = "[hint] api_reference is not available inside a script. Call it separately.\n<tool_output "
+        gap = ("[gap] Kubernetes list:core/namespaces did not complete. Kubernetes denied access. "
+               "The cause is not confirmed.\n<tool_output ")
         require(text.startswith("Cynative: partial script result") == (status == "partial")
                 and text.startswith(hint) == (status == "incomplete")
+                and (gap in text) == (403 in statuses)
                 and '<tool_output tool="code_execution">' in text
                 and all(str(s) in text for s in statuses), "lost fenced script output")
         rows = audit_rows(audit)

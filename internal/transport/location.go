@@ -211,6 +211,7 @@ func (c *Client) send(
 	providers []auth.Provider,
 	view authreq.View,
 	resolved bool,
+	p *probe,
 ) (*http.Response, error) {
 	tr := &locationTransport{
 		next: client.Transport,
@@ -222,6 +223,9 @@ func (c *Client) send(
 	resp, err := client.Do(req)
 	if err != nil {
 		recordSendError(req.Context(), err)
+		if !refusedDial(err) {
+			p.refusal = audit.GapNoReply
+		}
 		return nil, responseError("http request failed", err, c.mcpResponses || resolved)
 	}
 	if tr.replacement != nil {
@@ -234,12 +238,17 @@ func (c *Client) send(
 }
 
 func recordSendError(ctx context.Context, err error) {
-	switch {
-	case errors.Is(err, auth.ErrAddrNotAuthorized), errors.Is(err, auth.ErrProxyDialMismatch):
+	if refusedDial(err) {
 		audit.MarkReason(ctx, audit.ReasonRefused)
-	default:
-		markRequestError(ctx, audit.ReasonTransportError, err)
+
+		return
 	}
+	markRequestError(ctx, audit.ReasonTransportError, err)
+}
+
+// refusedDial reports whether the client stopped the connection itself, so nothing was sent.
+func refusedDial(err error) bool {
+	return errors.Is(err, auth.ErrAddrNotAuthorized) || errors.Is(err, auth.ErrProxyDialMismatch)
 }
 
 func (c *Client) safeLocation(

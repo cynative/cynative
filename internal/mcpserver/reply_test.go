@@ -112,6 +112,15 @@ func testToolOutcomes(t *testing.T) {
 			tool: httpToolName, text: "denied\npassword=fixture-plain", mark: audit.MarkFailed,
 			want: "denied\npassword=[REDACTED:credential-field]", isError: true,
 		},
+		"direct denial": {
+			tool: httpToolName, text: "403\npassword=fixture-plain", mark: markGap,
+			want: "403\npassword=[REDACTED:credential-field]", isError: true, note: gapNote,
+		},
+		"partial with a gap": {
+			tool: codeToolName, text: partial, want: partial, status: "partial", note: gapNote,
+			mark: func(ctx context.Context) { audit.MarkProgress(ctx); markGap(ctx) },
+		},
+		"failed with a gap": {tool: codeToolName, mark: markGap, isError: true, status: "failed", note: gapNote},
 		"script only":       {tool: codeToolName, mark: func(context.Context) {}, status: "complete"},
 		"handled failure":   {tool: codeToolName, mark: audit.MarkFailed, isError: true, status: "failed"},
 		"completed partial": {tool: codeToolName, text: partial, mark: markPartial, want: partial, status: "partial"},
@@ -154,11 +163,11 @@ func testToolOutcomes(t *testing.T) {
 			p.tool(t, "caller-request", fixture.tool, "{}")
 			reply := p.response(t, "caller-request")
 			assertAuditPair(t, recorder, fixture.tool)
-			want := fmt.Sprintf("<tool_output tool=%q>\n%s\n</tool_output>", fixture.tool, fixture.want)
+			want := fixture.note + fmt.Sprintf("<tool_output tool=%q>\n%s\n</tool_output>", fixture.tool, fixture.want)
 			if fixture.status == "partial" {
 				want = "Cynative: partial script result (progress=1, failures=1).\n\n" + want
 			}
-			result := requireReply(t, reply, fixture.note+want, fixture.isError)
+			result := requireReply(t, reply, want, fixture.isError)
 			if result.Meta["io.github.cynative/callId"] != "host-call-1" {
 				t.Fatal("reply did not identify the recorded call")
 			}
@@ -168,6 +177,13 @@ func testToolOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+const gapNote = "[gap] GitHub contents did not complete. GitHub denied access. The cause is not confirmed.\n"
+
+func markGap(ctx context.Context) {
+	audit.MarkFailed(ctx)
+	audit.MarkGap(ctx, "target", audit.Gap{Reason: audit.GapDenied, Connector: "GitHub", Operation: "contents"})
 }
 
 func markPartial(ctx context.Context) {

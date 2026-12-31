@@ -174,6 +174,9 @@ type runState struct {
 	// answered holds the keys of the requests a provider has answered in this run, so
 	// trackFailures can tell a repeat from a new question.
 	answered map[string]bool
+	// gaps holds the requests of this run and its finished sub-runs that still lack a
+	// confirmed result. A later success on the same target clears its entry.
+	gaps audit.Gaps
 	// consecutiveEmpty counts blank assistant turns in this run; reset on any turn
 	// that carries text or a tool call. At maxConsecutiveEmpty the run gives up.
 	// It lives here, not on *Agent, so concurrent sub-runs share no mutable state.
@@ -463,6 +466,7 @@ func (a *Agent) dispatchAndTrack(
 	turn = append(turn, schema.ToolMessage(result, tc.ID))
 
 	rs.trackFailures(outcome)
+	rs.gaps.Merge(outcome.Gaps)
 
 	// Post-dispatch halt check: interrupt or budget may have been crossed during this
 	// tool call; interrupt and budget take precedence over the consecutive-failure halt.

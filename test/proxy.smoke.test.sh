@@ -253,6 +253,8 @@ expect_rc 0 "$rc" "model read" "$err"
 grep -q "$marker" "$out" || { printf 'FAIL: answer lacks the fixture marker. stdout:\n' >&2; cat "$out" >&2; exit 1; }
 check_audit proxy ok "$marker"
 check_proxy read
+! grep -q 'Incomplete results' "$out" ||
+	{ printf 'FAIL: a successful read was listed as incomplete. stdout:\n' >&2; cat "$out" >&2; exit 1; }
 # No named credentials are available to the checker in this run. The
 # independent fixture value must be registered and absent from all outputs.
 unset CYNATIVE_E2E_FIXTURE_SECRET
@@ -279,6 +281,8 @@ e2e_start_llm "$workdir" delete
 write_config "$llm_port"
 run_cyn "$proxy_url" "$out" "$err" -p 'Delete the doomed namespace.' --auto-approve && rc=0 || rc=$?
 expect_rc 0 "$rc" "denied write" "$err"
+grep -q "^- Kubernetes delete:core/namespaces was not sent. Cynative's access policy does not allow it.\$" "$out" ||
+	{ printf 'FAIL: the run did not list the denied write. stdout:\n' >&2; cat "$out" >&2; exit 1; }
 check_audit none error 'cluster_role='
 check_proxy delete
 

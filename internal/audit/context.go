@@ -60,10 +60,19 @@ const (
 	maxOperationBytes = 256
 )
 
+// OperationPattern matches one operation name.
 // Only gate-owned identifiers and route templates belong in the projection. The set holds the characters the catalogs
 // use: "$", "@", "(", ")", "'", "," and "=" come from GitLab's package routes, and "$" from Azure too. The connector
 // audit parser (test/lib/connector_audit/engine.py) checks the same set.
-var operationName = regexp.MustCompile(`^[a-zA-Z0-9_./:{}*+$@(),='-]+$`)
+const OperationPattern = `[a-zA-Z0-9_./:{}*+$@(),='-]+`
+
+var operationName = regexp.MustCompile("^" + OperationPattern + "$")
+
+// ValidOperation reports whether name is a bounded identifier that the redactor leaves alone. A catalog can contain
+// token-shaped text.
+func ValidOperation(name string, redact func(string) string) bool {
+	return len(name) <= maxOperationBytes && operationName.MatchString(name) && redact(name) == name
+}
 
 type operationSet struct {
 	names     []string
@@ -141,9 +150,9 @@ func (r *Result) recordOperation(name string, redact func(string) string) {
 		r.facts.operations = &operationSet{}
 	}
 	ops := r.facts.operations
-	// A catalog can contain token-shaped text. Drop it before sorting so
-	// final log redaction cannot replace a name with a non-identifier.
-	if len(name) > maxOperationBytes || !operationName.MatchString(name) || redact(name) != name {
+	// Drop a name before sorting so final log redaction cannot replace it
+	// with a non-identifier.
+	if !ValidOperation(name, redact) {
 		ops.truncated = true
 		return
 	}
@@ -366,6 +375,7 @@ type Failure struct {
 
 	mu      sync.Mutex
 	answers []string // one request key per MarkAnswered, repeats included; guarded by mu.
+	gaps    Gaps     // requests without a confirmed result; guarded by mu.
 }
 
 // WithFailure installs a fresh Failure recorder on ctx and returns it.
@@ -450,6 +460,7 @@ func (f *Failure) Propagate(parent context.Context) {
 		outer.count.Add(f.count.Load())
 		outer.addAnswers(f.Answers()...)
 		outer.progress.Add(f.progress.Load())
+		MergeGaps(parent, f.Gaps())
 	}
 }
 

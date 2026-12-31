@@ -269,6 +269,8 @@ Cynative calls your stack using the credentials already in your shell - it keeps
 
 **Stopping mid-task:** while a task is running, press **Esc** or **Ctrl-C** once to gracefully stop it (the agent finishes any already-running call, then stops and prints `⏸ Stopped`). When the agent hits repeated tool errors or rejections it stops automatically, summarizes what it is blocked on, and asks for the missing information.
 
+**Incomplete results:** a run ends with a list of the requests that gave no confirmed result, such as one your token could not read or one Cynative's policy blocked. Each line names the connector, the operation and what is known about the cause. A later successful read of the same target removes it from the list.
+
 **Bash Completion:** See `cynative completion <shell> --help` for the full install notes for each shell.
 
 Cynative prints a short operational footer (timing, token usage) to **stderr** - redirecting stdout (`cynative -p "..." > out.txt`) keeps the captured answer clean. `--version` prints version, commit, build date, Go version, and platform.

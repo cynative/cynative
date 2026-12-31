@@ -289,6 +289,74 @@ For example, a script that prints a 200 and a 403 and finishes returns
 Check the failed request and its policy before retrying just that operation.
 For writes, check the audit and current resource state first.
 
+#### Requests without a confirmed result
+
+When a request is refused or gets no usable reply, a `[gap]` line above the fence
+names the connector, the operation and what is known about the cause. A direct
+call and a call inside a script get the same line, even if the script catches the
+error and finishes.
+
+If GitHub refuses a direct `http_request`, the reply has `isError` set and starts
+like this.
+
+```text
+[gap] GitHub GET:/repos/{owner}/{repo}/contents/{path} did not complete. GitHub denied access. This endpoint requires contents=read. The token, its repository selection or an organization policy can be the cause.
+<tool_output tool="http_request">
+HTTP/2.0 403 Forbidden
+```
+
+A script that reads one repository and is refused another returns a partial
+result.
+
+```text
+Cynative: partial script result (progress=1, failures=1).
+
+[gap] GitHub GET:/repos/{owner}/{repo}/contents/{path} did not complete. GitHub denied access. This endpoint requires contents=read. The token, its repository selection or an organization policy can be the cause.
+<tool_output tool="code_execution">
+repository-a: 2 workflows
+repository-b: 0 workflows
+
+</tool_output>
+```
+
+This script printed `0 workflows` for a repository it could not read. The `[gap]`
+line shows that the check did not complete, so do not report `repository-b` as
+clean.
+
+| The line says | What Cynative saw |
+| --- | --- |
+| Cynative's access policy does not allow it | The configured ceiling denied the request before it was sent. |
+| Cynative could not authorize it or attach credentials | The request was refused before it was sent for another reason, such as an operation the gate does not recognize or credentials that did not load. |
+| rejected the credentials | A 401, or a provider code for a bad credential, from the request or from loading the credentials. |
+| reported that the credentials expired | A provider code for expiry. A 401 alone does not say this. |
+| denied access | A 403, or a provider code for a denial. |
+| limited the request rate | A 429, rate limit headers on a 403, or a provider code for throttling. |
+| returned 404 | The resource can be missing, or the provider can be hiding it from these credentials. |
+| No usable reply arrived | A server error, a timeout, a network error, or a response that broke off or was cut before its error code. A write may have completed. |
+
+Only the connector, the operation and the permission vary. Operations come from
+the action gate's catalog, and a permission appears only if GitHub named it and
+Cynative knows the name. An "or" between permissions separates alternatives. The
+token can already have the permission, because repository selection and
+organization policies also cause a 403. Cynative reads status codes, provider
+error codes and headers for this, never an error message.
+
+Requests with the same text share one line with a target count. A reply lists up
+to 10 lines and counts the rest. If a script repeats a request and it succeeds,
+the line is dropped, but `failures` still counts the first attempt. The method,
+URL, body and headers must match, except `Accept`, `Content-Type` and
+`User-Agent`. For EKS, GKE and AKS the cluster must match too. A 202 does not
+drop the line, and neither does a response whose body was withheld or cut off before
+it started, because the result did not arrive.
+
+Other client errors, such as 400, 409 and 422, count as failures but get no line
+unless their code names one of the causes above, or their body was cut before an
+AWS or GCP code could be read. A request refused over its arguments gets no line.
+Neither does an S3 or IAM 404 whose code says that the resource or its
+configuration does not exist, such as `NoSuchBucketPolicy`. That is an answer, so
+it also drops the line of an earlier failed attempt. The lines are not written to
+the audit log. A script can print the same text, but only inside the fence.
+
 #### Recovery hints
 
 When a script fails or passes its call limit, `[hint]` lines above the fence
