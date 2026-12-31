@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/cynative/cynative/internal/auth/authreq"
 )
 
 // ErrInvalidClusterIdentifier reports a managed-cluster identifier outside its vendor's naming rules. The identifiers
@@ -89,4 +92,30 @@ func checkEKSRegionPartition(requested, configured string) error {
 			ErrInvalidClusterIdentifier, want)
 	}
 	return nil
+}
+
+// NamedCluster returns the block that names a managed cluster, as the connector itself reads it, or nil for other
+// connectors. It reports false if the block is missing, incomplete or outside the vendor's naming rules. A cluster that
+// the configuration rules out, such as one in another AWS partition, still has a name.
+func NamedCluster(connector string, rawArgs json.RawMessage) (any, bool) {
+	args := authreq.NewProviderArgs(rawArgs, connector)
+	switch connector {
+	case aksProviderName:
+		return parseCluster[AKSAuthArgs](args)
+	case eksProviderName:
+		return parseCluster[EKSAuthArgs](args)
+	case gkeProviderName:
+		return parseCluster[GKEAuthArgs](args)
+	default:
+		return nil, true
+	}
+}
+
+func parseCluster[T any, P interface {
+	*T
+	validate() error
+}](args authreq.ProviderArgs) (any, bool) {
+	block, err := authreq.Parse[T](args)
+
+	return block, err == nil && P(block).validate() == nil
 }

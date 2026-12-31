@@ -2,11 +2,13 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -312,6 +314,50 @@ func TestEKSAcceptedRegionsBuildTheirPartitionsHost(t *testing.T) {
 		}
 		if u := eksRequestURL(t, region, "prod"); u.Host != host || u.EscapedPath() != "/clusters/prod" {
 			t.Errorf("%s: request went to %s, want https://%s/clusters/prod", region, u, host)
+		}
+	}
+}
+
+// A block counts only if it is complete and valid. The connector reads only the lower-case key.
+func TestNamedCluster(t *testing.T) {
+	t.Parallel()
+
+	const subscription = "00000000-0000-0000-0000-000000000000"
+	for _, tc := range []struct {
+		connector, args string
+		want            any
+		ok              bool
+	}{
+		{"aws", `{}`, nil, true},
+		{
+			"eks", `{"EKS_AUTH":{"cluster_name":"b"},"eks_auth":{"cluster_name":"a"}}`,
+			EKSAuthArgs{ClusterName: "a", Region: ""},
+			true,
+		},
+		{
+			"gke", `{"gke_auth":{"cluster_name":"c","location":"us-central1","project":"project-a"}}`,
+			GKEAuthArgs{ClusterName: "c", Location: "us-central1", Project: "project-a"},
+			true,
+		},
+		{
+			"aks", `{"aks_auth":{"cluster_name":"c","resource_group":"g","subscription_id":"` + subscription + `"}}`,
+			AKSAuthArgs{ClusterName: "c", ResourceGroup: "g", SubscriptionID: subscription},
+			true,
+		},
+		{"eks", `{}`, nil, false},
+		{"gke", `{"gke_auth":{}}`, nil, false},
+		{"aks", `{"aks_auth":{"cluster_name":"c"}}`, nil, false},
+		{"aks", `{"aks_auth":"c"}`, nil, false},
+	} {
+		got, ok := NamedCluster(tc.connector, json.RawMessage(tc.args))
+		if ok != tc.ok {
+			t.Errorf("NamedCluster(%s, %s) = %v, want %v", tc.connector, tc.args, ok, tc.ok)
+		}
+		if !ok || tc.want == nil {
+			continue
+		}
+		if block := reflect.ValueOf(got).Elem().Interface(); block != tc.want {
+			t.Errorf("NamedCluster(%s, %s) = %+v, want %+v", tc.connector, tc.args, block, tc.want)
 		}
 	}
 }

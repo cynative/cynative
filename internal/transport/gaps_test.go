@@ -313,6 +313,61 @@ func TestExecute_UndeliveredSuccessKeepsGap(t *testing.T) {
 	}
 }
 
+// The direct form clips the headers and the body together, so a small limit can end before the body starts. Both forms
+// can also cut a body inside its first character.
+func TestExecute_BodyCutBeforeItStartsKeepsGap(t *testing.T) {
+	t.Parallel()
+
+	const args = `{"method":"GET","url":"https://example.com/a","auth_provider":"github","max_response_body_size":%d}`
+	headers := len("HTTP/0.0 200 OK\r\nContent-Length: 3\r\nContent-Type: text/plain\r\n\r\n")
+	for name, tc := range map[string]struct {
+		body               string
+		limit              int
+		direct, structured bool // Whether the retry clears the gap.
+	}{
+		"limit inside the headers":       {"abc", 10, false, true},
+		"limit at the end of headers":    {"abc", headers, false, true},
+		"one byte of the body":           {"abc", headers + 1, true, true},
+		"limit inside a character":       {"\u20ac", headers + 1, false, true},
+		"one byte of a longer character": {"\u20ac", 1, false, false},
+		"no body to deliver":             {"", len("HTTP/0.0 200 OK\r\n"), true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			trip := func() locationRoundTrip {
+				header := http.Header{"Content-Type": {"text/plain"}}
+
+				return deniedThen(replyWith(http.StatusOK, header, strings.NewReader(tc.body)))
+			}
+			eachForm(t, trip, func(t *testing.T, c *transport.Client, structured bool) {
+				t.Helper()
+
+				ctx, failure := audit.WithFailure(t.Context())
+				for range 2 {
+					request := fmt.Sprintf(args, tc.limit)
+					if _, err := executeLocation(
+						ctx,
+						c,
+						request,
+						gapProvider{&locationProvider{}},
+						structured,
+					); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clears := tc.direct
+				if structured {
+					clears = tc.structured
+				}
+				if gaps := failure.Gaps(); (len(gaps.Groups()) == 0) != clears {
+					t.Errorf("gaps = %+v, want cleared = %v", gaps.Groups(), clears)
+				}
+			})
+		})
+	}
+}
+
 // S3 says that a bucket has no policy with a 404, which answers the question as well as a success does.
 func TestExecute_ConfirmedAbsenceClearsGap(t *testing.T) {
 	t.Parallel()
@@ -358,8 +413,8 @@ func TestExecute_ClusterIsPartOfTheTarget(t *testing.T) {
 			`{"cluster_name":"c","location":"us-central1","project":"project-b"}`,
 		},
 		"aks": {
-			`{"cluster_name":"c","resource_group":"a","subscription_id":"s"}`,
-			`{"cluster_name":"c","resource_group":"b","subscription_id":"s"}`,
+			`{"cluster_name":"c","resource_group":"a","subscription_id":"00000000-0000-0000-0000-000000000000"}`,
+			`{"cluster_name":"c","resource_group":"b","subscription_id":"00000000-0000-0000-0000-000000000000"}`,
 		},
 	} {
 		// The connector reads only the lower-case key, so the other one must not choose the target.
@@ -391,24 +446,66 @@ func TestExecute_ClusterIsPartOfTheTarget(t *testing.T) {
 	}
 }
 
-// Without its block, a managed cluster request names no cluster. The corrected request must not leave a stale gap.
+// Without a complete block, a managed cluster request names no cluster. The corrected request must not leave a stale
+// gap.
 func TestExecute_UnnamedClusterLeavesNoGap(t *testing.T) {
 	t.Parallel()
 
-	trip := func() locationRoundTrip { return replyWith(http.StatusForbidden, nil, http.NoBody) }
+	for connector, blocks := range map[string][]string{
+		"eks": {"", "null", "{}", `{"region":"us-east-1"}`, `{"cluster_name":"a","region":"nowhere"}`},
+		"gke": {"", "null", "{}", `{"cluster_name":"c"}`, `{"cluster_name":"c","location":"us-central1","project":"P"}`},
+		"aks": {"", "null", "{}", `{"cluster_name":"c","resource_group":"a"}`},
+	} {
+		t.Run(connector, func(t *testing.T) {
+			t.Parallel()
+
+			trip := func() locationRoundTrip { return replyWith(http.StatusForbidden, nil, http.NoBody) }
+			eachForm(t, trip, func(t *testing.T, c *transport.Client, structured bool) {
+				t.Helper()
+
+				p := gapProviderAs{gapProvider{&locationProvider{}}, connector}
+				for _, block := range blocks {
+					if block != "" {
+						block = fmt.Sprintf(`,"%s_auth":%s`, connector, block)
+					}
+					args := fmt.Sprintf(
+						`{"method":"GET","url":"https://10.0.0.2/api","auth_provider":"%s"%s}`,
+						connector,
+						block,
+					)
+					ctx, failure := audit.WithFailure(t.Context())
+					if _, err := executeLocation(ctx, c, args, p, structured); err != nil {
+						t.Fatal(err)
+					}
+					if gaps := failure.Gaps(); len(gaps.Groups()) != 0 {
+						t.Errorf("%s: gaps = %+v, want none", args, gaps.Groups())
+					}
+				}
+			})
+		})
+	}
+}
+
+// Dispatch folds case as Unicode does, so a long s in the name still reaches the connector. The gap must follow it.
+func TestExecute_FoldedConnectorName(t *testing.T) {
+	t.Parallel()
+
+	const args = `{"method":"GET","url":"https://10.0.0.2/api","auth_provider":"%s","eks_auth":{"cluster_name":"a"}}`
+	trip := func() locationRoundTrip { return deniedThen(replyWith(http.StatusOK, nil, http.NoBody)) }
 	eachForm(t, trip, func(t *testing.T, c *transport.Client, structured bool) {
 		t.Helper()
 
 		ctx, failure := audit.WithFailure(t.Context())
-		for _, block := range []string{"", `,"gke_auth":null`} {
-			args := `{"method":"GET","url":"https://10.0.0.2/api","auth_provider":"gke"` + block + `}`
-			p := gapProviderAs{gapProvider{&locationProvider{}}, "gke"}
-			if _, err := executeLocation(ctx, c, args, p, structured); err != nil {
+		p := gapProviderAs{gapProvider{&locationProvider{}}, "eks"}
+		for i, name := range []string{"ek\u017f", "eks"} {
+			if _, err := executeLocation(ctx, c, fmt.Sprintf(args, name), p, structured); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if gaps := failure.Gaps(); len(gaps.Groups()) != 0 {
-			t.Errorf("gaps = %+v, want none", gaps.Groups())
+			gaps := failure.Gaps()
+			groups := gaps.Groups()
+			if i == 0 && (len(groups) != 1 || groups[0].Connector != "EKS") || i == 1 && len(groups) != 0 {
+				t.Errorf("gaps after %q = %+v", name, groups)
+			}
 		}
 	})
 }

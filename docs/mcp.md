@@ -345,8 +345,9 @@ Requests with the same text share one line with a target count. A reply lists up
 to 10 lines and counts the rest. If a script repeats a request and it succeeds,
 the line is dropped, but `failures` still counts the first attempt. The method,
 URL, body and headers must match, except `Accept`, `Content-Type` and
-`User-Agent`. For EKS, GKE and AKS the cluster must match too. A 202 or a response
-whose body was withheld does not drop the line, because the result did not arrive.
+`User-Agent`. For EKS, GKE and AKS the cluster must match too. A 202 does not
+drop the line, and neither does a response whose body was withheld or cut off before
+it started, because the result did not arrive.
 
 Other client errors, such as 400, 409 and 422, count as failures but get no line
 unless their code names one of the causes above, or their body was cut before an

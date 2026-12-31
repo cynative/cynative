@@ -20,7 +20,7 @@ const maxProbeOperations = 3
 // probe follows one request to its outcome, so the reply can say what was not checked. It never affects the request.
 type probe struct {
 	connector  string // Display name. Empty for a connector outside the closed set.
-	provider   string // Lower-cased auth_provider.
+	provider   string // Registered name of the connector. Empty like connector.
 	target     string // Digest of the request.
 	operations []string
 	refusal    audit.GapReason // The gap to report if the request ends without a response.
@@ -29,12 +29,12 @@ type probe struct {
 // start identifies the request. Until dispatch, a failure means that the request was not sent.
 // A request to a managed cluster that does not name the cluster has no target, so it leaves no gap.
 func (p *probe) start(provider string, rawArgs json.RawMessage, v authreq.View) {
-	p.provider = strings.ToLower(provider)
-	cluster, ok := clusterOf(p.provider, rawArgs)
+	p.provider = auth.ConnectorName(provider)
+	cluster, ok := auth.NamedCluster(p.provider, rawArgs)
 	if !ok {
 		return
 	}
-	p.connector = auth.DisplayName(provider)
+	p.connector = auth.DisplayName(p.provider)
 	p.target, p.refusal = targetKey(p.provider, cluster, v), audit.GapNotSent
 }
 
@@ -66,8 +66,8 @@ func (p *probe) brokeOff(ctx context.Context, resp *http.Response) {
 }
 
 // answered records what a response proves. body and clipped describe it before formatting. Only an answer that arrived
-// clears an earlier gap: a success or a confirmed absence. A 202 only promises one, and a withheld body did not reach
-// the caller.
+// clears an earlier gap: a success or a confirmed absence. A 202 only promises one, and withheld says that no part of
+// the body reached the caller.
 func (p *probe) answered(ctx context.Context, resp *http.Response, body string, clipped, withheld bool) {
 	status := resp.StatusCode
 	reason, permission := auth.ReplyGap(p.provider, status, resp.Header, body, clipped)
@@ -87,28 +87,6 @@ func (p *probe) mark(ctx context.Context, reason audit.GapReason, permission str
 		Reason: reason, Connector: p.connector, Permission: permission,
 		Operation: strings.Join(names[:min(len(names), maxProbeOperations)], " or "),
 	})
-}
-
-// clusterOf returns the block that names a managed cluster, as the connector itself reads it, or nil for other
-// connectors. It reports false if the block is missing or invalid.
-func clusterOf(provider string, rawArgs json.RawMessage) (any, bool) {
-	args := authreq.NewProviderArgs(rawArgs, provider)
-	switch provider {
-	case "aks":
-		return parseCluster[auth.AKSAuthArgs](args)
-	case "eks":
-		return parseCluster[auth.EKSAuthArgs](args)
-	case "gke":
-		return parseCluster[auth.GKEAuthArgs](args)
-	default:
-		return nil, true
-	}
-}
-
-func parseCluster[T any](args authreq.ProviderArgs) (any, bool) {
-	block, err := authreq.Parse[T](args)
-
-	return block, err == nil && block != nil
 }
 
 // targetKey digests everything that can select an operation or a target. AWS puts both in the body and in headers, so

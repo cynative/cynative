@@ -21,10 +21,25 @@ import (
 	k8sauthz "github.com/cynative/cynative/internal/auth/k8s"
 )
 
+// ConnectorName returns the registered spelling of a connector's name, or "" for a name outside the closed set. It folds
+// case as find does. Lower-casing alone would miss a long s, which find matches with an s.
+func ConnectorName(name string) string {
+	for _, known := range [...]string{
+		githubProviderName, gitlabProviderName, awsProviderName, eksProviderName, gcpProviderName, gkeProviderName,
+		azureProviderName, aksProviderName, kubernetesProviderName,
+	} {
+		if strings.EqualFold(known, name) {
+			return known
+		}
+	}
+
+	return ""
+}
+
 // DisplayName returns the connector's name for a person, or "" for a name outside the closed set, so a mistyped
 // argument is never repeated.
 func DisplayName(connector string) string {
-	switch strings.ToLower(connector) {
+	switch ConnectorName(connector) {
 	case githubProviderName:
 		return "GitHub"
 	case gitlabProviderName:
@@ -67,7 +82,7 @@ func RefusalGap(err error) audit.GapReason {
 		refused && azurehardening.CredentialsExpired(manager):
 		return audit.GapExpired
 	case cause == CauseRejected, awshardening.CredentialsRejected(err), gcphardening.CredentialsRejected(err),
-		probeStatus(err) == http.StatusUnauthorized:
+		azurehardening.CredentialsRejected(err), probeStatus(err) == http.StatusUnauthorized:
 		return audit.GapRejected
 	case cause == CauseThrottled, isThrottled(err):
 		return audit.GapRateLimited
@@ -85,7 +100,7 @@ func ReplyGap(
 	if status < http.StatusBadRequest {
 		return audit.GapNone, ""
 	}
-	connector = strings.ToLower(connector)
+	connector = ConnectorName(connector)
 	if reason := codeGap(connector, header, body); reason != audit.GapNone {
 		return reason, ""
 	}
@@ -121,7 +136,7 @@ func ReplyGap(
 // a caller without access with a denial instead, so NoSuchBucketPolicy is a finding. Codes of other services are left
 // out, because some also send them for a resource that the caller may not see.
 func ConfirmsAbsence(connector string, status int, header http.Header, body string) bool {
-	if status != http.StatusNotFound || !strings.EqualFold(connector, awsProviderName) {
+	if status != http.StatusNotFound || ConnectorName(connector) != awsProviderName {
 		return false
 	}
 	switch awsErrorCode(header, body) {
@@ -154,11 +169,7 @@ func codeGap(connector string, header http.Header, body string) audit.GapReason 
 	switch connector {
 	case awsProviderName:
 		// Only S3, which answers in XML, uses InvalidToken for a credential. Elsewhere it can be a page cursor.
-		if code := awsErrorCode(
-			header,
-			body,
-		); code != "InvalidToken" ||
-			strings.HasPrefix(strings.TrimSpace(body), "<") {
+		if code := awsErrorCode(header, body); code != "InvalidToken" || isXML(body) {
 			return awsGap(code)
 		}
 	case gcpProviderName:
@@ -204,25 +215,37 @@ func awsGap(code string) audit.GapReason {
 	}
 }
 
-// awsErrorCode returns the code from the places that the AWS protocols put it. A JSON code can carry a namespace
-// before "#" and a documentation link after ":".
+// awsErrorCode returns the code from the places that the AWS protocols put it. A code can carry a namespace before "#"
+// and a documentation link after ":". The link can hold a "#" too, so it goes first.
 func awsErrorCode(header http.Header, body string) string {
 	var fields struct {
 		Type string `json:"__type"`
 		Code string `json:"code"`
 	}
 	var document struct {
-		S3    string `xml:"Code"`
-		Query string `xml:"Error>Code"`
-		EC2   string `xml:"Errors>Error>Code"`
+		XMLName xml.Name `xml:""` // Any root.
+		S3      string   `xml:"Code"`
+		Query   string   `xml:"Error>Code"`
+		EC2     string   `xml:"Errors>Error>Code"`
 	}
-	// A body in another format leaves its fields empty.
-	_ = json.Unmarshal([]byte(body), &fields)
-	_ = xml.Unmarshal([]byte(body), &document)
-	code := cmp.Or(header.Get("X-Amzn-Errortype"), fields.Type, fields.Code, document.S3, document.Query, document.EC2)
-	code, _, _ = strings.Cut(code[strings.Index(code, "#")+1:], ":")
+	// A body in another format leaves its fields empty. The XML decoder skips any text before the first element, so on
+	// its own it would take a code from markup inside a JSON message.
+	if isXML(body) {
+		_ = xml.Unmarshal([]byte(body), &document)
+	} else {
+		_ = json.Unmarshal([]byte(body), &fields)
+	}
+	// Another root is not an error reply, whatever it contains.
+	inXML := map[string]string{
+		"Error": document.S3, "ErrorResponse": document.Query, "Response": document.EC2,
+	}[document.XMLName.Local]
+	code, _, _ := strings.Cut(cmp.Or(header.Get("X-Amzn-Errortype"), fields.Type, fields.Code, inXML), ":")
 
-	return code
+	return code[strings.LastIndex(code, "#")+1:]
+}
+
+func isXML(body string) bool {
+	return strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\ufeff")), "<")
 }
 
 func gcpGap(body string) audit.GapReason {

@@ -108,10 +108,12 @@ Cynative: partial script result (progress=2, failures=1).
   drops the whole permission list, because part of it would misstate the rule. Keep alternatives
   apart from permissions that are needed together.
 - Only an answer for the same target clears a gap: a 2xx whose result arrived, or a 404 that
-  passes `auth.ConfirmsAbsence`. A 202 and a withheld body do not count. The key covers the
-  connector, managed cluster, method, host, port, path, query, body and every header except
-  `Accept`, `Content-Type` and `User-Agent`. Do not loosen it, because a false match reports a
-  blocked check as clean.
+  passes `auth.ConfirmsAbsence`. A 202 does not count, and neither does a body of which no
+  part arrived. The key covers the connector, managed cluster, method, host, port, path, query,
+  body and every header except `Accept`, `Content-Type` and `User-Agent`. Do not loosen it,
+  because a false match reports a blocked check as clean. A managed cluster request whose block
+  fails `auth.NamedCluster` has no key and leaves no gap, because the corrected request would have
+  another key.
 - In `auth.RefusalGap`, read only the code and status of an Azure SDK error. The SDK rewrites the
   response body on each read, and concurrent requests for one cluster share the error.
 - Keep gaps out of `audit.ResultFacts`, the audit log, the counts and the MCP status. They

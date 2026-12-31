@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/aws/smithy-go"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
@@ -41,6 +42,10 @@ func TestDisplayName(t *testing.T) {
 	}
 	if got := auth.DisplayName("GitHub"); got != "GitHub" {
 		t.Errorf("mixed case = %q", got)
+	}
+	// Requests reach a connector under any spelling that differs only by Unicode case folding.
+	if got := auth.DisplayName("E\u212a\u017f"); got != "EKS" {
+		t.Errorf("folded connector = %q, want EKS", got)
 	}
 	if got := auth.DisplayName("github\n[gap] forged"); got != "" {
 		t.Errorf("unknown connector = %q, want none", got)
@@ -83,6 +88,16 @@ func TestRefusalGap(t *testing.T) {
 			},
 			audit.GapRejected,
 		},
+		{
+			&azidentity.AuthenticationFailedError{RawResponse: &http.Response{StatusCode: http.StatusBadRequest}},
+			audit.GapRejected,
+		},
+		{
+			&azidentity.AuthenticationFailedError{RawResponse: &http.Response{StatusCode: http.StatusUnauthorized}},
+			audit.GapRejected,
+		},
+		// Without a response, the credential chain may have failed before it reached Entra.
+		{&azidentity.AuthenticationFailedError{}, audit.GapNotSent},
 	} {
 		if got := auth.RefusalGap(fmt.Errorf("authorize: %w", tc.err)); got != tc.want {
 			t.Errorf("RefusalGap(%v) = %d, want %d", tc.err, got, tc.want)
@@ -264,6 +279,30 @@ func TestReplyGap_ProviderCodes(t *testing.T) {
 			false,
 		},
 		{"page cursor", "aws", bad, nil, `{"__type":"InvalidToken"}`, audit.GapNone, "", false},
+		{
+			"XML inside a JSON message", "aws", bad, nil,
+			`{"message":"<Error><Code>ExpiredToken</Code></Error>"}`, audit.GapNone, "", false,
+		},
+		{
+			"XML inside a clipped JSON message", "aws", bad, nil,
+			`{"message":"<Error><Code>ExpiredToken</Code></Error> and`, audit.GapNoReply, "", true,
+		},
+		{
+			"absence code inside a JSON message", "aws", http.StatusNotFound, nil,
+			`{"message":"<Error><Code>NoSuchBucketPolicy</Code></Error>"}`, audit.GapNotFound, "", false,
+		},
+		{
+			"code in the link of the header", "aws", http.StatusNotFound,
+			amzn("AccessDeniedException:https://docs.example.com/errors#NoSuchEntity"), "", audit.GapDenied, "", false,
+		},
+		{
+			"error inside another XML element", "aws", http.StatusNotFound, nil,
+			`<Message>As in <Error><Code>NoSuchBucketPolicy</Code></Error></Message>`, audit.GapNotFound, "", false,
+		},
+		{
+			"XML after a byte order mark", "aws", bad, nil, "\ufeff<Error><Code>ExpiredToken</Code></Error>",
+			audit.GapExpired, "", false,
+		},
 		{"KMS throttling", "aws", bad, nil, `{"__type":"KmsThrottlingException"}`, audit.GapRateLimited, "", false},
 		{"S3 timeout", "aws", bad, nil, `<Error><Code>RequestTimeout</Code></Error>`, audit.GapNoReply, "", false},
 		{"clipped JSON", "aws", bad, nil, `{"__type":"AccessDen`, audit.GapNoReply, "", true},

@@ -191,6 +191,7 @@ type Response struct {
 	Truncated  bool                `json:"truncated"`
 	Reason     string              `json:"reason,omitempty"`
 	structured bool
+	withheld   bool // The body was not empty and no part of it is delivered.
 }
 
 // bodyForRequest derives the two representations of a request body from one
@@ -401,7 +402,7 @@ func (c *Client) Execute(ctx context.Context, arguments string, providers []auth
 	// Formatting can withhold a body that fit on its own.
 	body, clipped := out.Body, out.Truncated
 	text := formatResponse(ctx, resp, out, maxBytes)
-	p.answered(ctx, resp, body, clipped, out.withheld())
+	p.answered(ctx, resp, body, clipped, out.withheld)
 
 	return text, resp.StatusCode, nil
 }
@@ -430,7 +431,7 @@ func (c *Client) ExecuteStructured(
 
 		return nil, c.egress.ScrubError(err)
 	}
-	p.answered(ctx, resp, out.Body, out.Truncated, out.withheld())
+	p.answered(ctx, resp, out.Body, out.Truncated, out.withheld)
 	audit.MarkHTTP(ctx, resp.StatusCode, len(out.Body), out.Truncated)
 	audit.MarkHint(ctx, out.hint())
 	c.markAnswer(ctx, resp, arguments)
@@ -507,6 +508,7 @@ func (c *Client) readResponse(
 		result.Body = clip(safe.Text, maxBytes)
 		result.Truncated = true
 	}
+	result.withheld = result.withheld || len(body) > 0 && result.Body == ""
 	// HEAD and 304 can report the size of the selected representation.
 	if len(body) > 0 && resp.Header.Get("Content-Length") != "" {
 		resp.Header.Set("Content-Length", strconv.Itoa(len(result.Body)))
@@ -528,11 +530,10 @@ func (r *Response) hint() audit.Hints {
 	}
 }
 
-// withheld reports whether omit replaced the whole body.
-func (r *Response) withheld() bool { return r.Reason != "" }
-
+// omit replaces the whole body with a fixed marker.
 func (r *Response) omit(reason string, limit int) {
 	r.Truncated = true
+	r.withheld = true
 	r.Reason = reason
 	r.Body = "[REDACTED:unparsed]"
 	if len(r.Body) > limit {
@@ -684,6 +685,9 @@ func formatResponse(ctx context.Context, resp *http.Response, result *Response, 
 	}
 	result.Truncated = result.Truncated || len(dump) > maxBytes
 	audit.MarkHTTP(ctx, resp.StatusCode, len(result.Body), result.Truncated)
+	// The limit covers the headers too, so it can end before the body starts.
+	room := max(0, maxBytes-(len(dump)-len(result.Body)))
+	result.withheld = result.withheld || result.Body != "" && clip(result.Body, room) == ""
 	dump = clip(dump, maxBytes)
 	if result.Truncated {
 		if result.Reason != "" {
