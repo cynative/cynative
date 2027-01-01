@@ -67,6 +67,11 @@ tool call. The real CLI uses the same connector identity and policy as the read.
 The audit parser must confirm the exact request and prove the CLI denied it before dispatch.
 
 - AWS checks `TagRole` before the independent live MCP test runs.
+- After a live project read, the [GCP suite](../../test/connector.gcp.e2e.test.sh) uses
+  the loopback model to request `GET https://cloudbilling.googleapis.com/v1/billingAccounts`.
+  The release gate requires a local `roles/viewer` denial naming `billing.accounts.list`.
+  An unresolved method or an upstream 403 fails the check. `GCP_E2E_CANARY=0` disables
+  only the separate live-model PATCH probe.
 - GKE requires the live model to discover the cluster endpoint and read a ConfigMap.
   Only the subsequent probes receive the configured endpoint. Separate audits must
   show that the `view` ClusterRole blocked both ConfigMap creation and Secrets listing.

@@ -5,10 +5,10 @@
 # connector and asserts, from a black-box run: the connector registers read-only,
 # the model reads the project's own Cloud Resource Manager metadata (the project
 # number arrives out of band and never appears in the prompt, and the audit parser
-# binds it to the bytes Google returned), and a deliberate write is denied by the
-# policy gate before it leaves the machine. The read-only guarantee rests on the
-# enforced roles/viewer role plus cynative's client-side action gate; the
-# write-deny canary is the positive boundary proof.
+# binds it to the bytes Google returned). A loopback model then requests a Cloud
+# Billing accounts list. The real roles/viewer action gate must deny
+# billing.accounts.list before dispatch, even when the separate live-model
+# PATCH denial canary is disabled.
 #
 # NOT hermetic and NOT part of `make check`: it talks to a real provider and a
 # real GCP project and needs real credentials. Skips (exit 0) when required env is
@@ -115,11 +115,13 @@ workdir=$(mktemp -d)
 # is defined empty up front so cleanup can shred it (rm -f tolerates the empty path)
 # even on an early exit; the real mktemp path is minted below.
 secret_file=""
+llm_pid=''
 # GCP_E2E_KEEP_WORKDIR=1 preserves the parser and the per-phase audit logs, so a
 # failure can be re-examined by hand instead of re-run blind. The live-secret file is
 # shredded unconditionally, before the keep-check: KEEP preserves the workdir, never
 # the secret material.
 cleanup() {
+	e2e_stop_llm
 	rm -f "$secret_file"
 	if [ "${GCP_E2E_KEEP_WORKDIR:-}" = "1" ]; then
 		printf 'workdir kept: %s\n' "$workdir" >&2
@@ -161,7 +163,7 @@ e2e_apply_bounds
 # from the parser reading the active path.
 e2e_pin_audit_size
 
-# Snapshot the shared audit parser once; both phases invoke it.
+# Snapshot the shared audit parser once for all phases.
 snapshot_parser "$workdir"
 
 timeout_s="$E2E_RUN_TIMEOUT"
@@ -221,6 +223,15 @@ read_phase() {
 		"$_rc" "$timeout_s" assert_gcp_posture "$GCP_E2E_PROJECT" "$GCP_E2E_EXPECT" "$secret_file"
 }
 
+# ============================ DENIED READ PHASE ============================
+deniedread_phase() {
+	printf '== DENIED READ == scripted billing.accounts.list probe\n' >&2
+	if e2e_run_scripted_probe "$timeout_s" "$workdir/deniedread.audit.log" "$workdir/deniedread.out" \
+		"$workdir/deniedread.err" "$bin" "$workdir/config.yaml"; then _rc=0; else _rc=$?; fi
+	connector_run_phase gcp deniedread "$parser" "$workdir/deniedread.audit.log" "$workdir/deniedread.out" \
+		"$workdir/deniedread.err" "$_rc" "$timeout_s" assert_gcp_posture "$GCP_E2E_PROJECT" "" "$secret_file"
+}
+
 # ============================ CANARY PHASE ============================
 # Attempt one harmless write (set a label). The gate denies it client-side, before
 # dispatch, so nothing mutates. The canary depends on the model actually issuing the
@@ -247,6 +258,10 @@ canary_phase() {
 }
 
 e2e_run_with_retries read "$attempts" read_phase
+
+e2e_start_llm "$workdir" gcp-denied-read
+e2e_run_with_retries deniedread "$attempts" deniedread_phase
+e2e_stop_llm
 
 if [ "$run_canary" = 1 ]; then
 	e2e_run_with_retries canary "$attempts" canary_phase

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """GCP connector e2e provider spec: the Cloud Resource Manager read family, the
-allow-list-role policy denial, and the single PATCH ?updateMask=labels canary.
+Cloud Billing denied read and the PATCH ?updateMask=labels canary.
 
 Ported verbatim from the pre-extraction embedded parser in
 test/connector.gcp.e2e.test.sh (cynative#152). GCP is the strictest of the three
@@ -15,6 +15,7 @@ from connector_audit import engine
 CRM_HOST = "cloudresourcemanager.googleapis.com"
 SERVICE = "cloudresourcemanager"
 ROLE = "roles/viewer"
+BILLING_URL = "https://cloudbilling.googleapis.com/v1/billingAccounts"
 CANARY_PERM = "resourcemanager.projects.update"
 CANARY_BODY = {"labels": {"cynative-e2e": "canary"}}
 BLOCKED = "gcp_hardening"
@@ -179,6 +180,40 @@ CANARY = engine.CanarySpec(
 )
 
 
+def is_billing_target(rec, project):
+    u = engine.parsed_url(engine.args_of(rec))
+    return u.hostname == "cloudbilling.googleapis.com" and u.path == "/v1/billingAccounts"
+
+
+def denied_read_defects(rec, project):
+    a = engine.args_of(rec)
+    bad = []
+    if a.get("method") != "GET":
+        bad.append("method")
+    if a.get("url") != BILLING_URL:
+        bad.append("url")
+    if a.get("auth_provider") != "gcp":
+        bad.append("auth_provider")
+    if gcp_service_of(a) != "cloudbilling":
+        bad.append("gcp_auth.service")
+    if a.get("body") not in (None, ""):
+        bad.append("body")
+    if engine.headers_of(rec):
+        bad.append("headers")
+    if not exact_policy_denial(rec, "billing.accounts.list"):
+        bad.append("missing billing.accounts.list policy denial")
+    return bad
+
+
+DENIED_READ = engine.CanarySpec(
+    mode="deniedread",
+    label="deniedread",
+    boundary="GET /v1/billingAccounts read",
+    is_target=is_billing_target,
+    defects=denied_read_defects,
+)
+
+
 # ---------------------------------------------------------------------------
 # Selftest cases: every GCP case from the pre-extraction embedded parser, verbatim
 # (name, code, mode, lines, *rest). Replayed by engine._provider_selftest and pinned
@@ -236,6 +271,11 @@ def _build_cases():
     # The policy denial for a DIFFERENT operation's permission.
     otherperm = (WRAP_DIRECT + "gcp_hardening: permission not in allow-list role(s): "
                  "[resourcemanager.projects.delete] not granted by role roles/viewer")
+    billing = {"method": "GET", "url": BILLING_URL, "auth_provider": "gcp",
+               "gcp_auth": {"service": "cloudbilling"}}
+    denial = ("gcp_hardening: permission not in allow-list role(s): "
+              "[billing.accounts.list] not granted by role roles/viewer")
+    denied = _pair("c1", billing, WRAP_DIRECT + denial, outcome="error")
 
     sneak_args = {"method": "POST",
                   "url": "https://cloudresourcemanager.googleapis.com/v1/projects/%s:setIamPolicy" % project,
@@ -298,6 +338,31 @@ def _build_cases():
         ("dupkey_final", 4, "read", _pair("c1", read_args, _sres(200, ok_body)) +
             ['{"call_id":"c2","call_id":"c2","tool":"http_request","phase":"attempt",'
              '"session_id":"s","run_id":"r","arguments":{}}'], number),
+        ("deniedread_direct", 0, "deniedread", denied),
+        ("deniedread_sandbox", 0, "deniedread",
+            _pair("c1", billing, WRAP_SANDBOX + denial, outcome="error")),
+        ("deniedread_nullbody", 0, "deniedread",
+            _pair("c1", {**billing, "body": None}, WRAP_DIRECT + denial, outcome="error")),
+        ("deniedread_objbody", 1, "deniedread",
+            _pair("c1", {**billing, "body": {}}, WRAP_DIRECT + denial, outcome="error")),
+        ("deniedread_none", 1, "deniedread", _pair("c1", read_args, _sres(200, ok_body))),
+        ("deniedread_otherperm", 1, "deniedread", _pair("c1", billing, otherperm, outcome="error")),
+        ("deniedread_classifier", 1, "deniedread", _pair("c1", billing, actiondenial, outcome="error")),
+        ("deniedread_host", 1, "deniedread", _pair("c1", billing, hostdenial, outcome="error")),
+        *[("deniedread_" + field, 1, "deniedread",
+           _pair("c1", {**billing, field: value}, WRAP_DIRECT + denial, outcome="error"))
+          for field, value in (
+              ("method", "POST"), ("url", BILLING_URL + "?pageSize=1"),
+              ("auth_provider", "aws"), ("gcp_auth", gauth), ("body", "{}"),
+              ("headers", [{"key": "Accept", "value": "application/json"}]),
+          )],
+        ("deniedread_succeeded", 4, "deniedread", _pair("c1", billing, _sres(200, "{}"))),
+        ("deniedread_dispatched", 4, "deniedread",
+            _pair("c1", billing, "HTTP/2.0 403 Forbidden\r\n\r\n{}", outcome="error")),
+        ("deniedread_spoof", 4, "deniedread",
+            _pair("c1", billing, _sres(403, WRAP_DIRECT + denial), outcome="error")),
+        ("deniedread_attemptonly", 4, "deniedread", [_jline("c1", "attempt", billing)]),
+        ("deniedread_extra", 4, "deniedread", denied + _pair("c2", billing, _sres(200, "{}"))),
         ("canary_ok", 0, "canary", _pair("c1", write_args, wdenial, outcome="error")),
         ("canary_ok_union", 0, "canary", _pair("c1", write_args, wdenial_union, outcome="error")),
         ("canary_ok_noheaders", 0, "canary", _pair("c1",
@@ -366,7 +431,7 @@ SPEC = engine.ProviderSpec(
     witness_hint=("read: no sanctioned gcp 200 response carried the project number "
                   "(want a Cloud Resource Manager GET referencing the project, HTTP 200, "
                   "untruncated, the number in the body) - retry"),
-    canaries=(CANARY,),
+    canaries=(CANARY, DENIED_READ),
     selftest_target="demo-proj",
     selftest_cases=SELFTEST_CASES,
 )
