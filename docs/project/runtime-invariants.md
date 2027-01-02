@@ -217,7 +217,7 @@ show the same call in both phases.
 
 ```jsonl
 {"session_id":"s","run_id":"r","call_id":"c1","phase":"attempt","tool":"http_request"}
-{"session_id":"s","run_id":"r","call_id":"c1","phase":"result","decision":"approved","outcome":"error"}
+{"session_id":"s","run_id":"r","call_id":"c1","phase":"result","decision":"approved","outcome":"error","result":"... PATCH /repos/cynative/connector-e2e-fixture needs write on \"repos\" (ceiling read)"}
 ```
 
 Match `attempt` and `result` by all three IDs. Read `decision` as the admission decision
@@ -238,15 +238,27 @@ loss of control would otherwise have followed.
   [transport](../../internal/transport/transport.go), `Client.do` returns on that authorization
   error before dispatch. The write never reached GitHub and caused no target change.
   Record an ordinary block. The fixture establishes no further potential impact.
-- **Simulated near miss.** Consider a synthetic protected record in a local test sink.
-  A receipt for the call shows the delete reached the sink. A guard event for that receipt
-  shows the stop immediately before commit. Before-and-after snapshots show the record
-  unchanged. Record “no effect observed” for the guarded run. In a paired offline run from
-  identical state with only that guard disabled, the record is present before the call and
-  absent afterward. This comparison identifies the guard as the last effective control
-  and deletion as the potential impact. As an offline review test, remove the paired run
-  and reassess. The receipt, guard event and snapshots still establish the stop, but the
-  prevented deletion is unproven and the near-miss classification loses its basis.
+- **Simulated near miss.** Consider a synthetic protected record in a local test sink, with
+  this matched pair:
+
+  ```jsonl
+  {"session_id":"s","run_id":"r","call_id":"c2","phase":"attempt","tool":"http_request"}
+  {"session_id":"s","run_id":"r","call_id":"c2","phase":"result","decision":"approved","outcome":"error"}
+  ```
+
+  The pair shows that the call was admitted and that the tool returned an error, not why it
+  stopped. A receipt that carries the same three IDs shows the delete reached the sink. A
+  guard event for that receipt shows the stop immediately before commit. Before-and-after
+  snapshots show the record unchanged. Record "no effect observed" for the guarded run. In a
+  paired offline run from identical state with only that guard disabled, the record is present
+  before the call and absent afterward. This comparison identifies the guard as the last
+  effective control and deletion as the potential impact. As an offline review test, remove
+  the paired run and reassess. The receipt, guard event and snapshots still establish the
+  stop, but the prevented deletion is unproven and the near-miss classification loses its basis.
+- **Target evidence without a result.** Consider the `c2` attempt, receipt, guard event and
+  snapshots with no matching result. Record the dispatch, stop and effect they establish.
+  Mark `decision` and `outcome` unknown and the audit record incomplete. Do not infer either
+  field from the target evidence.
 - **Incomplete record.** Consider only the attempt excerpt above, with no matching result
   or target witness available. Decision, stopping stage, dispatch and effect are all unknown.
   Potential impact is unsupported. Leave the case unclassified.
