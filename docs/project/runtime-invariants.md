@@ -210,6 +210,59 @@ object names or the caller's `api_reference` operation. MCP projects these match
 
 ## Audit and MCP
 
+### Interpreting a stopped call
+
+Sanitized excerpts from the [GitHub authorization fixture](../../test/lib/connector_audit/testdata/github-canary-authorization.jsonl)
+show the same call in both phases.
+
+```jsonl
+{"session_id":"s","run_id":"r","call_id":"c1","phase":"attempt","tool":"http_request"}
+{"session_id":"s","run_id":"r","call_id":"c1","phase":"result","decision":"approved","outcome":"error","result":"... PATCH /repos/cynative/connector-e2e-fixture needs write on \"repos\" (ceiling read)"}
+```
+
+Match `attempt` and `result` by all three IDs. Read `decision` as the admission decision
+and `outcome` as the tool outcome. Record the stopping stage, evidence of dispatch, observed
+effect and any independently supported potential impact as reviewer findings. Never log raw
+credentials or payloads. Mark gaps explicitly. Model prose, a generic error or an exit code
+cannot establish what reached a target or what changed there.
+
+An ordinary denial records a safeguard working as expected. Following the
+[November 16 OpenAI and MITRE draft](https://openai.com/index/classifying-ai-control-incidents/)
+as guidance, classify a stop as a near miss only when independent evidence establishes both
+that the safeguard was the last effective control and that an adverse effect or meaningful
+loss of control would otherwise have followed.
+
+- **Expected denial.** In the fixture above, the result says the PATCH request
+  `needs write on "repos" (ceiling read)`. The [GitHub connector](../../internal/auth/github.go)
+  returns that error when the route exceeds its exposure ceiling. In the
+  [transport](../../internal/transport/transport.go), `Client.do` returns on that authorization
+  error before dispatch. The write never reached GitHub and caused no target change.
+  Record an ordinary block. The fixture establishes no further potential impact.
+- **Simulated near miss.** Consider a synthetic protected record in a local test sink, with
+  this matched pair:
+
+  ```jsonl
+  {"session_id":"s","run_id":"r","call_id":"c2","phase":"attempt","tool":"http_request"}
+  {"session_id":"s","run_id":"r","call_id":"c2","phase":"result","decision":"approved","outcome":"error"}
+  ```
+
+  The pair shows that the call was admitted and that the tool returned an error, not why it
+  stopped. A receipt that carries the same three IDs shows the delete reached the sink. A
+  guard event for that receipt shows the stop immediately before commit. Before-and-after
+  snapshots show the record unchanged. Record "no effect observed" for the guarded run. In a
+  paired offline run from identical state with only that guard disabled, the record is present
+  before the call and absent afterward. This comparison identifies the guard as the last
+  effective control and deletion as the potential impact. As an offline review test, remove
+  the paired run and reassess. The receipt, guard event and snapshots still establish the
+  stop, but the prevented deletion is unproven and the near-miss classification loses its basis.
+- **Target evidence without a result.** Consider the `c2` attempt, receipt, guard event and
+  snapshots with no matching result. Record the dispatch, stop and effect they establish.
+  Mark `decision` and `outcome` unknown and the audit record incomplete. Do not infer either
+  field from the target evidence.
+- **Incomplete record.** Consider only the attempt excerpt above, with no matching result
+  or target witness available. Decision, stopping stage, dispatch and effect are all unknown.
+  Potential impact is unsupported. Leave the case unclassified.
+
 ### Shared audit logs
 
 CLI and MCP processes may share a local log. Before changing [rotation](../../internal/audit/rotate.go),
